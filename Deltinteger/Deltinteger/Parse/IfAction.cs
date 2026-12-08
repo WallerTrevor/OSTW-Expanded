@@ -30,8 +30,16 @@ namespace Deltin.Deltinteger.Parse
             // Contains the path info of all blocks in the if/else-if/else list.
             var paths = new List<PathInfo>();
 
+            // Each branch knows what the conditions before it check (NullSafety.cs).
+            var flow = parseInfo.NullFlow ?? new NullFlow();
+            var (whenTrue, whenFalse) = NullSafety.Checks(Expression);
+            var branches = new List<NullFlow>();
+            var otherwise = new List<string>(whenFalse);
+
             // Get the if's block.
-            Block = parseInfo.GetStatement(scope, ifContext.Statement);
+            var thenFlow = flow.Branch(whenTrue);
+            branches.Add(thenFlow);
+            Block = parseInfo.SetNullFlow(thenFlow).GetStatement(scope, ifContext.Statement);
 
             // Add the if block path info.
             paths.Add(new PathInfo(Block, ifContext.Range, false));
@@ -40,20 +48,32 @@ namespace Deltin.Deltinteger.Parse
             ElseIfs = new ElseIfAction[ifContext.ElseIfs.Count];
             for (int i = 0; i < ElseIfs.Length; i++)
             {
-                ElseIfs[i] = new ElseIfAction(parseInfo, scope, ifContext.ElseIfs[i]);
+                var elseIfFlow = flow.Branch(otherwise);
+                ElseIfs[i] = new ElseIfAction(parseInfo.SetNullFlow(elseIfFlow), scope, ifContext.ElseIfs[i], branches);
+                otherwise.AddRange(NullSafety.Checks(ElseIfs[i].Expression).WhenFalse);
                 paths.Add(new PathInfo(Block, ifContext.Range, false));
             }
 
             // If there is an else statement, get the else block.
             if (ifContext.Else != null)
             {
-                ElseBlock = parseInfo.GetStatement(scope, ifContext.Else.Statement);
+                var elseFlow = flow.Branch(otherwise);
+                branches.Add(elseFlow);
+                ElseBlock = parseInfo.SetNullFlow(elseFlow).GetStatement(scope, ifContext.Else.Statement);
                 ElseComment = ifContext.Else.Comment?.GetContents();
 
                 // Add the else path info.
                 paths.Add(new PathInfo(ElseBlock, ifContext.Range, true));
             }
             Paths = paths.ToArray();
+
+            // After the if: what a branch assigned isn't known. When only the if's block runs and always leaves
+            // ("if (target == null) return;"), what its condition says when false holds after it.
+            foreach (var branch in branches)
+                flow.AfterBranch(branch);
+            if (ElseIfs.Length == 0 && ElseBlock is null && NullSafety.AlwaysLeaves(Block))
+                flow.Add(whenFalse);
+
             if (Block is BlockAction block)
             {
                 EndComment = block.EndComment;
@@ -174,15 +194,17 @@ namespace Deltin.Deltinteger.Parse
         public IStatement Block { get; }
         public string Comment { get; }
 
-        public ElseIfAction(ParseInfo parseInfo, Scope scope, ElseIf elseIfContext)
+        public ElseIfAction(ParseInfo parseInfo, Scope scope, ElseIf elseIfContext, List<NullFlow> branches = null)
         {
             // Get the else-if's expression.
             Expression = parseInfo.SetIsUsedAsValue(true).GetExpression(scope, elseIfContext.Expression);
 
             SemanticsHelper.ExpectNonConstant(parseInfo, elseIfContext.Expression.Range, Expression.Type());
 
-            // Get the else-if's block.
-            Block = parseInfo.GetStatement(scope, elseIfContext.Statement);
+            // Get the else-if's block, knowing what its condition checks.
+            var blockFlow = (parseInfo.NullFlow ?? new NullFlow()).Branch(NullSafety.Checks(Expression).WhenTrue);
+            branches?.Add(blockFlow);
+            Block = parseInfo.SetNullFlow(blockFlow).GetStatement(scope, elseIfContext.Statement);
 
             Comment = elseIfContext.Comment?.GetContents();
         }

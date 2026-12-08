@@ -71,8 +71,9 @@ namespace Deltin.Deltinteger.Parse
                 );
             }
 
-            // Get the block.
-            Block = parseInfo.SetCallInfo(callInfo).GetStatement(scope, ruleContext.Statement);
+            // Get the block: it knows what the conditions check (NullSafety.cs).
+            var ruleFlow = new NullFlow(Conditions.SelectMany(condition => NullSafety.Checks(condition.Expression).WhenTrue));
+            Block = parseInfo.SetCallInfo(callInfo).SetNullFlow(ruleFlow).GetStatement(scope, ruleContext.Statement);
 
             // Check restricted calls.
             callInfo.CheckRestrictedCalls(EventType);

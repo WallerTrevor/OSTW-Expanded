@@ -126,7 +126,18 @@ namespace Deltin.Deltinteger.Parse
             else if (_attributes.DefaultValue != null)
                 return (StructHelper.ExtractStructValue(_attributes.DefaultValue.GetDefaultValue(info.ActionSet)), true);
 
-            return (null, false);
+            // Without a value of its own, the struct's variables can still have starting values ("public T[] Items = [];").
+            // A global or player variable of the struct's type gets them through GetResult; this is how a class field of
+            // the struct's type gets them when its object is made, instead of keeping what a deleted object left in its slot.
+            var slotValues = new Dictionary<string, IWorkshopTree>();
+            bool anySlotDefault = false;
+            foreach (var slot in _structSlots)
+            {
+                var (slotValue, slotHasDefault) = slot.GetAssigner(default).GetInitialValue(info, null);
+                anySlotDefault |= slotHasDefault;
+                slotValues.Add(slot.Name, slotValue ?? Element.Num(0));
+            }
+            return anySlotDefault ? (new LinkedStructValue(slotValues), true) : (null, false);
         }
     }
 

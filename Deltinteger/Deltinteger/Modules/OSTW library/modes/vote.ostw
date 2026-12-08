@@ -1,0 +1,40 @@
+import "../arrays/arrays.ostw";
+
+// ============================================================================
+//  Vote: map, mode or kick votes. Each player keeps their vote (an option number, or -1) in a player variable;
+//  pass it with ArrayElement(): VotesFor(AllPlayers(Team.All), 2, ArrayElement().vote).
+// ============================================================================
+
+// How many voted for option.
+Number VotesFor(Player[] players, Number option, Number vote): CountOf(FilteredArray(players, vote == option));
+// How many have voted at all.
+Number NumberWhoVoted(Player[] players, Number vote): CountOf(FilteredArray(players, vote >= 0));
+// Everyone has voted.
+Boolean HasEveryoneVoted(Player[] players, Number vote): IsTrueForAll(players, vote >= 0);
+// The winning option of up to 4 (ties go to the lower number).
+Number WinningOption(Player[] players, Number vote): IndexOfArrayValue([VotesFor(players, 0, vote), VotesFor(players, 1, vote), VotesFor(players, 2, vote),
+    VotesFor(players, 3, vote)], Max(Max(VotesFor(players, 0, vote), VotesFor(players, 1, vote)), Max(VotesFor(players, 2, vote), VotesFor(players, 3, vote))));
+// "2. Lijiang Tower  (3)".
+String VoteOptionLine(Number option, String name, Number votes): <"<0>. <1>  (<2>)", option + 1, name, votes>;
+
+// Records a player's vote and confirms it.
+void CastVote(ref Number vote, in Player player, in Number option, in String optionName)
+{
+    vote = option;
+    SmallMessage(player, <"You voted for <0>", optionName>);
+}
+
+// Shows a live vote: a title and up to 4 options with their counts.
+void ShowVote(in Any viewer, in String title, in String[] options, in Player[] players, in Number vote)
+{
+    CreateHudText(viewer, title, null, null, Location.Top, 10, Color.Yellow, Color.White, Color.White, HudTextRev.VisibleToSortOrderStringAndColor,
+        Spectators.DefaultVisibility);
+    CreateHudText(CountOf(options) > 0 ? viewer : null, null, VoteOptionLine(0, options[0], VotesFor(players, 0, vote)), null, Location.Top, 11, Color.White,
+        Color.White, Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(options) > 1 ? viewer : null, null, VoteOptionLine(1, options[1], VotesFor(players, 1, vote)), null, Location.Top, 12, Color.White,
+        Color.White, Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(options) > 2 ? viewer : null, null, VoteOptionLine(2, options[2], VotesFor(players, 2, vote)), null, Location.Top, 13, Color.White,
+        Color.White, Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(options) > 3 ? viewer : null, null, VoteOptionLine(3, options[3], VotesFor(players, 3, vote)), null, Location.Top, 14, Color.White,
+        Color.White, Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+}

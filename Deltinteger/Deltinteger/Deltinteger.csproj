@@ -16,6 +16,15 @@
     <!-- Defaults to ./bin/configuration/version/browser-wasm/AppBundle -->
     <WasmAppDir>../bin/AppBundle</WasmAppDir>
   </PropertyGroup>
+  <!-- Garbage collection. Server GC collects on every core at once instead of pausing the compiler on one, and DATAS
+       (dynamic adaptation) keeps its memory near the default GC's by only using as many heaps as the work needs.
+       On large scripts this made compiles about 25% faster for about 15% more peak memory. Server GC without DATAS
+       was faster still but grew to several GB, too much for the language server. Only for 64-bit builds: DATAS
+       needs the 64-bit GC, and plain server GC could run a 32-bit process out of address space. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'win-x64' or '$(RuntimeIdentifier)' == 'linux-x64'">
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.1"/>
     <PackageReference Include="TextCopy" Version="1.7.1"/>
@@ -29,8 +38,13 @@
     <Content Include="Languages\*.*">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
-    <Content Include="Modules\*.*">
+    <!-- Subfolders too: Modules\OSTW library is the bundled OSTW library (import "!OSTW library/library.ostw"). -->
+    <Content Include="Modules\**\*">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
+    <!-- The editor's page, served when the compiler runs in UI mode (see UI Server/UiServer.cs). -->
+    <Content Include="UI\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="Maps.json">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>

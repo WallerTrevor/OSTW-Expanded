@@ -60,7 +60,7 @@ namespace Deltin.Deltinteger.Parse
                 if (callingMethod.Attributes.CallInfo != null)
                 {
                     // Restricted calls.
-                    RestrictedCall.BridgeMethodCall(parseInfo, callingMethod.Attributes.CallInfo, invokeInfo.TargetRange, callingMethod.Name, overloadChooser.Match.Option.RestrictedValuesAreFatal);
+                    RestrictedCall.BridgeMethodCall(parseInfo, callingMethod.Attributes.CallInfo, invokeInfo.TargetRange, callingMethod.Name, overloadChooser.Match.Option.RestrictedValuesAreFatal, callingMethod is Events.EventInstance);
 
                     // Apply
                     callingMethod.Attributes.CallInfo.OnCompleted.OnReady(result.Apply);
@@ -191,6 +191,8 @@ namespace Deltin.Deltinteger.Parse
         public IScopeable TargetScopeable => Function;
         private readonly object _additionalData;
         private readonly OverloadMatch _match;
+        /// <summary>How the given values matched the parameters (NullSafety reads what EntityExists(x) checks).</summary>
+        public OverloadMatch Match => _match;
         private readonly ParseInfo _parseInfo;
         private readonly DocRange _targetRange;
         private readonly bool _usedAsExpression;

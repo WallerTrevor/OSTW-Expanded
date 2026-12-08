@@ -12,7 +12,9 @@ namespace Deltin.Deltinteger.Parse
 {
     public class DefinedMethodProvider : IElementProvider, IMethodProvider, ITypeArgTrackee, IApplyBlock, IDeclarationKey, IGetContent
     {
-        public string Name => Context.Identifier.GetText();
+        /// <summary>The method's name. A property's set is SetName (SetHealth): its workshop subroutine and variables are
+        /// named from it.</summary>
+        public string Name => SetterOf is null ? Context.Identifier.GetText() : "Set" + Context.Identifier.GetText();
         public LanguageServer.Location DefinedAt => new LanguageServer.Location(_parseInfo.Script.Uri, Context.Identifier.GetRange(Context.Range));
 
         public FunctionContext Context { get; }
@@ -35,6 +37,29 @@ namespace Deltin.Deltinteger.Parse
 
         public DefinedMethodInstance OverridingFunction { get; }
 
+        /// <summary>The property this method is the set of (Properties.cs), or null. No scope holds a set: assigning its
+        /// property runs it, and the property is what code and the editor name.</summary>
+        public Var SetterOf { get; }
+        /// <summary>Declared "Player? Find()": what it gives back may be null (NullSafety.cs).</summary>
+        public bool ReturnsNullable => Context.Type is ParseType { Nullable: not null };
+        public ScriptFile Script => _parseInfo.Script;
+
+        /// <summary>
+        /// The method at the start of the chain of overrides this one belongs to: the method it overrides, the method
+        /// that one overrides, and so on (this method itself when it overrides nothing). An override and the methods it
+        /// overrides are one method to rename and to find the uses of, so they are all linked to this one.
+        /// </summary>
+        public DefinedMethodProvider OverrideRoot
+        {
+            get
+            {
+                var root = this;
+                for (int depth = 0; depth < 100 && root.OverridingFunction?.Provider is DefinedMethodProvider overridden && overridden != root; depth++)
+                    root = overridden;
+                return root;
+            }
+        }
+
         public CallInfo CallInfo { get; }
 
         public BlockAction Block { get; private set; }
@@ -50,11 +75,12 @@ namespace Deltin.Deltinteger.Parse
         private readonly ParseInfo _parseInfo;
         private readonly Scope _methodScope;
 
-        private DefinedMethodProvider(ParseInfo parseInfo, IScopeHandler scopeProvider, FunctionContext context, IDefinedTypeInitializer containingType)
+        private DefinedMethodProvider(ParseInfo parseInfo, IScopeHandler scopeProvider, FunctionContext context, IDefinedTypeInitializer containingType, Var setterOf)
         {
             _parseInfo = parseInfo;
             Context = context;
             ContainingType = containingType;
+            SetterOf = setterOf;
 
             IsSubroutine = context.Subroutine?.Name is not null;
 
@@ -129,6 +155,8 @@ namespace Deltin.Deltinteger.Parse
             // Get the type.
             if (!context.Type.IsVoid)
                 ReturnType = TypeFromContext.GetCodeTypeFromContext(parseInfo, _methodScope, context.Type);
+            if (ReturnsNullable && ReturnType is not null && !NullSafety.CanBeNull(ReturnType))
+                parseInfo.Error($"Only a Player, a class or an interface can be marked ? (may be null): a {ReturnType.GetName()} can't be checked", ((ParseType)context.Type).Nullable);
 
             // Get the function description.
             MetaComment = ParsedMetaComment.FromMetaComment(context.MetaComment);
@@ -149,17 +177,22 @@ namespace Deltin.Deltinteger.Parse
             if (aspectOfDefinitionGeneratesActions)
                 CallInfo.AddRestrictedCall(new(RestrictedCallType.Action, parseInfo.GetLocation(nameRange), "Function generates actions"));
 
-            // Check conflicts and add to scope.
-            scopeProvider.CheckConflict(parseInfo, new(Name, ParameterTypes), nameRange);
-            scopeProvider.Add(GetDefaultInstance(scopeProvider.DefinedIn()), Static);
+            // Check conflicts and add to scope, with the LSP elements. A property's set has none: it is the property's.
+            if (setterOf is null)
+            {
+                scopeProvider.CheckConflict(parseInfo, new(Name, ParameterTypes), nameRange);
+                scopeProvider.Add(GetDefaultInstance(scopeProvider.DefinedIn()), Static);
 
-            // Add LSP elements
-            // Hover
-            parseInfo.Script.AddHover(nameRange, GetLabel(parseInfo.TranslateInfo, LabelInfo.Hover));
-            // 'references' code lens
-            parseInfo.Script.AddCodeLensRange(new ReferenceCodeLensRange(this, parseInfo, CodeLensSourceType.Function, DefinedAt.range));
-            // Rename & go-to-definition
-            parseInfo.Script.Elements.AddDeclarationCall(this, new DeclarationCall(nameRange, true));
+                // Add LSP elements
+                // Hover
+                parseInfo.Script.AddHover(nameRange, GetLabel(parseInfo.TranslateInfo, LabelInfo.Hover));
+                // 'references' code lens
+                parseInfo.Script.AddCodeLensRange(new ReferenceCodeLensRange(this, parseInfo, CodeLensSourceType.Function, DefinedAt.range));
+                // Rename & go-to-definition. An override's name also names the method it overrides: renaming one renames both.
+                if (OverrideRoot != this)
+                    parseInfo.Script.Elements.AddDeclarationCall(OverrideRoot, new DeclarationCall(nameRange, false));
+                parseInfo.Script.Elements.AddDeclarationCall(this, new DeclarationCall(nameRange, true));
+            }
             // todo: 'override' code lens
             // if (Attributes.IsOverrideable)
             //     parseInfo.Script.AddCodeLensRange(new ImplementsCodeLensRange(this, parseInfo.Script, CodeLensSourceType.Function, nameRange));
@@ -175,6 +208,7 @@ namespace Deltin.Deltinteger.Parse
         {
             var parseInfo = _parseInfo
                 .SetReturnType(ReturnType)
+                .SetReturnNullable(ReturnsNullable)
                 .SetThisType(ContainingType)
                 .SetCallInfo(CallInfo)
                 .SetIsInRefFunction(Ref);
@@ -226,10 +260,12 @@ namespace Deltin.Deltinteger.Parse
             return instance;
         }
 
-        public static DefinedMethodProvider GetDefinedMethod(ParseInfo parseInfo, IScopeHandler scopeHandler, FunctionContext context, IDefinedTypeInitializer containingType)
-            => new DefinedMethodProvider(parseInfo, scopeHandler, context, containingType);
+        public static DefinedMethodProvider GetDefinedMethod(ParseInfo parseInfo, IScopeHandler scopeHandler, FunctionContext context, IDefinedTypeInitializer containingType, Var setterOf = null)
+            => new DefinedMethodProvider(parseInfo, scopeHandler, context, containingType, setterOf);
 
-        public MarkupBuilder GetLabel(DeltinScript deltinScript, LabelInfo labelInfo) => labelInfo.MakeFunctionLabel(deltinScript, ReturnType, Name, ParameterProviders, GenericTypes, MetaComment);
+        public MarkupBuilder GetLabel(DeltinScript deltinScript, LabelInfo labelInfo) => SetterOf is not null
+            ? new MarkupBuilder().Add("set " + SetterOf.Name)
+            : labelInfo.MakeFunctionLabel(deltinScript, ReturnType, Name, ParameterProviders, GenericTypes, MetaComment);
     }
 
     public class DefinedMethodInstance : IMethod
@@ -289,7 +325,9 @@ namespace Deltin.Deltinteger.Parse
 
         public object Call(ParseInfo parseInfo, DocRange callRange)
         {
-            // LSP
+            // LSP. A call to an override is also a use of the method it overrides (see OverrideRoot).
+            if (Provider.OverrideRoot != Provider)
+                parseInfo.Script.Elements.AddDeclarationCall(Provider.OverrideRoot, new DeclarationCall(callRange, false));
             parseInfo.Script.Elements.AddDeclarationCall(Provider, new DeclarationCall(callRange, false));
             parseInfo.Script.AddDefinitionLink(callRange, Provider.DefinedAt);
 

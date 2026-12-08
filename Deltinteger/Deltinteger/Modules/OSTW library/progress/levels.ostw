@@ -1,0 +1,48 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  Levels: XP and levels from a single variable of yours holding total XP. Each level needs base XP plus step more
+//  than the last (100, 150, 200... by default), so the level can be worked out from XP without storing it.
+// ============================================================================
+
+// XP needed to go from level to the next.
+Number XpForNextLevel(Number level, Number base = 100, Number step = 50): base + step * (level - 1);
+// Total XP needed to reach level.
+Number TotalXpForLevel(Number level, Number base = 100, Number step = 50): (level - 1) * base + step * (level - 1) * (level - 2) / 2;
+// The level for total xp (1 at 0 XP).
+Number LevelFromXp(Number xp, Number base = 100, Number step = 50): 1 + (step == 0 ? RoundDown(xp / base + 0.0001) :
+    RoundDown((SquareRoot((base - step / 2) * (base - step / 2) + 2 * step * xp) - (base - step / 2)) / step + 0.0001));
+// XP earned since reaching the current level.
+Number XpIntoLevel(Number xp, Number base = 100, Number step = 50): xp - TotalXpForLevel(LevelFromXp(xp, base, step), base, step);
+// How far to the next level, 0 to 1.
+Number LevelProgress(Number xp, Number base = 100, Number step = 50): XpIntoLevel(xp, base, step) / XpForNextLevel(LevelFromXp(xp, base, step), base, step);
+// "Lv. 5".
+String LevelText(Number level): <"Lv. <0>", level>;
+// "35/300 XP" toward the next level.
+String XpText(Number xp, Number base = 100, Number step = 50): <"<0>/<1> XP", RoundDown(XpIntoLevel(xp, base, step)),
+    XpForNextLevel(LevelFromXp(xp, base, step), base, step)>;
+
+// Celebrates reaching newLevel.
+void PlayLevelUpEffect(in Player player, in Number newLevel)
+{
+    BigMessage(player, <"Level <0>!", newLevel>);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.RingExplosion, Color.Yellow, player, 4);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.BuffExplosionSound, Color.White, player, 100);
+}
+
+// Adds XP and celebrates any level gained. xp is your variable.
+void AddXp(ref Number xp, in Player player, in Number amount, in Number base = 100, in Number step = 50)
+{
+    if (LevelFromXp(xp + amount, base, step) > LevelFromXp(xp, base, step))
+    {
+        PlayLevelUpEffect(player, LevelFromXp(xp + amount, base, step));
+    }
+    xp += amount;
+}
+
+// A level bar: "Lv. 5  35/300 XP".
+void ShowLevelBar(in Player player, in Number xp, in Number base = 100, in Number step = 50, in Number sortOrder = 0)
+{
+    CreateProgressBarHudText(player, LevelProgress(xp, base, step) * 100, <"<0>  <1>", LevelText(LevelFromXp(xp, base, step)), XpText(xp, base, step)>,
+        Location.Top, sortOrder, Color.Yellow, Color.White, ProgressBarHudEvaluation.VisibleToValuesAndColor, Spectators.DefaultVisibility);
+}

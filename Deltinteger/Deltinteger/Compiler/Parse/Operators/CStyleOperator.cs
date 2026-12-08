@@ -87,8 +87,9 @@ record CStyleOperator(int Precedence, string Text, CStyleOperatorType Type, Toke
     // Ternary
     public static CStyleOperator Ternary { get; } = new(2, "?", CStyleOperatorType.TernaryLeft, TokenType.QuestionMark);
     public static CStyleOperator RhsTernary { get; } = new(3, ":", CStyleOperatorType.TernaryRight, TokenType.Colon);
-    // Boolean
+    // Boolean. 'value ?? fallback' goes with ||.
     public static CStyleOperator Or { get; } = Binary(4, "||", TokenType.Or);
+    public static CStyleOperator NullCoalesce { get; } = Binary(4, "??", TokenType.NullCoalesce);
     public static CStyleOperator And { get; } = Binary(5, "&&", TokenType.And);
     // Comparison
     public static CStyleOperator Equal { get; } = Binary(6, "==", TokenType.EqualEqual);
@@ -112,6 +113,7 @@ record CStyleOperator(int Precedence, string Text, CStyleOperatorType Type, Toke
     public static CStyleOperator Dot { get; } = DotOp(13, ".", TokenType.Dot);
     // Some more precedence data for other types of operators.
     public const int TypeCastPrecedence = 11;
+    public const int WithPrecedence = 12;
     public const int ArrayIndexPrecedence = 13;
     public const int InvokePrecedence = 14;
 
@@ -120,7 +122,7 @@ record CStyleOperator(int Precedence, string Text, CStyleOperatorType Type, Toke
     static CStyleOperator DotOp(int precedence, string text, TokenType tokenType) => Binary(precedence, text, tokenType);
 
     public static CStyleOperator[] BinaryOperators { get; } = new[] {
-        Squiggle, Dot, Equal, NotEqual, GreaterThan, LessThan, GreaterThanOrEqual, LessThanOrEqual, And, Or, Subtract, Add, Modulo, Divide, Multiply, Power,
+        Squiggle, Dot, Equal, NotEqual, GreaterThan, LessThan, GreaterThanOrEqual, LessThanOrEqual, And, Or, NullCoalesce, Subtract, Add, Modulo, Divide, Multiply, Power,
         Ternary, RhsTernary, Is
     };
     public static CStyleOperator[] UnaryOperators { get; } = new[] { Not, Inv };

@@ -1,0 +1,52 @@
+import "base1024.ostw";
+
+// ============================================================================
+//  Quarters: 0.25 accuracy.  Best for rough spots: spawn points, pickups, prop and effect positions.
+//  Vectors: 4 characters each, 32 per string, -1024 to 1023.75 per axis.
+//  Numbers: 2 characters each, 64 per string, -131072 to 131071.75.
+//  Make the data with:  python3 encode_base1024.py 0.25 vectors "Vector(1, 2, 3), Vector(4, 5, 6)"
+//                  or:  python3 encode_base1024.py 0.25 numbers "1, 2.5, -3"
+//  table is your stored Base1024Table() variable (see base1024.ostw). index starts at 0.
+// ============================================================================
+
+// The vector at index.
+Vector QuarterVectorAt(String table, String[] data, Number index): Vector(
+    (Base1024Digit(table, data[RoundDown(index / 32)], index % 32 * 4 + 0) * 8 + RoundDown(Base1024Digit(table, data[RoundDown(index / 32)], index % 32 * 4 + 1) / 128) - 4096) / 4,
+    ((Base1024Digit(table, data[RoundDown(index / 32)], index % 32 * 4 + 1) % 128) * 64 + RoundDown(Base1024Digit(table, data[RoundDown(index / 32)], index % 32 * 4 + 2) / 16) - 4096) / 4,
+    ((Base1024Digit(table, data[RoundDown(index / 32)], index % 32 * 4 + 2) % 16) * 512 + RoundDown(Base1024Digit(table, data[RoundDown(index / 32)], index % 32 * 4 + 3) / 2) - 4096) / 4);
+// How many vectors the data holds.
+Number NumberOfQuarterVectors(String[] data): Base1024ItemCount(data, 32, 4);
+
+// The number at index.
+Number QuarterNumberAt(String table, String[] data, Number index): (Base1024Pair(table, data[RoundDown(index / 64)], index % 64 * 2) - 524288) / 4;
+// How many numbers the data holds.
+Number NumberOfQuarterNumbers(String[] data): Base1024ItemCount(data, 64, 2);
+
+// Decodes every vector into output (a variable you own), using counter (another variable) for the loop.
+// Pauses a tick every 25 vectors so big data doesn't spike the server.
+void DecodeQuarterVectors(ref Vector[] output, ref Number counter, in String table, in String[] data)
+{
+    output = [];
+    for (counter = 0; NumberOfQuarterVectors(data); 1)
+    {
+        output[counter] = QuarterVectorAt(table, data, counter);
+        if (counter % 25 == 24)
+        {
+            MinWait();
+        }
+    }
+}
+
+// Decodes every number into output, the same way.
+void DecodeQuarterNumbers(ref Number[] output, ref Number counter, in String table, in String[] data)
+{
+    output = [];
+    for (counter = 0; NumberOfQuarterNumbers(data); 1)
+    {
+        output[counter] = QuarterNumberAt(table, data, counter);
+        if (counter % 25 == 24)
+        {
+            MinWait();
+        }
+    }
+}

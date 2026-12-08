@@ -68,8 +68,12 @@ namespace Deltin.Deltinteger
         public static string Message_Element(RestrictedCallType type) => $"A restricted value of type '{StringFromCallType(type)}' cannot be called in this rule.";
         public static string Message_EventPlayerDefault(string name)
             => $"The variable '{name}' is a player variable and no player was provided in a global rule.";
-        public static string Message_FunctionCallsRestricted(string functionName, RestrictedCallType type)
+        public static string Message_FunctionCallsRestricted(string functionName, RestrictedCallType type, bool isEvent = false)
         {
+            if (isEvent)
+                return type is RestrictedCallType.Action
+                    ? $"The event '{functionName}' cannot be fired in a condition because it runs actions."
+                    : $"The event '{functionName}' has a listener that uses a restricted value of type '{StringFromCallType(type)}'.";
             if (type is RestrictedCallType.Action)
                 return $"The function '{functionName}' cannot be used in a condition because it generates actions.";
             return $"The function '{functionName}' calls a restricted value of type '{StringFromCallType(type)}'.";
@@ -111,7 +115,7 @@ namespace Deltin.Deltinteger
             }
         }
 
-        public static void BridgeMethodCall(ParseInfo parseInfo, CallInfo callInfo, DocRange range, string name, bool fatal)
+        public static void BridgeMethodCall(ParseInfo parseInfo, CallInfo callInfo, DocRange range, string name, bool fatal, bool isEvent = false)
             => parseInfo.TranslateInfo.StagedInitiation.On(InitiationStage.PostContent, () =>
             {
                 // Collect the restricted calls.
@@ -121,7 +125,7 @@ namespace Deltin.Deltinteger
                     parseInfo.RestrictedCallHandler.AddRestrictedCall(new RestrictedCall(
                         restrictedCallType,
                         parseInfo.GetLocation(range),
-                        RestrictedCall.Message_FunctionCallsRestricted(name, restrictedCallType),
+                        RestrictedCall.Message_FunctionCallsRestricted(name, restrictedCallType, isEvent),
                         fatal
                     ));
                 }

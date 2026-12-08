@@ -1,0 +1,108 @@
+import "../math/math.ostw";
+import "../arrays/arrays.ostw";
+
+// ============================================================================
+//  Heroes: roles, hero groups (snipers, hitscan, close range...), random heroes, names with icons,
+//  and forcing or limiting heroes. Ability state is in abilities/state.ostw.
+//  The groups are judgment calls for bot and mode logic: edit them to taste.
+// ============================================================================
+
+// ---------- Roles ----------
+
+// On a tank hero.
+Boolean IsTankHero(Player player = EventPlayer()): ArrayContains(AllTankHeroes(), HeroOf(player));
+// On a damage hero.
+Boolean IsDamageHero(Player player = EventPlayer()): ArrayContains(AllDamageHeroes(), HeroOf(player));
+// On a support hero.
+Boolean IsSupportHero(Player player = EventPlayer()): ArrayContains(AllSupportHeroes(), HeroOf(player));
+// True if the player is on one of these heroes.
+Boolean IsOneOfHeroes(Player player, Hero[] heroes): ArrayContains(heroes, HeroOf(player));
+// Playing hero, or Echo duplicating hero.
+Boolean IsPlayingHero(Hero hero, Player player = EventPlayer()): HeroOf(player) == hero || HeroBeingDuplicated(player) == hero;
+// "Tank", "Damage" or "Support".
+String RoleName(Hero hero): ArrayContains(AllTankHeroes(), hero) ? "Tank" : (ArrayContains(AllSupportHeroes(), hero) ? "Support" : "Damage");
+
+// ---------- Groups ----------
+
+// Long-range precision heroes.
+Hero[] AllSniperHeroes(): [Hero.Widowmaker, Hero.Hanzo, Hero.Ashe, Hero.Ana, Hero.Sojourn];
+// Heroes whose main weapon hits instantly (no travel time to lead).
+Hero[] AllHitscanHeroes(): [Hero.Widowmaker, Hero.Ashe, Hero.Cassidy, Hero.Soldier76, Hero.Sombra, Hero.Tracer, Hero.Bastion, Hero.Sojourn, Hero.Reaper,
+    Hero.Baptiste, Hero.WreckingBall, Hero.Dva, Hero.Illari];
+// Heroes whose main weapon fires travelling projectiles (bots have to lead these).
+Hero[] AllProjectileHeroes(): [Hero.Hanzo, Hero.Genji, Hero.Pharah, Hero.Junkrat, Hero.Mei, Hero.Torbjorn, Hero.Zenyatta, Hero.Echo, Hero.Lucio, Hero.Mercy,
+    Hero.Ana, Hero.Kiriko, Hero.Sigma, Hero.Orisa, Hero.Lifeweaver, Hero.Juno, Hero.Freja, Hero.Roadhog, Hero.Doomfist, Hero.Venture];
+// Heroes that fight up close.
+Hero[] AllCloseRangeHeroes(): [Hero.Reinhardt, Hero.Brigitte, Hero.Winston, Hero.Reaper, Hero.Mei, Hero.Doomfist, Hero.JunkerQueen, Hero.Ramattra,
+    Hero.Hazard, Hero.Venture, Hero.Vendetta, Hero.Moira, Hero.Symmetra, Hero.Mauga];
+// Heroes that fly or hover.
+Hero[] AllFlyingHeroes(): [Hero.Pharah, Hero.Mercy, Hero.Echo, Hero.Juno];
+// Heroes that carry a barrier shield.
+Hero[] AllBarrierHeroes(): [Hero.Reinhardt, Hero.Sigma, Hero.Winston, Hero.Brigitte, Hero.Ramattra];
+// Very mobile heroes (dashes, blinks, wall rides).
+Hero[] AllMobileHeroes(): [Hero.Tracer, Hero.Genji, Hero.Lucio, Hero.Winston, Hero.WreckingBall, Hero.Doomfist, Hero.Sombra, Hero.Kiriko, Hero.Venture,
+    Hero.Juno, Hero.Echo, Hero.Pharah, Hero.Mercy];
+// On one of the hitscan heroes.
+Boolean IsHitscanHero(Player player = EventPlayer()): ArrayContains(AllHitscanHeroes(), HeroOf(player));
+// On one of the close-range heroes.
+Boolean IsCloseRangeHero(Player player = EventPlayer()): ArrayContains(AllCloseRangeHeroes(), HeroOf(player));
+
+// ---------- Picking heroes ----------
+
+// Any random hero.
+Hero RandomHero(): RandomValueInArray(AllHeroes());
+// A random tank hero.
+Hero RandomTankHero(): RandomValueInArray(AllTankHeroes());
+// A random damage hero.
+Hero RandomDamageHero(): RandomValueInArray(AllDamageHeroes());
+// A random support hero.
+Hero RandomSupportHero(): RandomValueInArray(AllSupportHeroes());
+// Every hero except these (e.g. ban a few from a random-hero mode).
+Hero[] AllHeroesExcept(Hero[] excluded): FilteredArray(AllHeroes(), !ArrayContains(excluded, ArrayElement()));
+// A random hero that is not one of these.
+Hero RandomHeroExcept(Hero[] excluded): RandomValueInArray(AllHeroesExcept(excluded));
+// A random hero that isn't the player's current one (hero roulette).
+Hero RandomNewHeroFor(Player player = EventPlayer()): RandomValueInArray(RemoveFromArray(AllHeroes(), HeroOf(player)));
+// The next hero in the hero list (hero select menus).
+Hero NextHero(Hero hero): NextValueInArray(AllHeroes(), hero);
+// The previous hero in the hero list.
+Hero PreviousHero(Hero hero): PreviousValueInArray(AllHeroes(), hero);
+
+// ---------- Names ----------
+
+// "[icon] Ana" text.
+String HeroNameWithIcon(Hero hero): <"<0> <1>", HeroIconString(hero), hero>;
+// "[icon] PlayerName" text, with the icon of their hero.
+String PlayerNameWithHeroIcon(Player player = EventPlayer()): <"<0> <1>", HeroIconString(HeroOf(player)), player>;
+
+// ---------- Forcing and limiting heroes ----------
+
+// Makes the player play hero (and stay on it until ReleaseHero).
+void ForceHero(in Player player, in Hero hero)
+{
+    ForcePlayerHero(player, hero);
+}
+
+// Lets the player pick heroes freely again.
+void ReleaseHero(in Player player)
+{
+    StopForcingHero(player);
+}
+
+// Only lets the player pick from heroes.
+void LimitHeroesTo(in Player player, in Hero[] heroes)
+{
+    SetAllowedHeroes(player, heroes);
+}
+
+// Allows every hero again.
+void AllowAllHeroes(in Player player)
+{
+    ResetHeroAvailability(player);
+}
+
+// Swaps the player to a random different hero (hero roulette).
+void SwapToRandomHero(in Player player)
+{
+    ForcePlayerHero(player, RandomNewHeroFor(player));
+}

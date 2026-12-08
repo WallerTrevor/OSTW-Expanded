@@ -1,0 +1,131 @@
+import "../math/math.ostw";
+import "../time/time.ostw";
+
+// ============================================================================
+//  Text: numbers and values turned into display text for HUDs, messages and in-world text.
+//  Macros only. Overwatch has no padding or number formatting, so these build it from small conditions.
+//  Only plain characters are used: symbols outside Overwatch's font show up as empty squares.
+// ============================================================================
+
+// ---------- Time ----------
+
+// "1:05" from 65 seconds (anything below 0 shows 0:00).
+String TimeText(Number seconds): <"<0>:<1><2>", RoundDown(Max(0, seconds) / 60), RoundDown(Max(0, seconds) % 60) < 10 ? "0" : "", RoundDown(Max(0, seconds) % 60)>;
+// A countdown that rounds up like real game timers: shows 1:00 until a full second has passed.
+String CountdownText(Number secondsLeft): TimeText(RoundUp(secondsLeft));
+// The time left until a TotalTimeElapsed() timestamp, as a countdown: TimeLeftText(roundEndsAt).
+String TimeLeftText(Number endTime): CountdownText(endTime - TotalTimeElapsed());
+// "1:05.3" with tenths of a second (race times, best laps).
+String StopwatchText(Number seconds): <"<0>.<1>", TimeText(seconds), RoundDown(Max(0, seconds) * 10) % 10>;
+
+// ---------- Numbers ----------
+
+// "+3", "-2" or "0".
+String SignedText(Number value): <"<0><1>", value > 0 ? "+" : "", value>;
+// Golf-style score against par: "E" for even, else "+2" or "-1".
+String ScoreToParText(Number strokesOverPar): strokesOverPar == 0 ? "E" : SignedText(strokesOverPar);
+// "007" from 7 with 3 digits (whole numbers below 10 ^ digits, digits up to 7). The trick: add 10 ^ digits, drop the leading 1.
+String ZeroPaddedText(Number value, Number digits = 2): StringSlice(<"<0>", RoundDown(value) + PowerOfTen(digits)>, 1, digits);
+// Always shows exactly that many decimals, rounded: DecimalText(3.1, 2) = "3.10", DecimalText(-0.456, 1) = "-0.5".
+String DecimalText(Number value, Number decimals = 2): <"<0><1>.<2>", value < 0 ? "-" : "",
+    RoundDown(RoundToInteger(AbsoluteValue(value) * PowerOfTen(decimals), Rounding.Nearest) / PowerOfTen(decimals)),
+    StringSlice(<"<0>", RoundToInteger(AbsoluteValue(value) * PowerOfTen(decimals), Rounding.Nearest) % PowerOfTen(decimals) + PowerOfTen(decimals)>, 1, decimals)>;
+// "1 coin" or "3 coins".
+String PluralText(Number count, String singular, String plural): <"<0> <1>", count, count == 1 ? singular : plural>;
+// "1st", "2nd", "3rd", "4th", "11th", "22nd"...
+String OrdinalText(Number position): <"<0><1>", position, IsBetween(position % 100, 11, 13) ? "th" :
+    (position % 10 == 1 ? "st" : (position % 10 == 2 ? "nd" : (position % 10 == 3 ? "rd" : "th")))>;
+// "75%" from 0.75.
+String PercentText(Number fraction): <"<0>%", RoundToNearest(fraction * 100)>;
+// "3/10".
+String OutOfText(Number current, Number total): <"<0>/<1>", current, total>;
+// "12m" (rounded meters).
+String MetersText(Number meters): <"<0>m", RoundToNearest(meters)>;
+// "8.5 m/s".
+String SpeedText(Number metersPerSecond): <"<0> m/s", RoundToDecimals(metersPerSecond, 1)>;
+// "Ready" or "3.2s" for an ability or item cooldown.
+String CooldownReadyText(Number secondsLeft): secondsLeft <= 0 ? "Ready" : <"<0>s", DecimalText(secondsLeft, 1)>;
+// "150/200" health.
+String HealthText(Player player = EventPlayer()): <"<0>/<1>", RoundUp(Health(player)), RoundUp(MaxHealth(player))>;
+// One hex digit of value: the one for place (1, 16, 256, 4096, 65536 or 1048576). Used by HexText.
+String HexDigitText(Number value, Number place): StringSlice("0123456789ABCDEF", RoundDown(value / place) % 16, 1);
+// A whole number from 0 to 16777215 as hex, zero padded to digits (1 to 6): HexText(255) = "FF", HexText(4095, 4) = "0FFF".
+String HexText(Number value, Number digits = 2): StringSlice(<"<0><1>", <"<0><1><2>", HexDigitText(value, 1048576), HexDigitText(value, 65536), HexDigitText(value, 4096)>,
+    <"<0><1><2>", HexDigitText(value, 256), HexDigitText(value, 16), HexDigitText(value, 1)>>, 6 - digits, digits);
+// The value of the hex character indexFromRight places from the end of hex (0-9, A-F or a-f), or 0 past its start. Used by HexToNumber.
+Number HexCharValue(String hex, Number indexFromRight): StringLength(hex) > indexFromRight ? IndexOfStringChar("0123456789ABCDEF0123456789abcdef",
+    CharInString(hex, StringLength(hex) - 1 - indexFromRight)) % 16 : 0;
+// A hex number (up to 6 digits, upper or lower case) as a number: HexToNumber("FF") = 255. Pass a variable: hex is read 18 times.
+Number HexToNumber(String hex): HexCharValue(hex, 0) + HexCharValue(hex, 1) * 16 + HexCharValue(hex, 2) * 256 +
+    HexCharValue(hex, 3) * 4096 + HexCharValue(hex, 4) * 65536 + HexCharValue(hex, 5) * 1048576;
+
+// ---------- Words ----------
+
+// Text that types itself out from startTime (a TotalTimeElapsed() timestamp), for dialogue boxes.
+String TypewriterText(String text, Number startTime, Number charactersPerSecond = 30): StringSlice(text, 0,
+    RoundDown(Max(0, TotalTimeElapsed() - startTime) * charactersPerSecond));
+// count empty lines (up to 20), to push HUD text further down the screen.
+String NewLinesText(Number count): StringSlice("\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n", 0, count);
+
+// A text health bar for over-head in-world text ("||||||....").
+String HealthBarText(Player player = EventPlayer(), Number length = 10): BarText(NormalizedHealth(player), length);
+
+// text in Overwatch's other font: wrapped in invisible line-separator characters (U+2028), which switch the font.
+String AltFontText(Any text): <" <0> ", text>;
+// text with two replacements made: every find1 becomes replace1, then every find2 becomes replace2.
+String StringReplaceTwo(String text, String find1, String replace1, String find2, String replace2): StringReplace(StringReplace(text, find1, replace1), find2, replace2);
+
+// "ON" or "OFF".
+String OnOffText(Boolean condition): condition ? "ON" : "OFF";
+// "Yes" or "No".
+String YesNoText(Boolean condition): condition ? "Yes" : "No";
+// A text progress bar like "||||||....". fraction is 0 to 1, length is up to 20 characters.
+String BarText(Number fraction, Number length = 10): <"<0><1>", StringSlice("||||||||||||||||||||", 0, RoundToNearest(Clamp01(fraction) * length)),
+    StringSlice("....................", 0, length - RoundToNearest(Clamp01(fraction) * length))>;
+
+// ---------- Layout ----------
+
+// text with spaces after it up to width characters (lines up columns; width up to 30).
+String PadRightText(String text, Number width): <"<0><1>", text, StringSlice("                              ", 0, Max(0, width - StringLength(text)))>;
+// text with spaces before it up to width characters.
+String PadLeftText(String text, Number width): <"<0><1>", StringSlice("                              ", 0, Max(0, width - StringLength(text))), text>;
+// text centered in width characters.
+String CenteredText(String text, Number width): <"<0><1><2>", StringSlice("                              ", 0, RoundDown(Max(0, width - StringLength(text)) / 2)), text,
+    StringSlice("                              ", 0, Max(0, width - StringLength(text)) - RoundDown(Max(0, width - StringLength(text)) / 2))>;
+// Two lines.
+String TwoLinesText(String first, String second): <"<0>\n<1>", first, second>;
+// Three lines.
+String ThreeLinesText(String first, String second, String third): <"<0>\n<1>\n<2>", first, second, third>;
+// "\n" and array[index] when the array is that long, or nothing. Used by ListText.
+String ListLineText(Any[] array, Number index): CountOf(array) > index ? <"\n<0>", array[index]> : "";
+// array's values one per line, up to 15 ("Ana\nMercy\nLucio"). Pass a variable: the array is read about 30 times.
+String ListText(Any[] array): <"<0><1><2>", <"<0><1><2>", CountOf(array) > 0 ? <"<0>", array[0]> : "", ListLineText(array, 1), ListLineText(array, 2)>,
+    <"<0><1><2>", <"<0><1><2>", ListLineText(array, 3), ListLineText(array, 4), ListLineText(array, 5)>, <"<0><1><2>", ListLineText(array, 6), ListLineText(array, 7), ListLineText(array, 8)>, <"<0><1><2>", ListLineText(array, 9), ListLineText(array, 10), ListLineText(array, 11)>>,
+    <"<0><1><2>", ListLineText(array, 12), ListLineText(array, 13), ListLineText(array, 14)>>;
+// "12,345" (whole numbers below a million).
+String ThousandsText(Number value): value < 1000 ? <"<0>", RoundDown(value)> : <"<0>,<1>", RoundDown(value / 1000), ZeroPaddedText(value % 1000, 3)>;
+// "950", "1.2k", "3.4M".
+String ShortNumberText(Number value): value >= 1000000 ? <"<0>M", RoundToDecimals(value / 1000000, 1)> : (value >= 1000 ?
+    <"<0>k", RoundToDecimals(value / 1000, 1)> : <"<0>", RoundToNearest(value)>);
+// "1:02:03" (hours, minutes, seconds).
+String HoursMinutesSecondsText(Number seconds): <"<0>:<1>:<2>", RoundDown(seconds / 3600), ZeroPaddedText(RoundDown(seconds / 60) % 60, 2),
+    ZeroPaddedText(RoundDown(seconds) % 60, 2)>;
+// "1. Name  120" for leaderboards.
+String RankLineText(Number rank, Any name, Number score): <"<0>. <1>  <2>", rank, name, score>;
+
+// ---------- Directions ----------
+
+// The compass heading the player faces: "N", "NE"... (N is the map's +Z direction).
+String CompassHeadingText(Player player = EventPlayer()): ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][RoundToNearest(PositiveModulo(
+    -HorizontalFacingAngleOf(player), 360) / 45) % 8];
+// "^", "<", ">" or "v": which way to turn to face a spot (HUD arrows toward objectives).
+String DirectionArrowText(Player player, Vector target): AbsoluteValue(AngleDifference(HorizontalFacingAngleOf(player), HorizontalAngleFromDirection(
+    DirectionTowards(EyePosition(player), target)))) < 30 ? "^" : (AbsoluteValue(AngleDifference(HorizontalFacingAngleOf(player), HorizontalAngleFromDirection(
+    DirectionTowards(EyePosition(player), target)))) > 150 ? "v" : (AngleDifference(HorizontalFacingAngleOf(player), HorizontalAngleFromDirection(
+    DirectionTowards(EyePosition(player), target))) > 0 ? "<" : ">"));
+// "25m" from the player to a spot.
+String DistanceToText(Player player, Vector target): <"<0>m", RoundToNearest(DistanceBetween(PositionOf(player), target))>;
+// "Loading", "Loading.", "Loading.." , "Loading..." animated (waiting screens).
+String LoadingDotsText(String text = "Loading", Number secondsPerDot = 0.4): <"<0><1>", text, StringSlice("...", 0, RoundDown(TotalTimeElapsed() / secondsPerDot) % 4)>;
+// text that blinks on and off (warnings).
+String BlinkingText(String text, Number secondsPerBlink = 0.5): IsBlinkOn(secondsPerBlink) ? text : "";

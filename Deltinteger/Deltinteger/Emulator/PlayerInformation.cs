@@ -23,6 +23,9 @@ public class PlayerList
 {
     readonly List<PlayerInformation> players = [];
 
+    /// <summary>The players, in the order they joined.</summary>
+    public IEnumerable<PlayerInformation> Players => players;
+
     /// <summary>Finds a player in the emulation using it's unique emulation value.</summary>
     public PlayerInformation? GetPlayerInformationFromValue(EmulateValue value)
         => players.FirstOrDefault(p => p.Value == value);

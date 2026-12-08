@@ -1,0 +1,145 @@
+import "../math/math.ostw";
+import "../input/input.ostw";
+
+// ============================================================================
+//  Dev tools: see your position, facing, aim spot and server load while building a mode,
+//  and log spots to the Workshop Inspector to copy into code.
+//  Remove the calls (or put them behind a "debug" setting) before publishing.
+// ============================================================================
+
+// ---------- Text ----------
+
+// "Vector(12.35, 1.2, -45.67)": paste-ready text for your code (2 decimals).
+String VectorCodeText(Vector vector): <"Vector(<0>, <1>, <2>)", RoundToDecimals(XOf(vector), 2), RoundToDecimals(YOf(vector), 2), RoundToDecimals(ZOf(vector), 2)>;
+// The player's position as paste-ready text.
+String PositionCodeText(Player player = EventPlayer()): VectorCodeText(PositionOf(player));
+// "Facing 123.4, pitch -5.2" (horizontal and vertical facing angles).
+String DebugFacingText(Player player = EventPlayer()): <"Facing <0>, pitch <1>", RoundToDecimals(HorizontalFacingAngleOf(player), 1),
+    RoundToDecimals(VerticalFacingAngleOf(player), 1)>;
+// "Server load 40  avg 35  peak 80" (100+ means the server is struggling and the mode may crash).
+String ServerLoadText(): <"Server load <0>  avg <1>  peak <2>", RoundToNearest(ServerLoad()), RoundToNearest(ServerLoadAverage()), RoundToNearest(ServerLoadPeak())>;
+// "Effects 12  texts 30" (Overwatch caps these at 128 each).
+String EntityCountText(): <"Effects <0>  texts <1>", EntityCount(), TextCount()>;
+// "Speed 5.2  flat 5  up 0.1" in meters per second (total, sideways and vertical).
+String DebugSpeedText(Player player = EventPlayer()): <"Speed <0>  flat <1>  up <2>", RoundToDecimals(SpeedOf(player), 1),
+    RoundToDecimals(HorizontalSpeedOf(player), 1), RoundToDecimals(VerticalSpeedOf(player), 1)>;
+// "Aim Vector(...)  normal Vector(...)": the spot under the crosshair and the way that surface faces.
+String DebugAimText(Player player = EventPlayer()): <"Aim <0>  normal <1>", VectorCodeText(AimPointOf(player)), VectorCodeText(AimSurfaceNormalOf(player))>;
+
+// ---------- On screen ----------
+
+// Your position and facing on the left of your screen, live.
+void ShowPositionHud(in Player player = EventPlayer())
+{
+    CreateHudText(player, null, PositionCodeText(player), DebugFacingText(player), Location.Left, -100, Color.White, Color.Yellow, Color.White,
+        HudTextRev.VisibleToAndString, Spectators.VisibleNever);
+}
+
+// Server load and effect/text counts on the right of the screen.
+void ShowServerLoadHud(in Any visibleTo = HostPlayer())
+{
+    CreateHudText(visibleTo, null, ServerLoadText(), EntityCountText(), Location.Right, -100, Color.White, Color.Orange, Color.White,
+        HudTextRev.VisibleToAndString, Spectators.VisibleNever);
+}
+
+// Everything at once for one player: position and facing, aim spot and surface normal, speeds, and server load.
+void ShowDebugHud(in Player player = EventPlayer())
+{
+    ShowPositionHud(player);
+    CreateHudText(player, null, DebugAimText(player), DebugSpeedText(player), Location.Left, -99, Color.White, Color.Yellow, Color.White,
+        HudTextRev.VisibleToAndString, Spectators.VisibleNever);
+    ShowServerLoadHud(player);
+}
+
+// A red dot where you're aiming with its coordinates above it (for placing things).
+void ShowAimMarker(in Player player = EventPlayer())
+{
+    CreateEffect(player, Effect.Sphere, Color.Red, UpdateEveryFrame(AimPointOf(player)), 0.15, EffectRev.VisibleToPositionAndRadius);
+    CreateInWorldText(player, VectorCodeText(AimPointOf(player)), UpdateEveryFrame(AimPointOf(player) + Vector(0, 0.4, 0)), 1, Clipping.DoNotClip,
+        InworldTextRev.VisibleToPositionAndString, Color.White, Spectators.VisibleNever);
+}
+
+// ---------- Inspector and testing ----------
+
+// Logs "PlayerName: Vector(...)" to the Workshop Inspector, ready to copy.
+void LogPosition(in Player player = EventPlayer())
+{
+    LogToInspector(<"<0>: <1>", player, PositionCodeText(player)>);
+}
+
+// Logs the spot you're aiming at.
+void LogAimPoint(in Player player = EventPlayer())
+{
+    LogToInspector(<"<0> aims at <1>", player, VectorCodeText(AimPointOf(player))>);
+}
+
+// Teleports you to where you're aiming (fast testing).
+void TeleportToAim(in Player player = EventPlayer())
+{
+    Teleport(player, AimPointOf(player));
+}
+
+// Makes you unkillable while testing.
+void MakeInvincible(in Player player = EventPlayer())
+{
+    SetStatus(player, null, Status.Invincible, 9999);
+}
+
+// ---------- Drawing helpers ----------
+
+// Draws X (red), Y (green) and Z (blue) axis lines at a spot (3 beams).
+void DrawAxes(in Vector position, in Number size = 1)
+{
+    CreateBeamEffect(AllPlayers(Team.All), BeamType.GoodBeam, position, position + Vector(size, 0, 0), Color.Red, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateBeamEffect(AllPlayers(Team.All), BeamType.GoodBeam, position, position + Vector(0, size, 0), Color.Green, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateBeamEffect(AllPlayers(Team.All), BeamType.GoodBeam, position, position + Vector(0, 0, size), Color.Blue, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// A beam showing the way and speed the player is moving.
+void ShowVelocityBeam(in Player player)
+{
+    CreateBeamEffect(AllPlayers(Team.All), BeamType.GoodBeam, UpdateEveryFrame(PositionOf(player) + Vector(0, 1, 0)), UpdateEveryFrame(PositionOf(player) +
+        Vector(0, 1, 0) + VelocityOf(player) * 0.5), Color.Yellow, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// A beam showing where the player is facing.
+void ShowFacingBeam(in Player player)
+{
+    CreateBeamEffect(AllPlayers(Team.All), BeamType.GoodBeam, UpdateEveryFrame(EyePosition(player)), UpdateEveryFrame(EyePosition(player) +
+        FacingDirectionOf(player) * 3), Color.Aqua, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// Marks a spot with an orb and a label (debugging positions).
+void MarkSpot(in Vector position, in String label = "", in Color color = Color.Red)
+{
+    CreateEffect(AllPlayers(Team.All), Effect.Orb, color, position, 0.2, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateInWorldText(AllPlayers(Team.All), label, position + Vector(0, 0.4, 0), 1, Clipping.DoNotClip, InworldTextRev.VisibleToPositionAndString, color,
+        Spectators.VisibleNever);
+}
+
+// Shows any value live on screen: "label: value".
+void WatchValue(in Any viewer, in String label, in Any value, in Number sortOrder = 0)
+{
+    CreateHudText(viewer, null, null, <"<0>: <1>", label, value>, Location.Left, sortOrder, Color.White, Color.White, Color.Yellow, HudTextRev.VisibleToAndString,
+        Spectators.VisibleNever);
+}
+
+// Logs "label: value" to the Workshop Inspector.
+void LogValue(in String label, in Any value)
+{
+    LogToInspector(<"<0>: <1>", label, value>);
+}
+
+// Stops the rule with an error: logs message to the Workshop Inspector, shows it to player and plays a loud sound.
+// The rest of the rule's actions don't run. The sound is played 5 times because one is quiet even at a huge radius.
+void ThrowError(in String message, in Player player = EventPlayer())
+{
+    LogToInspector(message);
+    SmallMessage(player, message);
+    PlayEffect(player, PlayEffect.DebuffImpactSound, Color.White, player, 999999);
+    PlayEffect(player, PlayEffect.DebuffImpactSound, Color.White, player, 999999);
+    PlayEffect(player, PlayEffect.DebuffImpactSound, Color.White, player, 999999);
+    PlayEffect(player, PlayEffect.DebuffImpactSound, Color.White, player, 999999);
+    PlayEffect(player, PlayEffect.DebuffImpactSound, Color.White, player, 999999);
+    Abort();
+}

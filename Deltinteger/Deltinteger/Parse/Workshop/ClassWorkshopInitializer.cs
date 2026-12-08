@@ -89,6 +89,9 @@ namespace Deltin.Deltinteger.Parse
 
         public bool IsRegistered(ClassType type) => _relations.Any(r => r.Instance.Is(type));
 
+        /// <summary>Every class (and generic combination) in the output, with its class ID.</summary>
+        public IReadOnlyList<ClassWorkshopRelation> Relations => _relations;
+
         public void AddRelation(ClassWorkshopRelation relation) => _relations.Add(relation);
 
         ClassProviderComboCollection CollectionFromProvider(IClassInitializer provider) => _providerComboCollections.First(p => p.Provider == provider);

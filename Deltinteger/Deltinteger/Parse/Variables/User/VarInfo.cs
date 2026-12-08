@@ -32,6 +32,16 @@ namespace Deltin.Deltinteger.Parse
         public Lambda.IBridgeInvocable BridgeInvocable { get; set; }
         public bool RequiresCapture { get; set; }
         public bool IsMacro { get; set; }
+        /// <summary>A property (<c>Type Name { get: value; set { ... } }</c>): a macro of its get's value.</summary>
+        public bool IsProperty { get; set; }
+        /// <summary>A property with a set: assigning it runs the set.</summary>
+        public bool HasSetter { get; set; }
+        /// <summary>Can't be assigned: a record's value (a changed copy is made with 'with').</summary>
+        public bool ReadOnly { get; set; }
+        /// <summary>Declared with '?' ("Player? target"): its values may be null (NullSafety.cs).</summary>
+        public bool Nullable { get; set; }
+        /// <summary>Its tags: @Setting, @Hud, @Inspect (Tags.cs).</summary>
+        public List<TagComponent> Tags { get; } = new List<TagComponent>();
         public bool Virtual { get; set; }
         public bool Override { get; set; }
         public bool Persist { get; set; }

@@ -7,38 +7,200 @@ using Deltin.Deltinteger.Model;
 
 namespace Deltin.Deltinteger.Emulator;
 
+/// <summary>When a subroutine started with Start Rule runs its first actions. The workshop only says it runs
+/// "simultaneously" with the rule that started it, so tests of code that relies on the order can try each.</summary>
+public enum StartRuleTiming
+{
+    /// <summary>At once: it runs until it waits or ends, then the rule that started it goes on.</summary>
+    AtOnce,
+    /// <summary>Later in the same tick, once the rule that started it waits or ends.</summary>
+    AfterCaller,
+    /// <summary>On the next tick.</summary>
+    NextTick
+}
+
+/// <summary>Choices for workshop behavior the emulator can't be sure of.</summary>
+public record EmulateOptions
+{
+    public StartRuleTiming StartRuleTiming { get; init; } = StartRuleTiming.AfterCaller;
+    /// <summary>Whether Wait Until goes on in the same tick when its condition is already true. If not, it waits at
+    /// least a tick, like Wait.</summary>
+    public bool WaitUntilChecksAtOnce { get; init; } = true;
+
+    /// <summary>Every combination of the choices.</summary>
+    public static IEnumerable<EmulateOptions> All() =>
+        from timing in Enum.GetValues<StartRuleTiming>()
+        from checksAtOnce in new[] { true, false }
+        select new EmulateOptions { StartRuleTiming = timing, WaitUntilChecksAtOnce = checksAtOnce };
+}
+
+/// <summary>
+/// Runs compiled rules, tick by tick. An Ongoing - Global rule runs once for the game and an Ongoing - Each Player rule
+/// once for each player; each starts when its conditions become true. A subroutine runs inside the rule that calls it
+/// (Call Subroutine), or on its own once Start Rule starts it: one for each player, or for the game. Rules for other
+/// events never run.
+/// </summary>
 public class EmulateScript
 {
+    /// <summary>The length of a tick: the shortest wait.</summary>
+    public const double TickSeconds = Constants.MINIMUM_WAIT;
+    /// <summary>More actions than this in a tick means a loop that never waits.</summary>
+    const int MaxActionsPerTick = 1_000_000;
+    /// <summary>The most subroutines that can start (at once) inside one another.</summary>
+    const int MaxStartDepth = 200;
+
     readonly EmulateState state;
-    readonly EmulateRule[] rules;
+    readonly List<(Rule Rule, List<RuleInstance> Instances)> rules;
+    readonly Queue<RuleInstance> startedLater = new();
+    int actionsThisTick;
+    int startDepth;
 
-    public EmulateScript(IList<Rule> rules, IEmulateLogger logger)
+    public EmulateOptions Options { get; }
+    /// <summary>The ticks run so far. During a tick, the number of the tick that runs (from 0).</summary>
+    public int Ticks { get; private set; }
+    /// <summary>The time the ticks so far took.</summary>
+    public double Seconds => Ticks * TickSeconds;
+    /// <summary>For random values: the same every run.</summary>
+    public Random Random { get; } = new(1);
+
+    public EmulateScript(IList<Rule> rules, IEmulateLogger logger, EmulateOptions? options = null)
     {
-        state = new(logger, rules);
-        this.rules = rules.Select(rule => new EmulateRule(state, rule)).ToArray();
+        Options = options ?? new();
+        state = new(logger, rules, this);
+        this.rules = rules.Select(rule => (rule, new List<RuleInstance>())).ToList();
+        foreach (var (rule, instances) in this.rules)
+            if (rule.RuleEvent == RuleEvent.OngoingGlobal)
+                instances.Add(new(this, rule, state));
     }
 
-    public void AddHostPlayer()
+    public void AddHostPlayer() => AddPlayer("host", true);
+
+    /// <summary>Adds a player. Each Ongoing - Each Player rule runs for them from the next tick.</summary>
+    public PlayerInformation AddPlayer(string name, bool isHost = false)
     {
-        state.PlayerList.AddPlayer("host", true);
+        var player = state.PlayerList.AddPlayer(name, isHost);
+        foreach (var (rule, instances) in rules)
+            if (rule.RuleEvent == RuleEvent.OngoingPlayer)
+                instances.Add(new(this, rule, state.ForEventPlayer(player.Value)));
+        return player;
     }
 
+    /// <summary>Runs one tick: each rule, in order, for each player it runs for.</summary>
     public RuleTickResult TickOne()
     {
-        foreach (var rule in rules)
+        actionsThisTick = 0;
+        try
         {
-            var ruleTickResult = rule.Tick();
-            if (ruleTickResult is not RuleTickResult.Ok)
-                return ruleTickResult;
+            foreach (var (_, instances) in rules)
+                // Start Rule can add instances meanwhile.
+                for (int i = 0; i < instances.Count; i++)
+                {
+                    var result = instances[i].Tick();
+                    if (result == RuleTickResult.Ok)
+                        result = RunStartedLater();
+                    if (result != RuleTickResult.Ok)
+                        return result;
+                }
+            return RuleTickResult.Ok;
+        }
+        finally
+        {
+            Ticks++;
+        }
+    }
+
+    /// <summary>Runs ticks, stopping early if one goes wrong.</summary>
+    public RuleTickResult Tick(int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            var result = TickOne();
+            if (result != RuleTickResult.Ok)
+                return result;
         }
         return RuleTickResult.Ok;
     }
 
+    /// <summary>Runs the ticks that make up some time.</summary>
+    public RuleTickResult RunFor(double seconds) => Tick(TicksIn(seconds));
+
+    /// <summary>The ticks a wait of some seconds lasts: at least one.</summary>
+    public static int TicksIn(double seconds) => Math.Max(1, (int)Math.Ceiling(seconds / TickSeconds - 1e-9));
+
     public EmulateValue GetGlobalVariableValue(string name) => state.GetGlobalVariable(name).Value;
+
+    public void SetGlobalVariableValue(string name, EmulateValue value) => state.GetGlobalVariable(name).Value = value;
 
     public EmulateValue? GetPlayerVariableValue(string playerName, string variableName)
         => state.PlayerList.GetPlayerInformationFromName(playerName)
             ?.Variables.GetVariable(variableName).Value;
+
+    /// <summary>Whether a subroutine started with Start Rule is running, for a player (or, with null, for the game).</summary>
+    public bool IsSubroutineRunning(string subroutineName, string? playerName = null)
+    {
+        var player = playerName is null ? null : state.PlayerList.GetPlayerInformationFromName(playerName)?.Value;
+        return rules.Where(rule => rule.Rule.Subroutine == subroutineName)
+            .SelectMany(rule => rule.Instances)
+            .Any(instance => instance.IsExecuting && Equals(instance.EventPlayer, player));
+    }
+
+    /// <summary>Counts an action: false once a tick runs too many.</summary>
+    internal bool CountAction() => ++actionsThisTick <= MaxActionsPerTick;
+
+    internal Rule Subroutine(string name) => state.RuleFromSubroutineName(name).Unwrap($"Failed to find rule with subroutine named '{name}'");
+
+    /// <summary>Start Rule: starts a subroutine for the Event Player of the rule that starts it. If it is already
+    /// running for them, it starts over, or (without restart) nothing happens.</summary>
+    internal RuleTickResult StartRule(string subroutineName, EmulateValue? eventPlayer, bool restart)
+    {
+        var (rule, instances) = rules.FirstOrDefault(rule => rule.Rule.RuleEvent == RuleEvent.Subroutine && rule.Rule.Subroutine == subroutineName);
+        if (rule is null)
+            throw new Exception($"Failed to find rule with subroutine named '{subroutineName}'");
+        if (rule.Disabled)
+            return RuleTickResult.Ok;
+
+        var instance = instances.FirstOrDefault(instance => Equals(instance.EventPlayer, eventPlayer));
+        if (instance is null)
+            instances.Add(instance = new(this, rule, state.ForEventPlayer(eventPlayer)));
+        else if (instance.IsExecuting && !restart)
+            return RuleTickResult.Ok;
+
+        instance.Begin();
+        switch (Options.StartRuleTiming)
+        {
+            case StartRuleTiming.AtOnce:
+                if (startDepth >= MaxStartDepth)
+                    return RuleTickResult.TooManyActions;
+                startDepth++;
+                try
+                {
+                    return instance.Run();
+                }
+                finally
+                {
+                    startDepth--;
+                }
+
+            case StartRuleTiming.AfterCaller:
+                startedLater.Enqueue(instance);
+                return RuleTickResult.Ok;
+
+            default:
+                instance.StartsOnTick = Ticks + 1;
+                return RuleTickResult.Ok;
+        }
+    }
+
+    RuleTickResult RunStartedLater()
+    {
+        while (startedLater.TryDequeue(out var instance))
+        {
+            var result = instance.Run();
+            if (result != RuleTickResult.Ok)
+                return result;
+        }
+        return RuleTickResult.Ok;
+    }
 }
 
 public class EmulateState
@@ -48,13 +210,18 @@ public class EmulateState
 
     public IEmulateLogger Logger { get; }
     public PlayerList PlayerList { get; }
+    /// <summary>The emulation the rules run in: its time and random values.</summary>
+    public EmulateScript? Script { get; }
+    /// <summary>The rule's Event Player: null in a rule for the whole game.</summary>
+    public EmulateValue? EventPlayer { get; init; }
     public EmulateValue? CurrentArrayValue { get; init; }
     public EmulateValue? CurrentArrayIndex { get; init; }
 
-    public EmulateState(IEmulateLogger logger, IList<Rule> rules)
+    public EmulateState(IEmulateLogger logger, IList<Rule> rules, EmulateScript? script = null)
     {
         Logger = logger;
         this.rules = rules;
+        Script = script;
         globalVariableSet = new();
         PlayerList = new();
     }
@@ -63,8 +230,10 @@ public class EmulateState
     {
         Logger = other.Logger;
         rules = other.rules;
+        Script = other.Script;
         globalVariableSet = other.globalVariableSet;
         PlayerList = other.PlayerList;
+        EventPlayer = other.EventPlayer;
     }
 
     public EmulateVariable GetGlobalVariable(string name) => globalVariableSet.GetVariable(name);
@@ -72,7 +241,13 @@ public class EmulateState
     public EmulateVariable GetPlayerVariable(EmulateValue player, string name)
         => PlayerList.GetPlayerInformationFromValue(player)?.Variables.GetVariable(name) ?? new FalseVariable(name);
 
+    /// <summary>A player variable of each player: the target can be one player or an array of them.</summary>
+    public IEnumerable<EmulateVariable> GetPlayerVariables(EmulateValue target, string name)
+        => target.CountOf() > 0 ? target.Spread().Select(player => GetPlayerVariable(player, name)) : [GetPlayerVariable(target, name)];
+
     public Rule? RuleFromSubroutineName(string name) => rules.FirstOrDefault(r => r.Subroutine == name);
+
+    public EmulateState ForEventPlayer(EmulateValue? eventPlayer) => new(this) { EventPlayer = eventPlayer };
 
     public EmulateState WithArrayInformation(EmulateValue currentArrayValue, EmulateValue currentArrayIndex)
     {
@@ -83,59 +258,154 @@ public class EmulateState
         };
         return copy;
     }
+
+    /// <summary>Whether every condition of a rule is true.</summary>
+    public bool ConditionsOk(Rule rule) => rule.Conditions.All(condition => condition.Disabled || EmulateValue.Evaluate(condition.Element, this).Unwrap().AsBoolean());
 }
 
-class EmulateRule(EmulateState state, Rule rule)
+/// <summary>A rule running for a player, or for the game: an Ongoing rule, or a subroutine Start Rule started.</summary>
+class RuleInstance(EmulateScript script, Rule rule, EmulateState state)
 {
     readonly Stack<EmulateStack> stack = [];
-    bool isExecuting = false;
+    Waiting? waiting;
+    bool conditionsWereTrue;
 
-    /// <summary>This is executed every tick.</summary>
+    public Rule Rule { get; } = rule;
+    public EmulateState State { get; } = state;
+    public EmulateValue? EventPlayer => State.EventPlayer;
+    public bool IsExecuting => stack.Count > 0;
+    /// <summary>A started subroutine that waits for the next tick to run.</summary>
+    public int StartsOnTick { get; set; }
+
+    /// <summary>The tick: starts the rule if its conditions became true, and runs it until it waits or ends.</summary>
     public RuleTickResult Tick()
     {
-        if (!rule.Disabled && !isExecuting && ConditionsOk())
+        if (!IsExecuting)
         {
-            // Start rule.
-            stack.Push(new EmulateStack(state, rule));
-            isExecuting = true;
+            // Subroutines run when they are started. A rule starts when its conditions become true: it doesn't start
+            // again until they were false.
+            if (Rule.Disabled || Rule.RuleEvent == RuleEvent.Subroutine)
+                return RuleTickResult.Ok;
+            bool conditions = State.ConditionsOk(Rule);
+            bool starts = conditions && !conditionsWereTrue;
+            conditionsWereTrue = conditions;
+            if (!starts)
+                return RuleTickResult.Ok;
+            Begin();
         }
-
-        while (isExecuting)
+        else if (script.Ticks < StartsOnTick)
+            return RuleTickResult.Ok;
+        else if (waiting is not null)
         {
-            if (stack.TryPeek(out var currentStack))
+            switch (waiting.Check(this, script.Ticks))
             {
-                var runResult = currentStack.Continue();
-                switch (runResult)
-                {
-                    case ExecutedAction.Completed:
-                        stack.Pop();
-                        break;
-                    case ExecutedAction.Wait: throw new NotImplementedException();
-                    case ExecutedAction.CallRule call:
-                        if (stack.Count >= 1000)
-                            return RuleTickResult.MaxStackLengthExceeded;
-
-                        var rule = state.RuleFromSubroutineName(call.SubroutineName).Unwrap($"Failed to find rule with subroutine named '{call.SubroutineName}'");
-                        stack.Push(new(state, rule));
-                        break;
-                }
+                case WaitResult.Waiting:
+                    return RuleTickResult.Ok;
+                case WaitResult.Abort:
+                    End();
+                    return RuleTickResult.Ok;
+                case WaitResult.Restart:
+                    Begin();
+                    break;
+                default:
+                    waiting = null;
+                    break;
             }
-            else
+        }
+        return Run();
+    }
+
+    /// <summary>(Re)starts the rule from its first action.</summary>
+    public void Begin()
+    {
+        stack.Clear();
+        stack.Push(new EmulateStack(State, Rule));
+        waiting = null;
+        StartsOnTick = 0;
+    }
+
+    void End()
+    {
+        stack.Clear();
+        waiting = null;
+    }
+
+    /// <summary>Runs actions until the rule waits or ends.</summary>
+    public RuleTickResult Run()
+    {
+        while (waiting is null && script.Ticks >= StartsOnTick && stack.TryPeek(out var current))
+        {
+            switch (current.Continue())
             {
-                isExecuting = false;
-                break;
+                case ExecutedAction.Completed:
+                    stack.Pop();
+                    break;
+
+                case ExecutedAction.Wait wait:
+                    // Wait Until may go on at once.
+                    if (wait.Waiting is WaitUntil until && script.Options.WaitUntilChecksAtOnce && until.IsTrue(State))
+                        break;
+                    waiting = wait.Waiting;
+                    break;
+
+                case ExecutedAction.CallRule call:
+                    if (stack.Count >= 1000)
+                        return RuleTickResult.MaxStackLengthExceeded;
+                    stack.Push(new(State, script.Subroutine(call.SubroutineName)));
+                    break;
+
+                case ExecutedAction.StartRule start:
+                    var result = script.StartRule(start.SubroutineName, EventPlayer, start.Restart);
+                    if (result != RuleTickResult.Ok)
+                        return result;
+                    break;
+
+                case ExecutedAction.TooManyActions:
+                    return RuleTickResult.TooManyActions;
             }
         }
         return RuleTickResult.Ok;
     }
+}
 
-    public bool ConditionsOk()
+enum WaitResult { Waiting, Done, Abort, Restart }
+
+/// <summary>A rule waiting, for a time or a condition. A wait always lasts past the tick it began in, unless Wait
+/// Until goes on at once (see <see cref="EmulateOptions.WaitUntilChecksAtOnce"/>).</summary>
+abstract class Waiting(int startTick)
+{
+    protected int StartTick { get; } = startTick;
+    public abstract WaitResult Check(RuleInstance instance, int tick);
+}
+
+/// <summary>Wait: some ticks. Abort When False ends the rule when its conditions become false; Restart When True
+/// starts it over when they become true again.</summary>
+sealed class WaitTime(int startTick, int untilTick, string behavior) : Waiting(startTick)
+{
+    bool wereFalse;
+
+    public override WaitResult Check(RuleInstance instance, int tick)
     {
-        // Subroutines cannot be triggered by conditions.
-        return
-            rule.RuleEvent != RuleEvent.Subroutine &&
-            rule.Conditions.All(r => r.Disabled || EmulateValue.Evaluate(r.Element, state).Unwrap().AsBoolean());
+        if (behavior == "Abort When False" && !instance.State.ConditionsOk(instance.Rule))
+            return WaitResult.Abort;
+        if (behavior == "Restart When True")
+        {
+            if (!instance.State.ConditionsOk(instance.Rule))
+                wereFalse = true;
+            else if (wereFalse)
+                return WaitResult.Restart;
+        }
+        return tick >= untilTick ? WaitResult.Done : WaitResult.Waiting;
     }
+}
+
+/// <summary>Wait Until: until a condition is true, or a timeout.</summary>
+sealed class WaitUntil(int startTick, IWorkshopTree condition, int timeoutTick) : Waiting(startTick)
+{
+    public bool IsTrue(EmulateState state) => EmulateValue.Evaluate(condition, state).Unwrap().AsBoolean();
+
+    public override WaitResult Check(RuleInstance instance, int tick)
+        => tick > StartTick && (tick >= timeoutTick || IsTrue(instance.State)) ? WaitResult.Done : WaitResult.Waiting;
 }
 
 class EmulateStack(EmulateState state, Rule rule)
@@ -153,16 +423,33 @@ class EmulateStack(EmulateState state, Rule rule)
 
     static IWorkshopTree P(Element element, int param) => element.ParameterValues[param];
 
+    int Now => state.Script?.Ticks ?? 0;
+
     public ExecutedAction Continue()
     {
         while (action < rule.Actions.Length)
         {
-            var (callRule, abort) = ExecuteAction();
+            if (state.Script is not null && !state.Script.CountAction())
+                return new ExecutedAction.TooManyActions();
 
-            if (callRule is not null)
-                return new ExecutedAction.CallRule(callRule);
-            else if (abort)
-                break;
+            var stackAction = ExecuteAction();
+            switch (stackAction.Kind)
+            {
+                case StackActionKind.Abort:
+                    return new ExecutedAction.Completed();
+                case StackActionKind.CallRule:
+                    return new ExecutedAction.CallRule(stackAction.Subroutine!);
+                case StackActionKind.StartRule:
+                    return new ExecutedAction.StartRule(stackAction.Subroutine!, stackAction.Restart);
+                case StackActionKind.Wait:
+                    return new ExecutedAction.Wait(stackAction.Waiting!);
+                case StackActionKind.Loop:
+                    action = 0;
+                    skipCount = 0;
+                    breaking = false;
+                    loopStack.Clear();
+                    break;
+            }
         }
         return new ExecutedAction.Completed();
     }
@@ -208,7 +495,7 @@ class EmulateStack(EmulateState state, Rule rule)
                 loopStack.Pop();
                 break;
         }
-        return new(null, false);
+        return StackAction.None;
     }
 
     StackAction ExecuteActionBehaviour(Element act)
@@ -234,8 +521,8 @@ class EmulateStack(EmulateState state, Rule rule)
                     var name = EmulateHelper.ExtractVariableName(P(act, 1)).Unwrap();
                     var value = Evaluate(P(act, 2));
 
-                    var variable = state.GetPlayerVariable(target, name);
-                    variable.Value = value;
+                    foreach (var variable in state.GetPlayerVariables(target, name))
+                        variable.Value = value;
                     break;
                 }
 
@@ -253,11 +540,11 @@ class EmulateStack(EmulateState state, Rule rule)
                 {
                     var target = Evaluate(P(act, 0));
                     var name = EmulateHelper.ExtractVariableName(P(act, 1)).Unwrap();
-                    var variable = state.GetPlayerVariable(target, name);
                     var index = Evaluate(P(act, 2)).AsNumber();
                     var value = Evaluate(P(act, 3));
 
-                    variable.Modify(var => var.SetAtIndex(index, value));
+                    foreach (var variable in state.GetPlayerVariables(target, name))
+                        variable.Modify(var => var.SetAtIndex(index, value));
                     break;
                 }
 
@@ -277,9 +564,9 @@ class EmulateStack(EmulateState state, Rule rule)
                     var name = EmulateHelper.ExtractVariableName(P(act, 1)).Unwrap();
                     var operation = EmulateHelper.ExtractOperation(P(act, 2)).Unwrap();
                     var value = Evaluate(P(act, 3));
-                    var variable = state.GetPlayerVariable(target, name);
 
-                    variable.Modify(var => var.Modify(operation, value));
+                    foreach (var variable in state.GetPlayerVariables(target, name))
+                        variable.Modify(var => var.Modify(operation, value));
                     break;
                 }
 
@@ -301,8 +588,9 @@ class EmulateStack(EmulateState state, Rule rule)
                     var index = Evaluate(P(act, 2));
                     var operation = EmulateHelper.ExtractOperation(P(act, 3)).Unwrap();
                     var value = Evaluate(P(act, 4));
-                    var variable = state.GetPlayerVariable(target, name);
-                    variable.Modify(var => var.ModifyAtIndex(index, operation, value));
+
+                    foreach (var variable in state.GetPlayerVariables(target, name))
+                        variable.Modify(var => var.ModifyAtIndex(index, operation, value));
                     break;
                 }
 
@@ -396,9 +684,17 @@ class EmulateStack(EmulateState state, Rule rule)
                 state.Logger.Log(Evaluate(P(act, 0)).ToString());
                 break;
 
+            // The emulation has no screen: a HUD text is made, and that is all.
+            case "Create HUD Text":
+                break;
+
             case "Call Subroutine":
-                var subroutineName = EmulateHelper.ExtractSubroutineName(P(act, 0)).Unwrap();
-                return new(subroutineName, false);
+                return StackAction.Call(EmulateHelper.ExtractSubroutineName(P(act, 0)).Unwrap());
+
+            case "Start Rule":
+                return StackAction.Start(
+                    EmulateHelper.ExtractSubroutineName(P(act, 0)).Unwrap(),
+                    (P(act, 1) as ElementEnumMember)?.Name == "Restart Rule");
 
             case "Abort":
                 return StackAction.AbortRule;
@@ -406,6 +702,43 @@ class EmulateStack(EmulateState state, Rule rule)
             case "Abort If":
                 if (Evaluate(P(act, 0)))
                     return StackAction.AbortRule;
+                break;
+
+            case "Abort If Condition Is True":
+                if (state.ConditionsOk(rule))
+                    return StackAction.AbortRule;
+                break;
+
+            case "Abort If Condition Is False":
+                if (!state.ConditionsOk(rule))
+                    return StackAction.AbortRule;
+                break;
+
+            case "Wait":
+                {
+                    var behavior = (P(act, 1) as ElementEnumMember)?.Name ?? "Ignore Condition";
+                    return StackAction.WaitFor(new WaitTime(Now, Now + EmulateScript.TicksIn(Evaluate(P(act, 0))), behavior));
+                }
+
+            case "Wait Until":
+                return StackAction.WaitFor(new WaitUntil(Now, P(act, 0), Now + EmulateScript.TicksIn(Evaluate(P(act, 1)))));
+
+            case "Loop":
+                return StackAction.LoopRule;
+
+            case "Loop If":
+                if (Evaluate(P(act, 0)))
+                    return StackAction.LoopRule;
+                break;
+
+            case "Loop If Condition Is True":
+                if (state.ConditionsOk(rule))
+                    return StackAction.LoopRule;
+                break;
+
+            case "Loop If Condition Is False":
+                if (!state.ConditionsOk(rule))
+                    return StackAction.LoopRule;
                 break;
 
             default:
@@ -442,16 +775,21 @@ class EmulateStack(EmulateState state, Rule rule)
         loopStack.Push(whileLoop);
     }
 
+    /// <summary>Moves to the block's next Else If, Else or End (only End for a simple block), passing over any block
+    /// nested in it whole: a nested block's own Else If, Else and End don't count.</summary>
     void ProgressToEndOfBlock(BlockType blockType)
     {
-        string currentActionName;
-        while (!linkActionsToTypes[blockType].Contains(currentActionName = CurrentAction().Function.Name))
+        int depth = 0;
+        while (true)
         {
+            string currentActionName = CurrentAction().Function.Name;
+            if (depth == 0 && linkActionsToTypes[blockType].Contains(currentActionName))
+                return;
+            if (opensBlock.Contains(currentActionName))
+                depth++;
+            else if (currentActionName == "End")
+                depth--;
             action++;
-            if (balances.TryGetValue(currentActionName, out var recursiveBalanceType))
-            {
-                ProgressToEndOfBlock(recursiveBalanceType);
-            }
         }
     }
 
@@ -539,24 +877,24 @@ class EmulateStack(EmulateState state, Rule rule)
         Simple
     }
 
-    public static readonly Dictionary<string, BlockType> balances = new() {
-        {"If", BlockType.IfChain},
-        {"Else If", BlockType.IfChain},
-        {"Else", BlockType.Simple},
-        {"While", BlockType.Simple},
-        {"For Global Variable", BlockType.Simple},
-        {"For Player Variable", BlockType.Simple}
-    };
+    /// <summary>The actions that start a block, which an End closes.</summary>
+    static readonly string[] opensBlock = ["If", "While", "For Global Variable", "For Player Variable"];
 
     public static readonly Dictionary<BlockType, string[]> linkActionsToTypes = new() {
         {BlockType.IfChain, ["Else If", "Else", "End"]},
         {BlockType.Simple, ["End"]},
     };
 
-    readonly record struct StackAction(string? CallRule, bool Abort)
+    enum StackActionKind { None, Abort, CallRule, StartRule, Wait, Loop }
+
+    readonly record struct StackAction(StackActionKind Kind, string? Subroutine = null, bool Restart = false, Waiting? Waiting = null)
     {
-        public static readonly StackAction None = new(null, false);
-        public static readonly StackAction AbortRule = new(null, true);
+        public static readonly StackAction None = new(StackActionKind.None);
+        public static readonly StackAction AbortRule = new(StackActionKind.Abort);
+        public static readonly StackAction LoopRule = new(StackActionKind.Loop);
+        public static StackAction Call(string subroutine) => new(StackActionKind.CallRule, subroutine);
+        public static StackAction Start(string subroutine, bool restart) => new(StackActionKind.StartRule, subroutine, restart);
+        public static StackAction WaitFor(Waiting waiting) => new(StackActionKind.Wait, Waiting: waiting);
     }
 }
 
@@ -565,15 +903,21 @@ abstract record ExecutedAction
 {
     /// <summary>The stack item completed its actions or was aborted.</summary>
     public sealed record Completed : ExecutedAction;
-    /// <summary>Rule should be paused for a set duration.</summary>
-    public sealed record Wait : ExecutedAction;
+    /// <summary>The rule waits: for a time, or a condition.</summary>
+    public sealed record Wait(Waiting Waiting) : ExecutedAction;
     /// <summary>A subroutine was executed and its rule should be added to the stack.</summary>
     /// <param name="SubroutineName">The name of the subroutine that will be added to the stack.</param>
     public sealed record CallRule(string SubroutineName) : ExecutedAction;
+    /// <summary>Start Rule: a subroutine runs on its own.</summary>
+    public sealed record StartRule(string SubroutineName, bool Restart) : ExecutedAction;
+    /// <summary>The tick ran too many actions: a loop that never waits.</summary>
+    public sealed record TooManyActions : ExecutedAction;
 }
 
 public enum RuleTickResult
 {
     Ok,
-    MaxStackLengthExceeded
+    MaxStackLengthExceeded,
+    /// <summary>A tick ran too many actions (a loop that never waits), or too many subroutines started in one another.</summary>
+    TooManyActions
 }

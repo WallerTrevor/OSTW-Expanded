@@ -36,9 +36,46 @@ public class Importer
         var rootDocument = FileGetter.GetScript(entryPoint);
         if (rootDocument is not null)
         {
+            PreloadImportedScripts(rootDocument);
             var rootScript = new ScriptFile(_diagnostics, rootDocument);
             ImportedFiles.Add(rootScript.Uri);
             CollectScriptFiles(deltinScript, rootScript);
+        }
+    }
+
+    /// <summary>
+    /// Reads and parses every script the project imports, many files at a time, before the import walk below runs.
+    /// Only the parsing happens early: CollectScriptFiles still visits the files one by one in the same order as
+    /// before, so the import order, diagnostics and compiled output stay the same.
+    /// </summary>
+    void PreloadImportedScripts(Document rootDocument)
+    {
+        var seenPaths = new HashSet<string> { rootDocument.Uri.LocalPath };
+        var currentLevel = new List<Document> { rootDocument };
+        while (currentLevel.Count > 0)
+        {
+            // The scripts the current level imports, in the order they're written.
+            var nextUris = new List<Uri>();
+            foreach (var document in currentLevel)
+            {
+                var rootItems = document.ParseResult?.Syntax?.RootItems;
+                if (rootItems is null)
+                    continue;
+                RootElement.Iter(rootItems, import: importContext =>
+                {
+                    // Same path rules as GetImportedFile, for scripts imported as a whole.
+                    if (!importContext.File || importContext.Identifier is not null)
+                        return;
+                    string path = Extras.CombinePathWithDotNotation(document.Uri.LocalPath, importContext.File.Text.RemoveQuotes());
+                    if (path is null || Path.GetExtension(path).ToLower() is not (".del" or ".ostw" or ".workshop"))
+                        return;
+                    if (seenPaths.Add(path))
+                        nextUris.Add(new Uri(path));
+                });
+            }
+            if (nextUris.Count == 0)
+                break;
+            currentLevel = FileGetter.PreloadScripts(nextUris).OfType<Document>().ToList();
         }
     }
 

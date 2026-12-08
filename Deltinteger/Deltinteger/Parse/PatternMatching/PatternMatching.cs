@@ -189,6 +189,9 @@ class PatternMatching
                 else
                 {
                     targetEnumMember = (enumType, maybeMember.Value);
+                    // `is Enum.Member` and `is Member(x)` are uses of the member: link them for find-references and rename.
+                    if (maybeMember.Value.Link is not null)
+                        parseInfo.Script.Elements.AddDeclarationCall(maybeMember.Value.Link, new DeclarationCall(partRange, false));
                     continue;
                 }
             }

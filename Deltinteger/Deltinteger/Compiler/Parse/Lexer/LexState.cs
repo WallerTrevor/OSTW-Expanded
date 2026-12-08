@@ -92,11 +92,15 @@ class LexerStateManager
     {
         lockedInTokens = tokenIndex;
 
-        while (states.Count > 0 && states[0].Token < lockedInTokens)
+        // Commit the states before the locked in token, then remove them all at once:
+        // removing them one at a time from the front of the list was quadratic in long lookaheads.
+        int committed = 0;
+        while (committed < states.Count && states[committed].Token < lockedInTokens)
         {
-            states[0].Commit(tokens);
-            lockedInState = states[0].State;
-            states.RemoveAt(0);
+            states[committed].Commit(tokens);
+            lockedInState = states[committed].State;
+            committed++;
         }
+        states.RemoveRange(0, committed);
     }
 }

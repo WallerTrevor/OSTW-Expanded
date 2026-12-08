@@ -1,0 +1,53 @@
+import "../hud/text.ostw";
+
+// ============================================================================
+//  Dialogue: speakers' lines that type themselves out, subtitles, choices and waiting for the player.
+//  Lines that stay on screen wait, so run them in a rule that can wait.
+// ============================================================================
+
+// "Speaker: text".
+String DialogueLine(String speaker, String text): <"<0>: <1>", speaker, text>;
+// How long a line takes to type out and read.
+Number DialogueReadSeconds(String text, Number charactersPerSecond = 40, Number pause = 1.5): StringLength(text) / charactersPerSecond + pause;
+
+// A speaker's line at the top of the screen that types itself out, stays long enough to read, then goes away.
+// textId is a variable of yours. Waits.
+void SayLine(ref Any textId, in Any viewer, in String speaker, in String text, in Number charactersPerSecond = 40, in Color speakerColor = Color.Yellow)
+{
+    CreateHudText(viewer, speaker, null, TypewriterText(text, EvaluateOnce(TotalTimeElapsed()), charactersPerSecond), Location.Top, -10, speakerColor,
+        Color.White, Color.White, HudTextRev.VisibleToAndString, Spectators.DefaultVisibility);
+    textId = LastTextID();
+    Wait(DialogueReadSeconds(text, charactersPerSecond), WaitBehavior.IgnoreCondition);
+    DestroyHudText(textId);
+}
+
+// The same as a speech bubble over a speaker's head (NPCs, bots). Waits.
+void SayLineOverHead(ref Any textId, in Any viewer, in Player speaker, in String text, in Number charactersPerSecond = 40)
+{
+    CreateInWorldText(viewer, TypewriterText(text, EvaluateOnce(TotalTimeElapsed()), charactersPerSecond), UpdateEveryFrame(EyePosition(speaker) +
+        Vector(0, 0.8, 0)), 1.3, Clipping.DoNotClip, InworldTextRev.VisibleToPositionAndString, Color.White, Spectators.DefaultVisibility);
+    textId = LastTextID();
+    Wait(DialogueReadSeconds(text, charactersPerSecond), WaitBehavior.IgnoreCondition);
+    DestroyInWorldText(textId);
+}
+
+// A quick one-line subtitle (doesn't wait).
+void ShowSubtitle(in Any viewer, in String speaker, in String text)
+{
+    SmallMessage(viewer, DialogueLine(speaker, text));
+}
+
+// A question with two answers on Primary and Secondary Fire. textId is a variable of yours (destroy it when they answer).
+void AskChoice(ref Any textId, in Any viewer, in String question, in String answerA, in String answerB)
+{
+    CreateHudText(viewer, question, <"<0>  <1>      <2>  <3>", InputBindingString(Button.PrimaryFire), answerA, InputBindingString(Button.SecondaryFire),
+        answerB>, null, Location.Top, -9, Color.White, Color.Yellow, Color.White, HudTextRev.VisibleToAndString, Spectators.DefaultVisibility);
+    textId = LastTextID();
+}
+
+// Waits until the viewer presses Interact (or timeout seconds), to step through a conversation. Waits.
+void WaitForInteract(in Player viewer, in Number timeout = 30)
+{
+    WaitUntil(IsButtonHeld(viewer, Button.Interact), timeout);
+    Wait(0.25, WaitBehavior.IgnoreCondition);
+}

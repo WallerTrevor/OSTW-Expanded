@@ -1,0 +1,122 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  Inventory: items kept in an array variable of yours (item ids: numbers, heroes, strings...),
+//  stacks (two arrays: ids and counts), and items lying in the world to pick up.
+// ============================================================================
+
+// ---------- Item lists ----------
+
+// The inventory holds item.
+Boolean InventoryHas(Any[] items, Any item): ArrayContains(items, item);
+// How many of item the inventory holds.
+Number InventoryCountOf(Any[] items, Any item): CountOf(FilteredArray(items, ArrayElement() == item));
+// No room left.
+Boolean IsInventoryFull(Any[] items, Number capacity): CountOf(items) >= capacity;
+// Free slots left.
+Number InventorySpaceLeft(Any[] items, Number capacity): Max(0, capacity - CountOf(items));
+// The slot after slot, wrapping around (cycling a selected item).
+Number NextInventorySlot(Any[] items, Number slot): PositiveModulo(slot + 1, Max(1, CountOf(items)));
+// The slot before slot, wrapping around.
+Number PreviousInventorySlot(Any[] items, Number slot): PositiveModulo(slot - 1, Max(1, CountOf(items)));
+// "Sword (2/5)": the name of the item in slot, from a names list indexed by item id.
+String InventorySlotText(Any[] items, Number slot, String[] names): <"<0> (<1>/<2>)", names[items[slot]], slot + 1, CountOf(items)>;
+
+// Adds an item.
+void AddToInventory(ref Any[] items, in Any item)
+{
+    items = Append(items, item);
+}
+
+// Adds an item if there's room; tells the player when there isn't.
+void AddToInventoryIfRoom(ref Any[] items, in Any item, in Number capacity, in Player player = EventPlayer())
+{
+    if (CountOf(items) < capacity)
+    {
+        items = Append(items, item);
+    }
+    else
+    {
+        SmallMessage(player, "Inventory full");
+    }
+}
+
+// Removes one copy of item.
+void RemoveOneFromInventory(ref Any[] items, in Any item)
+{
+    if (ArrayContains(items, item))
+    {
+        ModifyVariable(items, Operation.RemoveFromArrayByIndex, IndexOfArrayValue(items, item));
+    }
+}
+
+// Removes the item in slot.
+void RemoveInventorySlot(ref Any[] items, in Number slot)
+{
+    ModifyVariable(items, Operation.RemoveFromArrayByIndex, slot);
+}
+
+// Removes every copy of item.
+void RemoveAllFromInventory(ref Any[] items, in Any item)
+{
+    items = RemoveFromArray(items, item);
+}
+
+// ---------- Stacks (ids and counts side by side) ----------
+
+// How many of id the stacks hold.
+Number StackCount(Any[] ids, Number[] counts, Any id): ArrayContains(ids, id) ? counts[IndexOfArrayValue(ids, id)] : 0;
+
+// Adds amount of id (making a new stack if needed).
+void AddToStack(ref Any[] ids, ref Number[] counts, in Any id, in Number amount = 1)
+{
+    if (ArrayContains(ids, id))
+    {
+        counts[IndexOfArrayValue(ids, id)] += amount;
+    }
+    else
+    {
+        ids = Append(ids, id);
+        counts = Append(counts, amount);
+    }
+}
+
+// Takes amount of id away (never below 0).
+void TakeFromStack(ref Any[] ids, ref Number[] counts, in Any id, in Number amount = 1)
+{
+    if (ArrayContains(ids, id))
+    {
+        counts[IndexOfArrayValue(ids, id)] = Max(0, counts[IndexOfArrayValue(ids, id)] - amount);
+    }
+}
+
+// ---------- Items in the world ----------
+
+// The index of the dropped item within reach of the player (-1 if none). dropSpots is your array of drop positions.
+Number DroppedItemInReach(Vector[] dropSpots, Player player = EventPlayer(), Number reach = 2): IndexOfArrayValue(dropSpots,
+    FirstOf(SortedArray(FilteredArray(dropSpots, DistanceBetween(ArrayElement(), player) <= reach), DistanceBetween(ArrayElement(), player))));
+
+// Drops an item in the world: a glowing orb with its name. Keeps the item, spot, orb and label in four arrays of yours.
+void DropItem(ref Any[] dropItems, ref Vector[] dropSpots, ref Any[] dropEffects, ref Any[] dropTexts, in Any item, in String name,
+    in Vector position, in Color color = Color.Yellow)
+{
+    CreateEffect(AllPlayers(Team.All), Effect.Orb, color, EvaluateOnce(position), 0.6, EffectRev.VisibleToPositionRadiusAndColor);
+    dropEffects = Append(dropEffects, LastCreatedEntity());
+    CreateInWorldText(AllPlayers(Team.All), name, EvaluateOnce(position) + Vector(0, 0.8, 0), 1.2, Clipping.ClipAgainstSurfaces,
+        InworldTextRev.VisibleToPositionAndString, color, Spectators.DefaultVisibility);
+    dropTexts = Append(dropTexts, LastTextID());
+    dropItems = Append(dropItems, item);
+    dropSpots = Append(dropSpots, position);
+}
+
+// Picks up the dropped item at dropIndex into items, removing its orb and label.
+void PickUpItem(ref Any[] dropItems, ref Vector[] dropSpots, ref Any[] dropEffects, ref Any[] dropTexts, ref Any[] items, in Number dropIndex)
+{
+    items = Append(items, dropItems[dropIndex]);
+    DestroyEffect(dropEffects[dropIndex]);
+    DestroyInWorldText(dropTexts[dropIndex]);
+    ModifyVariable(dropItems, Operation.RemoveFromArrayByIndex, dropIndex);
+    ModifyVariable(dropSpots, Operation.RemoveFromArrayByIndex, dropIndex);
+    ModifyVariable(dropEffects, Operation.RemoveFromArrayByIndex, dropIndex);
+    ModifyVariable(dropTexts, Operation.RemoveFromArrayByIndex, dropIndex);
+}

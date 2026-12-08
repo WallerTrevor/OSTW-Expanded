@@ -13,7 +13,8 @@ namespace Deltin.Deltinteger.Parse
         private DocRange VariableRange { get; }
 
         public CallVariableAction SetVariable { get; }
-        private ExpressionTree Tree { get; }
+        /// <summary>The expression the variable ends (<c>zombie.Health</c>), or null when it is named alone.</summary>
+        public ExpressionTree Tree { get; }
 
         public VariableResolve(ParseInfo parseInfo, VariableResolveOptions options, IExpression expression, DocRange expressionRange)
             : this(parseInfo, options, expression, expressionRange, new VariableResolveErrorHandler(parseInfo.Script.Diagnostics))
@@ -56,14 +57,35 @@ namespace Deltin.Deltinteger.Parse
             if (NotAVariableRange != null)
                 errorHandler.Error("Expected a variable.", NotAVariableRange);
 
+            // A property has no variable of its own: only an assignment (or ++, --) can use one, by running its set.
+            bool isProperty = SetVariable?.Calling is VariableInstance { Var.IsProperty: true };
+            if (isProperty && !options.AllowProperty)
+            {
+                errorHandler.Error($"'{SetVariable.Calling.Name}' is a property, which has no variable of its own to use here", VariableRange);
+                SetVariable = null;
+            }
+
             // Make sure the variable can be set to.
             if (SetVariable != null)
             {
                 // Check if the variable is settable.
                 if (options.ShouldBeSettable)
                 {
+                    if (SetVariable.Calling is VariableInstance assigned)
+                        assigned.Var.IsAssigned = true;
+
+                    // A property without a set.
+                    if (isProperty && !SetVariable.Calling.Attributes.CanBeSet)
+                        errorHandler.Error($"The property '{SetVariable.Calling.Name}' has no set, so it can't be assigned", VariableRange);
+
+                    // A record's value: outside the record, or in one of its methods.
+                    else if (SetVariable.Calling is VariableInstance { Var.ReadOnly: true } recordValue)
+                        errorHandler.Error(recordValue.Attributes.ContainingType is CodeType record
+                            ? $"'{recordValue.Name}' is a value of the record {record.GetName()}, which can't change: make a changed copy with 'with' instead, such as stats = stats with {{ {recordValue.Name} = ... }}"
+                            : $"'{recordValue.Name}' is a value of this record, which can't change: give back a changed copy instead, such as this with {{ {recordValue.Name} = ... }}", VariableRange);
+
                     // The variable can never be set.
-                    if (!SetVariable.Calling.Attributes.CanBeSet)
+                    else if (!SetVariable.Calling.Attributes.CanBeSet)
                         errorHandler.Error($"The variable '{SetVariable.Calling.Name}' cannot be set", VariableRange);
 
                     // The variable is normally settable, but not in the current context.

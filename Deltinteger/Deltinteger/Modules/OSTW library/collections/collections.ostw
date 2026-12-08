@@ -1,0 +1,230 @@
+// ============================================================================
+//  Collections: lists, queues, sets and dictionaries of any type, kept in workshop arrays. Declare one like any
+//  variable and it starts empty (an empty array, not 0):
+//      globalvar Queue<Vector> spawnPoints;          spawnPoints.Add(PositionOf(EventPlayer()));
+//      globalvar Dictionary<Player, Number> kills;   kills.Set(Attacker(), kills.ValueOf(Attacker()) + 1);
+//  Each use compiles to the array actions you would write by hand: a list, queue or set is one variable (its Items),
+//  a dictionary two (Keys and Values), and nothing here adds a hidden variable. Read the arrays directly too:
+//  foreach (Player p in kills.Keys) ...
+//      List<T>, values in order: Add, AddAll, Insert, SetAt, RemoveAt, Remove, Clear; Count, IsEmpty, First, Last,
+//          RandomValue, ValueAt, IndexOf, Contains.
+//      Queue<T>, first in, first out: Add, TakeNext(into), RemoveNext, Remove, Clear; Count, IsEmpty, Next, Contains.
+//      Set<T>, each value once: Add, Remove, Clear; Count, IsEmpty, RandomValue, Contains.
+//      Dictionary<K, V>, a value for each key: Set, Remove, Clear; Count, IsEmpty, ValueOf (with a fallback or
+//          without), Has, KeyOf.
+//  A collection cannot keep a struct or another collection. OSTW-Expanded keeps an array as one value (a List<Vector[]>
+//  of paths) and starts a class's collection fields empty in each new object. Other OSTW compilers add an array's
+//  values one by one, and a new object's field keeps what a deleted object left: with them, keep single values, and
+//  start class fields empty yourself: = {Items: []}, or = {Keys: [], Values: []} for a dictionary.
+// ============================================================================
+
+# Values in order, like an array that starts empty. Add puts a value at the end; RemoveAt, Insert and SetAt work
+# by position (0 is the first value).
+struct List<single T>
+{
+    # The values, in order.
+    public T[] Items = [];
+
+    # How many values the list holds.
+    public Number Count: Items.Length;
+    # The list holds no values.
+    public Boolean IsEmpty: Items.Length == 0;
+    # The first value (null when the list is empty).
+    public T First: Items.First;
+    # The last value (null when the list is empty).
+    public T Last: Items.Last;
+    # A random value from the list.
+    public T RandomValue: RandomValueInArray(Items);
+
+    # The value at a position: 0 is the first (null past the end).
+    public T ValueAt(in Number index): Items[index];
+    # Where a value is in the list (0 is the first), or -1 when it is not in it.
+    public Number IndexOf(in T value): Items.IndexOf(value);
+    # The value is in the list.
+    public Boolean Contains(in T value): Items.Contains(value);
+
+    # Adds a value at the end.
+    public ref void Add(in T value)
+    {
+        Items.ModAppend(value);
+    }
+
+    # Adds every value of an array at the end, in order.
+    public ref void AddAll(in T[] values)
+    {
+        Items.ModAppend(values);
+    }
+
+    # Puts a value at a position (0 is the first); the values from there on move up one.
+    public ref void Insert(in Number index, in T value)
+    {
+        // The array methods, not the workshop's Append: they keep an array value as one value.
+        Items = Items.Slice(0, index).Append(value).Append(Items.Slice(index, Items.Length));
+    }
+
+    # Replaces the value at a position (0 is the first).
+    public ref void SetAt(in Number index, in T value)
+    {
+        Items[index] = value;
+    }
+
+    # Removes the value at a position (0 is the first); the values after it move down one.
+    public ref void RemoveAt(in Number index)
+    {
+        Items.ModRemoveByIndex(index);
+    }
+
+    # Removes a value from the list.
+    public ref void Remove(in T value)
+    {
+        Items.ModRemoveByValue(value);
+    }
+
+    # Removes every value.
+    public ref void Clear()
+    {
+        Items = [];
+    }
+}
+
+# Values that wait their turn: Add puts one at the back, TakeNext takes the one at the front (first in, first out).
+# For spawn points, turns, waves of enemies to send...
+struct Queue<single T>
+{
+    # The waiting values; the first one comes out next.
+    public T[] Items = [];
+
+    # How many values wait in the queue.
+    public Number Count: Items.Length;
+    # No value waits in the queue.
+    public Boolean IsEmpty: Items.Length == 0;
+    # The value that comes out next, without taking it out (null when the queue is empty).
+    public T Next: Items.First;
+
+    # The value waits in the queue.
+    public Boolean Contains(in T value): Items.Contains(value);
+
+    # Adds a value at the back of the queue.
+    public ref void Add(in T value)
+    {
+        Items.ModAppend(value);
+    }
+
+    # Takes the next value out of the queue and puts it in a variable of yours.
+    public ref void TakeNext(ref T into)
+    {
+        into = Items.First;
+        Items.ModRemoveByIndex(0);
+    }
+
+    # Takes the next value out of the queue without keeping it.
+    public ref void RemoveNext()
+    {
+        Items.ModRemoveByIndex(0);
+    }
+
+    # Takes a value out of the queue, wherever it waits.
+    public ref void Remove(in T value)
+    {
+        Items.ModRemoveByValue(value);
+    }
+
+    # Empties the queue.
+    public ref void Clear()
+    {
+        Items = [];
+    }
+}
+
+# Values without repeats: adding a value it already holds changes nothing. Order does not matter.
+# For players who pressed a button, zones already visited, heroes already picked...
+struct Set<single T>
+{
+    # The values, each once.
+    public T[] Items = [];
+
+    # How many values the set holds.
+    public Number Count: Items.Length;
+    # The set holds no values.
+    public Boolean IsEmpty: Items.Length == 0;
+    # A random value from the set.
+    public T RandomValue: RandomValueInArray(Items);
+
+    # The value is in the set.
+    public Boolean Contains(in T value): Items.Contains(value);
+
+    # Adds a value, unless the set holds it already.
+    public ref void Add(in T value)
+    {
+        // Taking it out first keeps it once, without an If.
+        Items.ModRemoveByValue(value);
+        Items.ModAppend(value);
+    }
+
+    # Removes a value from the set.
+    public ref void Remove(in T value)
+    {
+        Items.ModRemoveByValue(value);
+    }
+
+    # Removes every value.
+    public ref void Clear()
+    {
+        Items = [];
+    }
+}
+
+# Values found by a key: kills.Set(player, 5) keeps 5 for that player, kills.ValueOf(player) gives it back. Each key
+# is kept once, with its value at the same position in Values.
+struct Dictionary<single K, single V>
+{
+    # The keys, each once.
+    public K[] Keys = [];
+    # The values, at the same positions as their keys.
+    public V[] Values = [];
+
+    # How many keys the dictionary holds.
+    public Number Count: Keys.Length;
+    # The dictionary holds no keys.
+    public Boolean IsEmpty: Keys.Length == 0;
+
+    # The value kept for a key (0 or null when the key is not in the dictionary).
+    public V ValueOf(in K key): Values[Keys.IndexOf(key)];
+    # The value kept for a key, or fallback when the key is not in the dictionary.
+    public V ValueOf(in K key, in V fallback): Keys.Contains(key) ? Values[Keys.IndexOf(key)] : fallback;
+    # The key is in the dictionary.
+    public Boolean Has(in K key): Keys.Contains(key);
+    # A key that has this value (null when no key has it).
+    public K KeyOf(in V value): Keys[Values.IndexOf(value)];
+
+    # Keeps a value for a key: replaces the key's value, or adds the key.
+    public ref void Set(in K key, in V value)
+    {
+        if (Keys.Contains(key))
+            Values[Keys.IndexOf(key)] = value;
+        else
+        {
+            Keys.ModAppend(key);
+            Values.ModAppend(value);
+        }
+    }
+
+    # Removes a key and its value.
+    public ref void Remove(in K key)
+    {
+        // Only a key that is there: removing at position -1 is not something to rely on.
+        if (Keys.Contains(key))
+        {
+            // The value first: its position is the key's, found before the key goes.
+            Values.ModRemoveByIndex(Keys.IndexOf(key));
+            Keys.ModRemoveByValue(key);
+        }
+    }
+
+    # Removes every key and value.
+    public ref void Clear()
+    {
+        Keys = [];
+        Values = [];
+    }
+}

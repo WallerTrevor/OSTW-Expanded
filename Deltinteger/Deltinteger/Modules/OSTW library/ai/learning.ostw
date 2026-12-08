@@ -1,0 +1,99 @@
+import "../math/math.ostw";
+import "../math/random.ostw";
+import "../arrays/arrays.ostw";
+
+// ============================================================================
+//  Learning: game AI that gets better while people play.
+//  Q-learning: a table of how good each action is in each situation, learned from rewards (bots that learn which
+//  tactic works where). Patterns: count what a player does after what, then guess their next move and counter it.
+//  Bandits: try options, keep score, and pick the winners more often (which attack, route or spawn works best).
+//  Tables are flat arrays of numbers in variables of yours: make them with CreateLearningTable (keep them under 1000 entries).
+// ============================================================================
+
+// ---------- Tables ----------
+
+// Fills table with size copies of fill (any size up to 1000: it doubles an 8-long array until it's big enough).
+// For a Q-table, fill it with your biggest reward: untried actions then look good, so bots try everything early on.
+void CreateLearningTable(ref Number[] table, in Number size, in Number fill = 0)
+{
+    table = [fill, fill, fill, fill, fill, fill, fill, fill];
+    table = CountOf(table) < size ? Append(table, table) : table;
+    table = CountOf(table) < size ? Append(table, table) : table;
+    table = CountOf(table) < size ? Append(table, table) : table;
+    table = CountOf(table) < size ? Append(table, table) : table;
+    table = CountOf(table) < size ? Append(table, table) : table;
+    table = CountOf(table) < size ? Append(table, table) : table;
+    table = CountOf(table) < size ? Append(table, table) : table;
+    table = ArraySlice(table, 0, size);
+}
+// Which band a reading falls in, 0 to bands - 1, between low and high (turns distance or health into a small state number).
+Number ValueBand(Number value, Number low, Number high, Number bands): Clamp(RoundDown((value - low) / (high - low) * bands), 0, bands - 1);
+// One state number from two readings (a from 0 to its count - 1, b from 0 to bCount - 1).
+Number CombinedState2(Number a, Number b, Number bCount): a * bCount + b;
+// One state number from three readings.
+Number CombinedState3(Number a, Number b, Number c, Number bCount, Number cCount): (a * bCount + b) * cCount + c;
+
+// ---------- Q-learning ----------
+
+// How good the table thinks action is in state (actions = how many actions there are).
+Number ActionValue(Number[] table, Number state, Number action, Number actions): table[state * actions + action];
+// The best value of any action in state.
+Number BestActionValue(Number[] table, Number state, Number actions): MaxInArray(ArraySlice(table, state * actions, actions));
+// The best action in state.
+Number BestAction(Number[] table, Number state, Number actions): IndexOfArrayValue(ArraySlice(table, state * actions, actions),
+    BestActionValue(table, state, actions));
+// The action to take: usually the best one, but a random one explorePercent of the time so it keeps trying new things.
+Number ChosenAction(Number[] table, Number state, Number actions, Number explorePercent = 10): RandomChance(explorePercent) ?
+    RandomInteger(0, actions - 1) : BestAction(table, state, actions);
+// Learns from one step: in state, taking action gave reward and led to nextState.
+// rate (0.1 to 0.5) is how fast it learns, discount (0.8 to 0.95) how much future rewards count.
+void UpdateLearning(ref Number[] table, in Number state, in Number action, in Number reward, in Number nextState, in Number actions, in Number rate = 0.3,
+    in Number discount = 0.9)
+{
+    table[state * actions + action] = table[state * actions + action] + rate * (reward + discount * BestActionValue(table, nextState, actions) -
+        table[state * actions + action]);
+}
+// Learns from the last step of a round (nothing comes after it).
+void UpdateLearningFinal(ref Number[] table, in Number state, in Number action, in Number reward, in Number actions, in Number rate = 0.3)
+{
+    table[state * actions + action] = table[state * actions + action] + rate * (reward - table[state * actions + action]);
+}
+
+// ---------- Patterns: predicting a player ----------
+
+// Counts that a player did next after previous (moves numbered 0 to kinds - 1). counts is your table of kinds * kinds.
+void RecordPattern(ref Number[] counts, in Number previous, in Number next, in Number kinds)
+{
+    counts[previous * kinds + next] = counts[previous * kinds + next] + 1;
+}
+// The move most likely to come after previous.
+Number PredictedNextMove(Number[] counts, Number previous, Number kinds): IndexOfArrayValue(ArraySlice(counts, previous * kinds, kinds),
+    MaxInArray(ArraySlice(counts, previous * kinds, kinds)));
+// How likely next is after previous, 0 to 1 (up to 8 kinds of move).
+Number PatternChance(Number[] counts, Number previous, Number next, Number kinds): counts[previous * kinds + next] / Max(1, counts[previous * kinds] +
+    (kinds > 1 ? counts[previous * kinds + 1] : 0) + (kinds > 2 ? counts[previous * kinds + 2] : 0) + (kinds > 3 ? counts[previous * kinds + 3] : 0) +
+    (kinds > 4 ? counts[previous * kinds + 4] : 0) + (kinds > 5 ? counts[previous * kinds + 5] : 0) + (kinds > 6 ? counts[previous * kinds + 6] : 0) +
+    (kinds > 7 ? counts[previous * kinds + 7] : 0));
+// The move that beats the guessed one: beats[move] is the move that beats move (rock, paper, scissors = 0, 1, 2: beats = [1, 2, 0]).
+Number CounterMove(Number[] counts, Number previous, Number kinds, Number[] beats): beats[PredictedNextMove(counts, previous, kinds)];
+// Forgets slowly: every count scaled by keep, so new habits take over from old ones (call it now and then).
+void FadePatterns(ref Number[] counts, in Number keep = 0.9)
+{
+    counts = MappedArray(counts, ArrayElement() * keep);
+}
+
+// ---------- Bandits: picking what works ----------
+
+// The option with the best average reward so far (untried options first), or a random one explorePercent of the time.
+// totals and counts are your arrays with one entry per option (make them with CreateLearningTable).
+Number BanditPick(Number[] totals, Number[] counts, Number explorePercent = 10): RandomChance(explorePercent) ? RandomInteger(0, CountOf(totals) - 1) :
+    IndexOfArrayValue(MappedArray(totals, counts[CurrentArrayIndex()] == 0 ? 999999 : ArrayElement() / counts[CurrentArrayIndex()]),
+    MaxInArray(MappedArray(totals, counts[CurrentArrayIndex()] == 0 ? 999999 : ArrayElement() / counts[CurrentArrayIndex()])));
+// Records how an option did (any number: damage done, seconds survived, 1 for a win).
+void RecordBanditReward(ref Number[] totals, ref Number[] counts, in Number option, in Number reward)
+{
+    totals[option] = totals[option] + reward;
+    counts[option] = counts[option] + 1;
+}
+// An option's average reward so far.
+Number BanditAverage(Number[] totals, Number[] counts, Number option): totals[option] / Max(1, counts[option]);

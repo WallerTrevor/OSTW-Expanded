@@ -1,0 +1,79 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  Time: cooldowns, timers, progress and things that move with the clock.
+//  Macros only. Store a time with  myTime = TotalTimeElapsed();  then ask these about it.
+// ============================================================================
+
+// Seconds since the match started (the clock everything here uses).
+Number TimeNow(): TotalTimeElapsed();
+// Seconds since time.
+Number SecondsSince(Number time): TotalTimeElapsed() - time;
+// Seconds left until time (never below 0).
+Number SecondsUntil(Number time): Max(0, time - TotalTimeElapsed());
+// True once time has been reached.
+Boolean HasPassed(Number time): TotalTimeElapsed() >= time;
+
+// ---------- Cooldowns (store when it was last used) ----------
+
+// True when at least cooldown seconds have passed since lastUsedTime.
+Boolean IsCooldownReady(Number lastUsedTime, Number cooldown): TotalTimeElapsed() - lastUsedTime >= cooldown;
+// Seconds of cooldown left (0 when ready).
+Number CooldownLeft(Number lastUsedTime, Number cooldown): Max(0, cooldown - (TotalTimeElapsed() - lastUsedTime));
+// How charged a cooldown is, 0 to 1 (1 = ready). Good for progress bars.
+Number CooldownCharge(Number lastUsedTime, Number cooldown): Clamp01((TotalTimeElapsed() - lastUsedTime) / cooldown);
+
+// ---------- Progress ----------
+
+// 0 at startTime, 1 after duration seconds, and stays at 1. Animate anything with it.
+Number TimeProgress(Number startTime, Number duration): Clamp01((TotalTimeElapsed() - startTime) / duration);
+// Like TimeProgress, but counts down from 1 to 0.
+Number TimeRemaining(Number startTime, Number duration): 1 - TimeProgress(startTime, duration);
+
+// ---------- Moving with the clock ----------
+
+// Flips between true and false every secondsPerBlink (flashing text, warnings).
+Boolean IsBlinkOn(Number secondsPerBlink = 0.5): RoundDown(TotalTimeElapsed() / secondsPerBlink) % 2 == 0;
+// A sine wave from -1 to 1 that repeats every secondsPerCycle.
+Number SineWave(Number secondsPerCycle = 1, Number offsetDegrees = 0): SineFromDegrees(TotalTimeElapsed() * 360 / secondsPerCycle + offsetDegrees);
+// The same wave, from 0 to 1.
+Number SineWave01(Number secondsPerCycle = 1, Number offsetDegrees = 0): (SineWave(secondsPerCycle, offsetDegrees) + 1) / 2;
+// Goes smoothly between low and high and back, every secondsPerCycle (pulsing sizes, bobbing heights).
+Number OscillatingValue(Number low, Number high, Number secondsPerCycle = 1): low + (high - low) * SineWave01(secondsPerCycle);
+// Counts 0, 1, 2 ... stepCount - 1 and loops, one step every secondsPerStep (animation frames, color cycles).
+Number CycleStep(Number stepCount, Number secondsPerStep = 0.25): RoundDown(TotalTimeElapsed() / secondsPerStep) % stepCount;
+
+// ---------- Repeating timers ----------
+
+// How many intervals have passed since start (an event every interval seconds: compare with the last count).
+Number TicksSince(Number start, Number interval): RoundDown((TotalTimeElapsed() - start) / interval);
+// Seconds until the next interval tick.
+Number TimeUntilNextTick(Number start, Number interval): interval - (TotalTimeElapsed() - start) % interval;
+
+// ---------- Waiting ----------
+
+// Waits a random time between minimum and maximum seconds (random events, bot reaction times). Waits.
+void WaitRandom(in Number minimum, in Number maximum)
+{
+    Wait(RandomReal(minimum, maximum), WaitBehavior.IgnoreCondition);
+}
+
+// Waits seconds (one tick by default), but ends the rule there if its conditions stop being true. Waits.
+void WaitWhileTrue(in Number seconds = 0.016)
+{
+    Wait(seconds, WaitBehavior.AbortWhenFalse);
+}
+
+// ---------- Chasing by hand (for variables ChaseVariableOverTime can't chase, like scores[slot]) ----------
+
+// One step of a duration-second climb from low to high: call it every stepSeconds and value rises to high, then stays there.
+void ChaseUpStep(ref Number value, in Number low, in Number high, in Number duration, in Number stepSeconds)
+{
+    value = Clamp(value + (high - low) / duration * stepSeconds, low, high);
+}
+
+// One step of a duration-second drop from high to low: call it every stepSeconds and value falls to low, then stays there.
+void ChaseDownStep(ref Number value, in Number low, in Number high, in Number duration, in Number stepSeconds)
+{
+    value = Clamp(value - (high - low) / duration * stepSeconds, low, high);
+}

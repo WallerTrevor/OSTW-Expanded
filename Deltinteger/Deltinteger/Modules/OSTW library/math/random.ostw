@@ -1,0 +1,51 @@
+import "math.ostw";
+
+// ============================================================================
+//  Random: chances, random spots and directions.
+//  Macros only. Each use rolls again, so store the result if you need the same value twice.
+// ============================================================================
+
+// True percent% of the time: RandomChance(25) is true about 1 in 4 times.
+Boolean RandomChance(Number percent): RandomReal(0, 100) < percent;
+// -1 or 1.
+Number RandomSign(): RandomValueInArray([-1, 1]);
+// A number within spread of center: RandomAround(10, 2) is 8 to 12.
+Number RandomAround(Number center, Number spread): center + RandomReal(-spread, spread);
+// A whole number from low to high, but never skip (e.g. a new random map spot that isn't the current one).
+// skip must be between low and high. Uses one roll: counts 1 to (count - 1) steps on from skip, looping around.
+Number RandomIntegerExcept(Number low, Number high, Number skip): low + PositiveModulo(skip - low + RandomInteger(1, high - low), high - low + 1);
+
+// ---------- Directions ----------
+
+// A random flat direction (no up/down).
+Vector RandomFlatDirection(): DirectionFromAngles(RandomReal(0, 360), 0);
+// A random direction in any way, up and down included.
+Vector RandomDirection(): DirectionFromAngles(RandomReal(0, 360), ArcsineInDegrees(RandomReal(-1, 1)));
+// A random direction within maxDegrees of a direction (spread, shotgun pellets).
+Vector RandomDirectionNear(Vector direction, Number maxDegrees): DirectionFromAngles(HorizontalAngleFromDirection(direction) + RandomReal(-maxDegrees, maxDegrees),
+    VerticalAngleFromDirection(direction) + RandomReal(-maxDegrees, maxDegrees));
+
+// ---------- Spots ----------
+
+// A random spot inside a flat circle (evenly spread, not bunched in the middle).
+Vector RandomPointInCircle(Vector center, Number radius): center + RandomFlatDirection() * radius * SquareRoot(RandomReal(0, 1));
+// A random spot on the edge of a flat circle.
+Vector RandomPointOnCircle(Vector center, Number radius): center + RandomFlatDirection() * radius;
+// A random spot in a flat ring between inner and outer radius.
+Vector RandomPointInRing(Vector center, Number inner, Number outer): center + RandomFlatDirection() * RandomReal(inner, outer);
+// A random spot inside a sphere.
+Vector RandomPointInSphere(Vector center, Number radius): center + RandomDirection() * radius * (RandomReal(0, 1) ^ (1 / 3));
+// A random spot inside the box between two corners.
+Vector RandomPointInBox(Vector corner1, Vector corner2): Vector(RandomReal(XOf(corner1), XOf(corner2)), RandomReal(YOf(corner1), YOf(corner2)),
+    RandomReal(ZOf(corner1), ZOf(corner2)));
+// A random spot near center that players can actually stand on.
+Vector RandomWalkableSpotNear(Vector center, Number radius): NearestWalkablePosition(RandomPointInCircle(center, radius));
+
+// ---------- Weighted picks (loot tables) ----------
+
+// A random index, picked with chances in proportion to weights: RandomWeightedIndex([60, 30, 10]) is 0 60% of the time.
+// (Each index gets a random key u ^ (1 / weight) and the biggest wins; weights of 0 never win.)
+Number RandomWeightedIndex(Number[] weights): LastOf(SortedArray(MappedArray(weights, CurrentArrayIndex()), weights[ArrayElement()] > 0 ?
+    RandomReal(0, 1) ^ (1 / weights[ArrayElement()]) : -1));
+// A random value, picked with chances in proportion to weights.
+Any RandomWeightedValue(Any[] values, Number[] weights): values[RandomWeightedIndex(weights)];

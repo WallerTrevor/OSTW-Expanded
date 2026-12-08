@@ -1,0 +1,31 @@
+import "../math/random.ostw";
+
+// ============================================================================
+//  Loot: rarities (0 Common, 1 Uncommon, 2 Rare, 3 Epic, 4 Legendary), weighted loot rolls and treasure effects.
+// ============================================================================
+
+// "Common", "Uncommon", "Rare", "Epic" or "Legendary".
+String RarityName(Number rarity): ["Common", "Uncommon", "Rare", "Epic", "Legendary"][Clamp(rarity, 0, 4)];
+// White, green, blue, purple or orange.
+Color RarityColor(Number rarity): [Color.White, Color.Green, Color.SkyBlue, Color.Purple, Color.Orange][Clamp(rarity, 0, 4)];
+// The same colors as hex for rich text (hud/richtext.ostw).
+String RarityHex(Number rarity): ["FFFFFFFF", "40FF40FF", "4090FFFF", "B060FFFF", "FF9020FF"][Clamp(rarity, 0, 4)];
+// A random rarity: 60% common, 25% uncommon, 10% rare, 4% epic, 1% legendary; luck shifts it toward rarer.
+Number RandomRarity(Number luck = 0): RandomWeightedIndex([60, 25, 10 + luck, 4 + luck / 2, 1 + luck / 4]);
+// A walkable spot near center to drop loot on.
+Vector LootDropSpot(Vector center, Number radius = 3): NearestWalkablePosition(center + RandomFlatDirection() * RandomReal(1, radius));
+
+// A treasure-chest burst: explosions, sparkles and sounds.
+void PlayChestBurst(in Vector position)
+{
+    PlayEffect(AllPlayers(Team.All), PlayEffect.GoodExplosion, Color.Orange, position, 6);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.GoodPickupEffect, Color.Yellow, position, 6);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.AnaBioticGrenadeExplosionSound, Color.White, position, 150);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.LucioSoundBarrierCastSound, Color.White, position, 150);
+}
+
+// A light beam over loot in its rarity's color.
+void ShowLootBeam(in Vector position, in Number rarity, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.LightShaft, RarityColor(rarity), position, 0.6, EffectRev.VisibleToPositionRadiusAndColor);
+}

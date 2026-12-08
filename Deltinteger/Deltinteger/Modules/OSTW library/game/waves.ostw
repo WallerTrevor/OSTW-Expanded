@@ -1,0 +1,41 @@
+// ============================================================================
+//  Waves: enemy counts and scaling for wave survival, tower defense and zombie modes.
+//  Wave numbers start at 1.
+// ============================================================================
+
+// Enemies in a wave: base, plus perWave more each wave, at most max (the lobby fits 23 dummy bots).
+Number WaveEnemyCount(Number wave, Number base = 4, Number perWave = 2, Number max = 23): Min(max, base + (wave - 1) * perWave);
+// A health multiplier that grows growthPercent per wave (1 = normal).
+Number WaveHealthScale(Number wave, Number growthPercent = 10): 1 + (wave - 1) * growthPercent / 100;
+// A damage multiplier that grows growthPercent per wave.
+Number WaveDamageScale(Number wave, Number growthPercent = 5): 1 + (wave - 1) * growthPercent / 100;
+// Seconds between spawns, shrinking each wave down to a minimum.
+Number WaveSpawnDelay(Number wave, Number first = 2, Number minimum = 0.3, Number shrinkPerWave = 0.1): Max(minimum, first - (wave - 1) * shrinkPerWave);
+// Every few waves is a boss wave.
+Boolean IsBossWave(Number wave, Number every = 5): wave % every == 0;
+// "Wave 4" or "Wave 4/10".
+String WaveText(Number wave, Number totalWaves = 0): totalWaves > 0 ? <"Wave <0>/<1>", wave, totalWaves> : <"Wave <0>", wave>;
+// A hero for the wave: later waves unlock more of the list (order it easy to hard).
+Hero RandomWaveHero(Hero[] heroes, Number wave, Number wavesPerUnlock = 2): RandomValueInArray(ArraySlice(heroes, 0, Min(CountOf(heroes),
+    1 + RoundToInteger((wave - 1) / wavesPerUnlock, Rounding.Down))));
+// The spawn spot for enemy number index, cycling through the spots.
+Vector WaveSpawnSpot(Vector[] spots, Number index): spots[index % CountOf(spots)];
+// No enemies of enemyTeam are left alive.
+Boolean IsWaveCleared(Team enemyTeam = Team.Team2): NumberOfLivingPlayers(enemyTeam) == 0;
+
+// Spawns count dummy bots for a wave (heroes picked for the wave), spread over spots. counter is a variable of yours. Waits.
+void SpawnWave(ref Number counter, in Number wave, in Hero[] heroes, in Team team, in Vector[] spots, in Number count, in Number delay = 0.2)
+{
+    for (counter = 0; count; 1)
+    {
+        CreateDummyBot(RandomWaveHero(heroes, wave), team, -1, WaveSpawnSpot(spots, counter), Vector(0, 0, 0));
+        Wait(delay, WaitBehavior.IgnoreCondition);
+    }
+}
+
+// Scales a wave's bots: more health and damage each wave.
+void ScaleWaveBots(in Any bots, in Number wave, in Number healthGrowthPercent = 10, in Number damageGrowthPercent = 5)
+{
+    SetMaxHealth(bots, 100 * WaveHealthScale(wave, healthGrowthPercent));
+    SetDamageDealt(bots, 100 * WaveDamageScale(wave, damageGrowthPercent));
+}

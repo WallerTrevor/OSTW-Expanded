@@ -1,0 +1,42 @@
+import "../hud/text.ostw";
+import "../effects/effects.ostw";
+
+// ============================================================================
+//  Money: currency in a variable of yours: rewards, income over time, interest and a money HUD.
+// ============================================================================
+
+// "$1,250" (symbol first).
+String MoneyText(Number money, String symbol = "$"): <"<0><1>", symbol, ThousandsText(money)>;
+// A kill reward that grows with the killer's streak.
+Number KillReward(Number streak = 0, Number base = 100, Number perStreak = 25): base + streak * perStreak;
+// Interest on savings: percent of money, at most cap (between rounds).
+Number InterestOn(Number money, Number percent = 10, Number cap = 500): Min(cap, RoundDown(money * percent / 100));
+// An even share of amount for players players.
+Number EvenShare(Number amount, Number players): RoundDown(amount / Max(1, players));
+
+// Gives money with a "+$100" message and a ding.
+void GiveMoney(ref Number money, in Player player, in Number amount, in String symbol = "$")
+{
+    money += amount;
+    SmallMessage(player, <"+<0>", MoneyText(amount, symbol)>);
+    PlayDingSound(player);
+}
+
+// Takes money (never below 0).
+void TakeMoney(ref Number money, in Number amount)
+{
+    money = Max(0, money - amount);
+}
+
+// Adds income for one step of stepSeconds (call it every stepSeconds).
+void AddIncomeStep(ref Number money, in Number perSecond, in Number stepSeconds = 1)
+{
+    money += perSecond * stepSeconds;
+}
+
+// Shows "$1,250" on the player's screen, live.
+void ShowMoneyHud(in Player player, in Number money, in String symbol = "$", in Number sortOrder = 0)
+{
+    CreateHudText(player, MoneyText(money, symbol), null, null, Location.Right, sortOrder, Color.Yellow, Color.White, Color.White,
+        HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+}

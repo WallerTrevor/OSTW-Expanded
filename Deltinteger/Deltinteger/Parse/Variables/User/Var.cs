@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Deltin.Deltinteger.LanguageServer;
 using Deltin.Deltinteger.Compiler.SyntaxTree;
 using Deltin.Deltinteger.Parse.Variables.Build;
@@ -28,6 +29,23 @@ namespace Deltin.Deltinteger.Parse
         public Lambda.IBridgeInvocable BridgeInvocable { get; }
         public bool RequiresCapture { get; }
         public bool IsMacro { get; }
+        /// <summary>A property: a macro of its get's value (see Properties.cs).</summary>
+        public bool IsProperty { get; }
+        /// <summary>A property with a set: assigning it runs PropertySetter.</summary>
+        public bool HasSetter { get; }
+        /// <summary>A property's set as a method, once it is made (Properties.MakeSetter). Null when the set could not
+        /// be made (an error says why).</summary>
+        public DefinedMethodProvider PropertySetter { get; set; }
+        /// <summary>Code assigns the variable somewhere, or gives it to a ref parameter (VariableResolve).</summary>
+        public bool IsAssigned { get; set; }
+        /// <summary>A record's value: it can't be assigned (Records.cs).</summary>
+        public bool ReadOnly { get; }
+        /// <summary>Declared with '?': its values may be null, and are checked before they are used (NullSafety.cs).</summary>
+        public bool Nullable { get; }
+        /// <summary>Its tags (Tags.cs): @Setting makes its value a lobby setting, @Hud shows it, @Inspect logs its assignments.</summary>
+        public TagComponent[] Tags { get; }
+        /// <summary>@Inspect: each assignment logs the variable to the Workshop Inspector (Tags.cs).</summary>
+        public bool Inspect { get; set; }
         public bool Virtual { get; }
         public bool Override { get; }
         public bool Persist { get; }
@@ -75,6 +93,11 @@ namespace Deltin.Deltinteger.Parse
             BridgeInvocable = varInfo.BridgeInvocable;
             RequiresCapture = varInfo.RequiresCapture;
             IsMacro = varInfo.IsMacro;
+            IsProperty = varInfo.IsProperty;
+            HasSetter = varInfo.HasSetter;
+            ReadOnly = varInfo.ReadOnly;
+            Nullable = varInfo.Nullable;
+            Tags = varInfo.Tags.ToArray();
             Virtual = varInfo.Virtual;
             Override = varInfo.Override;
             Persist = varInfo.Persist;
@@ -102,6 +125,10 @@ namespace Deltin.Deltinteger.Parse
             _variableTypeHandler = varInfo.VariableTypeHandler;
             if (!_inferType)
                 AddScriptData();
+
+            // Only values that can be null and be checked can be declared with '?'.
+            if (Nullable && CodeType is not null && !NullSafety.CanBeNull(CodeType) && DefinedAt is not null)
+                _parseInfo.Error($"Only a Player, a class or an interface can be marked ? (may be null): a {CodeType.GetName()} can't be checked", DefinedAt.range);
 
             if (ID != -1)
             {
@@ -200,6 +227,13 @@ namespace Deltin.Deltinteger.Parse
                 CodeType = _parseInfo.Types.Any();
                 _variableTypeHandler.SetType(CodeType);
                 AddScriptData();
+            }
+
+            // Tags (Tags.cs). With @Setting the value is a lobby setting, whose default is the value given.
+            if (Tags.Length > 0 && TagRules.Resolve(_parseInfo, _operationalScope, this, Tags, _initialValueContext?.Range) is IExpression setting)
+            {
+                InitialValueExpression = setting;
+                InitialValue ??= IVariableDefault.Create(actionSet => InitialValueExpression.Parse(actionSet));
             }
 
             ValueReady.Set();

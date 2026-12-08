@@ -1,0 +1,359 @@
+# Workshop View: a workshop-style visual editor for OSTW in VS Code
+
+**Status:** draft design, not started. Last updated 2026-12-02.
+
+## Summary
+
+The Workshop View is a second editor for OSTW files inside VS Code. It is laid out like the in-game Workshop editor: a list of rules, and for each rule an event, conditions and actions, with values chosen from searchable pickers. Unlike the in-game editor, it also edits OSTW's own features: classes, structs, enums, functions, imports and the bundled library.
+
+The OSTW text stays the source of truth. The view reads a structured model of the file from the language server and changes the file through small text edits, so the text editor, undo, git and the compiler all keep working.
+
+## Goals
+
+- Build rules the in-game way: pick an event, add conditions and actions, and fill in values from pickers that only offer what fits.
+- Edit what the in-game editor can't: classes, structs, enums, functions, subroutines, imports and the bundled library.
+- Stay in sync with the text editor, both ways, as you type.
+- Work on projects that span many files.
+- Never lose or reformat code the user didn't touch.
+
+## Non-goals
+
+- Replacing the text editor. The view is optional and opens through "Open With…".
+- A new file format. Everything is stored as normal OSTW code.
+- Copying the game's look. The layout follows the workshop's structure, but the colors, icons and fonts are the extension's own, with no game art or assets.
+- Running or previewing the game mode.
+
+## Background: how the pieces fit today
+
+- The VS Code extension (`overwatch-script-to-workshop/`, TypeScript) runs the compiler as a language server. It starts the program named in the `ostw.deltintegerPath` setting with `--langserver` and talks to it over standard input and output, using the Language Server Protocol.
+- The language server (`Deltinteger/Deltinteger/Language Server/`) already provides completion, signature help, hover, rename, go to definition, references, code lenses and document symbols. They're in `Handlers/`.
+- `Deltinteger/Deltinteger/Elements.json` lists every workshop action, value and enumerator. Each entry has its name, return type, documentation and parameters, and each parameter has a type, a default value and documentation. That's the same information the in-game pickers show.
+- The extension can already:
+  - copy the compiled workshop code (`ostw.copyWorkshopCode`)
+  - decompile workshop code from the clipboard (`ostw.decompile.clipboard`)
+  - show the compiled output in a virtual document (`workshopPanelProvider.ts`)
+
+  It has no webviews (web-page panels) yet.
+- The view edits OSTW rules, which look like this:
+
+```
+rule: "Players start in the middle"
+Event.OngoingPlayer
+if (IsDummyBot(EventPlayer()) == false)
+if (IsAlive(EventPlayer()) == true)
+{
+    Teleport(EventPlayer(), Vector(0, 0, 0));
+}
+```
+
+## Design decisions
+
+1. **Text is the source of truth.** The view is a VS Code *custom text editor* over the same document. Each UI action becomes a minimal text edit, so undo and redo, unsaved-change tracking, saving, git and the compiler work unchanged. Users can switch between the text and the view at any time.
+2. **It ships inside the existing OSTW extension** and reuses its language server connection, instead of being a separate extension.
+3. **The language server owns the structure.** It already parses and analyzes the code, so the view asks it for a model and for edits instead of parsing OSTW again in TypeScript.
+4. **Nothing is ever hidden.** Code without a visual form is shown as an inline code box with normal completion and diagnostics, so every file can be opened and nothing is lost.
+5. **Original styling.** It follows VS Code's colors by default and offers an optional workshop-style palette.
+
+## User experience
+
+### Layout
+
+- **Sidebar.** Rules, Subroutines, Global Variables and Player Variables, as in the game. Added sections:
+  - Classes, Structs and Enums
+  - Functions
+  - Imports and Library
+- **Main panel.** The selected rule, class or function.
+- **Toolbar:**
+  - Add Rule
+  - Copy to Overwatch
+  - Paste from Overwatch
+  - an element count meter
+  - an error count
+
+### Rule editor
+
+- Rule name, and event, team and player dropdowns.
+- **Conditions:** one row per condition, showing value, comparison, value.
+- **Actions:** one row per action. Expanding an action shows its parameters, and nested values are indented under their parameter.
+- Comments on rules and actions, and disable toggles. See Risks and open questions for how disabling is stored.
+- Drag to reorder, and copy and paste of rules and actions.
+
+### Value picker
+
+- A searchable dropdown that only lists values that fit the slot's type.
+- **Entries come from:**
+  - workshop values in `Elements.json`
+  - variables in scope
+  - user functions
+  - library macros
+  - enum constants and literals
+- Each entry shows its documentation on hover. Choosing one adds its own parameter slots.
+
+### Classes and functions
+
+- **Class editor:**
+  - name and base class
+  - fields, each with a type, a name and a default value set with the picker
+  - constructors
+  - methods, each laid out like a small rule: its signature on top and an action list below
+  - access, static, virtual and override toggles. A member without an access word shows the compiler's default:
+    public for a method (and a macro with parameters), private for a field (and a macro without them). Choosing the
+    default for a member without the word changes nothing; choosing another writes the word, and asking for less
+    access first lists the uses that would break.
+- **Struct and enum editors** follow the same pattern.
+- **Function editor:**
+  - name
+  - parameters, each with a type and a default
+  - return type
+  - kind: macro, void, subroutine or recursive
+  - the body as an action list
+- **Using classes and functions:**
+  - User functions appear in the action and value pickers under "Custom", with parameter slots taken from their signatures.
+  - `new ClassName(...)` appears as "Create ClassName".
+  - Member access such as `player.Health.Add(5)` is built as a chain: pick the object, then the member. The compiler already splits dotted expressions into parts this way (`Parse/ExpressionTree.cs`).
+- Rename, Go to Definition and Find References from the sidebar reuse the existing language server handlers.
+
+### Collections
+
+The OSTW library's `List<T>`, `Queue<T>`, `Set<T>` and `Dictionary<K, V>` (`collections/collections.ostw`) are generic structs over workshop arrays. The editor treats them as workshop-style values:
+
+- **Types in words.** The Variables page, class and struct fields and local definitions say "Queue of Vector" or "Dictionary from Player to Number"; the tooltip keeps the code type. A collection with no starting value shows as "Empty".
+- **Rows.** A member call reads like a workshop action, with the collection as its first value: `spawns.Add(v)` is "Add To Queue(Global.spawns, v)", `kills.ValueOf(p)` is "Value In Dictionary(Global.kills, p)". The help panel explains the member and its values. The wording table is `UI/js/collections.js`; a member it does not list is shown as code.
+- **Pickers.** "+ Add action" and "+ Add condition" get a Collections group with the members of each collection in scope: the rule's own, the globals and, in a rule that runs for each player, the event player's. Values a member needs start as the workshop would start them, and "Take Next From Queue" takes into a variable of the queue's type when there is one.
+- **"+ Add … variable"** asks what the variable holds: one value, a list, a queue, a set or a dictionary, and its types. It refuses structs and collections as the values, as the compiler does; an array is fine (the compiler keeps it as one value). When the mode does not have the collections yet (the compiler is asked), the import is added with the variable, in one undo step.
+- The editor finds a variable's type from its declaration in the project's files: locals, parameters, global and player variables, and class fields (including `this.Field` and `object.Field`). A project with its own type called `List`, `Queue`, `Set` or `Dictionary` (one without the library's `Items`, or `Keys` and `Values`) keeps its own meaning.
+
+### Timers
+
+The OSTW library's `Cooldown`, `Timer` and `Stopwatch` (`time/timers.ostw`) are structs of one time each, compared with Total Time Elapsed. The editor treats them like the collections, from the same table (`UI/js/collections.js`, whose code calls them all collections):
+
+- **Rows.** `dash.Start(4)` reads "Start Cooldown(Event Player.dash, 4)", `round.HasEnded` reads "Has Timer Ended(Global.round)", and a rule condition `dash.IsReady` reads "Is Cooldown Ready(Event Player.dash) == True". A timer in an array or in a class field reads the same way ("Start Cooldown(Global.waves[2], 10)", "Stop Timer(Global.turret.Reload)"), because the editor's type lookup sees through array indexes (for collections too).
+- **Variables page.** The type is the name ("Cooldown"). One with no starting value starts as "Ready", "Stopped" or "Stopped at 0".
+- **Pickers.** A Timers group, after Collections, with each timer in scope. Seconds start as 5. The text members ("Timer Text", "Stopwatch Text") are not offered as conditions.
+- **"+ Add … variable"** offers a cooldown, a timer and a stopwatch, with no type to choose. When the mode does not have them, it adds `import "!OSTW library/time/timers.ostw";` with the variable. A project with its own `Timer` (one without the library's `EndsAt`; `ReadyAt` for Cooldown, `StartedAt` for Stopwatch) keeps its own meaning, as for collections.
+
+### Events
+
+`event Name(…);` declares an event, `on Name { … }` a listener, and `Name(…)` fires it (see the README). The editor shows them like this:
+
+- **Outline.** An Events section lists the file's events and listeners, with "+ Add event" and "+ Add listener":
+  - each event (EVENT) shows its values and how many listeners it has;
+  - each listener (LISTENER) shows how many actions it has.
+- **Event page.**
+  - Rename goes through the compiler, so the firings and listeners in every file change with it.
+  - The values it passes: rename one, or change them all at once.
+  - Its listeners, in the order they run. A listener in a file the compiled mode does not import is greyed out.
+  - "How it runs": where it is fired, or in a subroutine (this asks for the subroutine's name).
+  - "Where it is fired" lists its uses without its listeners.
+  - Delete lists the firings first. The listeners stay, and show as errors.
+- **Listener page.**
+  - Its event, as a drop-down: choosing another moves the listener to that event.
+  - Its place among the event's listeners.
+  - The event's values, which its actions use by name.
+  - Its actions, edited like a rule's.
+- **Rows and pickers.**
+  - Firing reads as "Fire ZombieKilled(Event Player, 50)"; values left out show their defaults, greyed out. The help panel describes the listeners and values.
+  - "+ Add action" gets an Events group with "Fire X". Each value starts as the workshop would start it: Event Player in a rule that runs for each player, null otherwise. A `ref` value starts as `variableName`, and the row opens for editing.
+- The compile result carries:
+  - `events`: each event's values, subroutine, comment and listeners. Events declared in imported files outside the folder are known too.
+  - `fileOrder`: the order the compiler read the files in.
+
+### Sequences
+
+`sequence Name(…) { … }` declares actions that run over time, and `Name.Start(…)`, `Name.Stop(…)` and `Name.IsRunning(…)` control and check it (see the README). A `playervar` sequence takes the player first. The editor shows them like this:
+
+- **Outline.** A Sequences section lists the file's sequences (SEQUENCE) with their values and whom they run for ("each player" or "the game"), and has "+ Add sequence". The add dialog asks for the name, whom it runs for and its values.
+- **Sequence page.**
+  - Rename goes through the compiler, so every Start, Stop and IsRunning in every file changes with it.
+  - "Runs for": each player or the whole game. Changing it adds or removes `playervar`. The uses then need a player, or have one too many; they show in Problems until fixed.
+  - The values it takes: rename one, or change them all at once. `ref` and `in` are refused, because a sequence keeps its values in variables.
+  - Its actions, edited like a rule's. In a sequence that runs for each player, player variables are the player's own.
+  - "Where it is used" lists its Start, Stop and IsRunning uses. Delete lists them first; they then show as errors.
+- **Rows and pickers.**
+  - Starting reads as "Start Burn(Event Player, 5, 3)", stopping as "Stop Burn(Event Player)", checking as "Burn Is Running(Event Player)". Values left out show their defaults, greyed out. The help panel says what each does.
+  - "+ Add action" gets a Sequences group with "Start X" and "Stop X"; "+ Add condition" gets "X is running". The player starts as Event Player in a rule that runs for each player. Elsewhere it starts as null, and the row opens so a player can be chosen.
+- The compile result carries `sequences`: each sequence's values, whether it is `playervar`, and its comment, including sequences in imported files outside the folder.
+
+### Machines
+
+`machine Name { state A { … } state B { … } exit { … } }` declares states that run one at a time. `Name.Start(…)`, `Name.GoTo(…, Name.B)` and `Name.Stop(…)` change it, `Name.Current(…)` and `Name.IsRunning(…)` check it, and inside a state `GoTo(B)` and `Stop()` change its own machine (see the README). A `playervar` machine takes the player first. The editor shows them like this:
+
+- **Outline.** A Machines section lists the file's machines (MACHINE) with their states and whom they run for ("Idle, Chase · each player"), and has "+ Add machine". The add dialog asks for the name, whom it runs for and its states, as a list ("Idle, Chase, Attack"). A state can't be named Start, GoTo, Stop, Current or IsRunning.
+- **Machine page.**
+  - Rename goes through the compiler, so every use in every file changes with it, `Brain.Chase` included.
+  - "Runs for": each player or the whole game. Changing it adds or removes `playervar`, as for sequences.
+  - Its states in order, the first marked "Start begins here". Each row has its action counts and its problems, and Open, Rename, ↑ ↓ (the first state is where Start begins), Uses and Delete. "+ Add state" stays open for the next name. The last state can't be deleted.
+  - "Where it is used" and Delete work as for sequences. Uses inside the machine go with it, so Delete doesn't list them.
+- **State page.** It opens from the machine's page, with a link back.
+  - Its actions, edited like a rule's. Its own `GoTo(Chase)` reads "Go To(Chase)" and `Stop()` reads "Stop Brain".
+  - Its exit actions, in a card of their own: "+ Add exit actions" adds an empty `exit { }` after the state's block, and Remove takes it away (asking first when it has actions).
+  - "+ Add action" in a state's actions offers a group for its own machine first: "Go to …" each state, and "Stop Brain". Exit actions don't get that group, because they can't change the state.
+- **Rows and pickers.**
+  - Starting reads as "Start Brain(Event Player)", moving as "Brain Go To(Event Player, Brain.Chase)", stopping as "Stop Brain(Event Player)". Checking reads as "Brain State(Event Player)" and "Brain Is Running(Event Player)". A state reads like an enum's value, "Brain.Chase". The help panel says what each does.
+  - "+ Add action" gets a Machines group with "Start X", "X go to S" for each state, and "Stop X". "+ Add condition" gets "X is running" and "X is in S" (`X.Current(…) == X.S`). The player starts as for sequences. A machine's own states leave it out of the Machines group, since they change it with "Go to …" instead.
+- The compile result carries `machines`: each machine's states in order, whether it is `playervar`, and its comment, including machines in imported files outside the folder.
+
+### Interfaces
+
+`interface Name [: Other, …] { Type Method(parameters) ["Subroutine"]; … }` names methods that classes implement, and a class names the interfaces it implements after its `:`, next to the class it extends (see the README). The editor shows them like this:
+
+- **Outline.** Interfaces are in Advanced (INTERFACE), with their methods and the classes that implement them ("2 methods · 3 classes"). "+ Add interface" asks for a name and adds an empty interface after the file's last interface (else its last class).
+- **Interface page.**
+  - Rename goes through the compiler, so every use changes with it: class heads, variables, the interfaces that include it.
+  - "includes X" badges open the interfaces it includes, and a "FROM X" card lists each one's methods.
+  - Its methods, each with its comment, parameters and what it gives back. Rename goes through the compiler, which links the classes' methods to the interface's, so they and every call are renamed together. Delete lists the calls first and says the classes keep their methods.
+  - "+ Add method" asks for the name, parameters and what it gives back, and can add the method, with no actions, to the classes in the file that implement the interface, in the same step (one undo).
+  - CLASSES lists the classes that implement it (or an interface including it), with what each still needs, and "Add missing methods".
+- **Class page.**
+  - The name after `:` that is not an interface is the class it extends ("extends Enemy").
+  - IMPLEMENTS lists the interfaces it names. Each row says whether it has their methods: the compiler's message when there is one (it covers a method that is static, private or gives back another type), else what is missing. Its tools are "Add missing methods" (each with no actions yet: when it adds one, that method opens; when it adds several, the class page stays open), Open and Remove (takes the name out of the `:` list; the methods stay).
+  - "+ Implement an interface" offers the interfaces it doesn't implement yet, with their methods, and adds the name and, unless unticked, the methods it needs, in one step.
+  - A method that implements one says so: "implements Damageable".
+- Calls through an interface read like other method calls ("target.TakeDamage(10)").
+- The compile result carries `interfaces`: each interface's own methods (name, return type, parameters, subroutine), the interfaces it includes, the classes that name it, its comment and its file, including interfaces in imported files outside the folder. The parse gives each interface with its methods and ranges, and each class's `:` and the range of each name after it, for the edits.
+
+### Properties
+
+A property (`public Number Health { get: health; set { ... } }`) reads like a field; assigning it runs its set.
+
+- **Class page.** A PROPERTIES card, after FIELDS: name, type, "get" and its value in words, "set" (with its access when it says one, `private set`) or "no set", and who can use it. A macro without parameters is listed here too, tagged "macro", as a property with a get only. Tools: Open set, Rename (the compiler's rename: uses and assignments follow), Uses, Delete.
+- **A set's page.** "Open set" (or double-clicking the name) opens the set's actions like a method's: "Property: Zombie.Health (set)", a note saying when it runs, and `value` among the locals.
+- **"+ Add property"** asks for the name, type, the field it keeps its value in (the name in lowercase when left empty; added with the fields when the class has none by that name), who can use it and who can assign it. It writes `get: field;` and a set that assigns the field, in one undo step, and opens the set.
+- **Rows.** Assigning a property reads as its set, with the object as the first value: `zombie.Health -= 30` is "Modify Health(Global.zombie, Subtract, 30)", `Score = 5` is "Set Score(5)", and in its own class `Health -= amount` is "Modify Health(Subtract, amount)". The help panel gives the property's doc and says the set runs.
+- **Variables page.** Properties at the top of a file have a PROPERTIES card of their own, with Open set and Uses.
+- The editor knows a property from the parse (a `var` with `macro` and `property`: getR, setR, setAccess, subroutine, setBody). Symbols carry each class's properties (with those it inherits) and the top level's, for the wording.
+
+### Records
+
+A record (`record Stats(Number Hp, Number Speed = 5);`) is a struct whose values never change; code makes one with `new Stats(100)` and a changed copy with `stats with { Hp = 50 }`.
+
+- **Outline.** Records are under Advanced, tagged RECORD.
+- **Record page.** "Record: Stats" (click to rename), Find uses and Delete record. A VALUES card lists each value with its type and what it is when left out ("needed" when it has no default); Rename uses the compiler's rename, so uses and the keys of `with { ... }` follow, and Uses lists them. "+ Add value" asks for a name, a type and the value when left out, and puts `, Number Armor = 0` before the record's ')', so `new Stats(...)` calls without it keep working. A MEMBERS card lists macros and methods, which are edited in the code for now. A note says how code makes one, copies one, and compares two.
+- **Rows.** `new Stats(100)` reads as written; a copy reads "Global.stats with {Hp: 500}".
+- The parse marks a record's class item with `record` (keywordR, openR, closeR) and each value's member with `recordField`. The compiler makes the record a struct, so the struct symbols (fields and types) cover records too.
+
+### Switches
+
+- **Switch expressions** read as one value: "Switch(Global.part, BossPart.Cannon → 10, BossPart.Shield or BossPart.Core → 20, otherwise → 0)". The parse exports them as `k: "switchExpr"`, with `value` and `arms` (`patterns`, `discard`, `result`).
+- **Complete switches.** A switch statement over one of the project's enums that misses members shows the compiler's message on its row ("This switch doesn't handle BossPart.Shield and BossPart.Core…") and an "Add missing cases" tool. The tool adds `case BossPart.Shield: break;` for each missing member before the switch's `}`, indented like its other cases, in one undo step. The editor works out the missing members itself, from the enum's members (the symbols) and the cases' values, and offers the tool only when the compiler reports the switch.
+
+### Null safety
+
+- Types keep their `?` ("Player?" on the Variables page and in class fields): the parse slices types from the source.
+- The compiler's warnings ("target may be null here: check it first…") show on the rows they are about, like other problems.
+- `value ?? fallback` reads as written, and `value!` as the value with a "!" after it (export `k: "nonNull"`).
+- "+ Add … variable" has "May be null" for one value: it declares `Player? name;`, and is refused for a type that can't be null (Player, the project's classes and interfaces can).
+- The editor's type lookup ignores a trailing `?`, so collections, timers and properties read the same through a `Zombie?`.
+
+### Tags
+
+- **Variables page.** A variable's tags show as chips after its name: "lobby setting" (`@Setting`), "on screen" (`@Hud`), "logged" (`@Inspect`); each chip's title is the tag as written. A setting's "Starts as" reads "1, or what the lobby sets".
+- **"Tags…"** (globalvars, playervars, and macros that can be lobby settings) opens one dialog: "Show it on the screen" with a label (the name in words) and where (Left, Top, Right); "Log each change to the Workshop Inspector"; and, for a Number, Boolean, Hero or one of the project's enums, "A lobby setting" with a category, a name, and for a Number the lowest and highest values. Saving adds the tags after the others, before `globalvar`, rewrites the ones that changed (a setting keeps its `order:`), and takes away the ones unchecked, with their line when alone on it; one undo step.
+- The parse exports each declaration's tags as `tags: [{ name, r }]`; the editor slices their text from the source, and reads a tag's strings and named values (`min: 1`, `location: Top`) from that text to fill the dialog.
+
+### Projects with many files
+
+OSTW projects often import dozens of files. A project view lists the rules from every file in the project, grouped by file. Each edit goes to the file its block came from.
+
+## Architecture
+
+### Language server (C#)
+
+New custom requests, next to the existing handlers:
+
+| Request | Returns |
+|---|---|
+| `ostw/workshopModel` | The structured model of a document or of the whole project, built from the latest compile |
+| `ostw/elementCatalog` | The actions, values and enumerators from `Elements.json`, with names in the `ostw.outputLanguage` language |
+| `ostw/scopeItems` | The variables, functions, classes and macros valid at a position, reusing the completion and signature-help code |
+| `ostw/applyIntent` | A workspace edit that carries out one UI intent with the smallest possible text change |
+
+Sketch of the model. Every node carries a stable id and its source range:
+
+```
+Document
+  rules[]:     Rule { name, event, team, player, disabled, conditions[]: Expression, actions[]: Statement }
+  variables[]: Variable { scope: global | player, name, type, initialValue?: Expression }
+  classes[], structs[]: TypeDecl { name, base?, fields[], constructors[], methods[]: Function }
+  enums[]:     Enum { name, members[] }
+  functions[]: Function { name, kind, parameters[], returnType, body[]: Statement }
+  imports[]:   Import { path }
+
+Statement:  ActionCall | Assignment | If | Loop | Return | Raw
+Expression: ElementCall | UserCall | MemberChain | New | Variable | Literal | Operator | Raw
+```
+
+`Raw` nodes hold code that the view shows as a code box. Element calls and user calls record what they resolved to (a catalog entry or a declaration), so the view can show parameter names, types and documentation.
+
+**Intents:**
+- insert, delete and move
+- replace an expression, and set a parameter
+- rename
+- add a rule, class, function, field or parameter
+- change the event, team or player
+- toggle disabled
+
+The server turns each intent into an edit of the affected node's range only. It prints new code in one consistent style and leaves everything else byte for byte unchanged.
+
+### Extension (TypeScript, `overwatch-script-to-workshop/src/`)
+
+- **The editor itself.** A `CustomTextEditorProvider` registered for OSTW files (`.ostw`, `.del`) as "Workshop View". It's optional, opens through "Open With…" or a command, and works side by side with the text editor.
+- **Message passing:** webview ⇄ extension ⇄ language client.
+- **Sync.** When the document changes or a compile finishes, the extension requests the model again (debounced) and re-renders. Expanded rules and the selection are kept by node id.
+- **Diagnostics** from the language server are shown on the matching blocks, by source range.
+- **Copy to / Paste from Overwatch** reuse the existing compile-output and decompiler commands.
+
+### Front end
+
+- A small web framework (Svelte, Preact or Lit), bundled with the extension.
+- VS Code theme variables by default, an optional workshop-style palette, and codicons for icons.
+- Only the visible part of long lists is drawn, so files with thousands of actions stay responsive.
+
+## Matching the in-game editor
+
+- [ ] Event, team and player selection
+- [ ] Conditions and actions with nested value pickers
+- [ ] Global and player variables, including initial values
+- [ ] Subroutines
+- [ ] Comments on rules and actions
+- [ ] Disabling a rule or an action
+- [ ] Copy and paste of rules and actions; Paste from Overwatch; Copy to Overwatch
+- [ ] Drag to reorder, collapse all, search, keyboard shortcuts
+- [ ] Element count meter (the extension already has an element count code lens)
+- [ ] Warnings near Overwatch's per-rule size limit (the game reports a 97 KB cap)
+- [ ] Later: a lobby settings panel and a workshop log panel (the extension already reads workshop logs)
+
+## Phases
+
+| Phase | Scope | Done when |
+|---|---|---|
+| 1. Read-only view | The model request and the custom editor, showing rules with their conditions and actions | Every file in `Examples/` and the bundled library opens without errors, and text edits show up in the view within a second |
+| 2. Workshop editing | Pickers, adding, removing and reordering, events, variables, Copy to / Paste from Overwatch | A rule built entirely in the view compiles to the same output as the same rule written by hand |
+| 3. Functions and subroutines | The function editor, and calls in the pickers | Functions can be declared, edited and called from the view |
+| 4. Classes, structs and enums | Type editors, member chains, "Create" | The library's classes open and edit correctly |
+| 5. Library and project tools | Library browser, element meter, project view, settings | Projects with dozens of files can be browsed and edited |
+| 6. Polish | Speed, keyboard and screen reader support, tests | The checks under Testing pass |
+
+Phase 1 answers most of the technical questions (model size, refresh speed, keeping state across edits) before any editing work starts.
+
+## Testing
+
+- **Round trip.** Opening any example or library file in the view and saving it without changes must leave the file byte-identical.
+- **Edit tests.** Apply intents to sample files, then compare both the resulting text and the compiled workshop output with expected results.
+- **Model tests** in `Deltinteger.Tests` for the new requests.
+- **Performance.** Model request and render times on the largest projects.
+
+## Risks and open questions
+
+- **Which constructs get a visual form?** Candidates are loops, switch, lambdas, string interpolation and ternaries; the rest stay as code boxes.
+- **Edits must never reformat untouched code,** and new code needs one consistent printed style.
+- **How are disabled rules and actions stored?** The parser has a `disabled` keyword; check which constructs it covers before relying on it.
+- **Speed on very large projects.** The model's size and how quickly it refreshes need measuring. The compiler speed work makes a full recompile after each edit practical.
+- **Keeping node ids stable across edits,** so the view keeps the selection and which rules are expanded.
+- **The extension source may be out of date.** This repo's extension `package.json` says 3.13.0, lower than the published extension (3.14.1). Check whether upstream's published source differs before starting.
+
+## Building and installing for testing
+
+- Building the extension needs Node.js and npm.
+- Package it with `vsce package` and install the `.vsix` with `code --install-extension <file>.vsix`. Disable the marketplace version of the extension while testing.
+- Build the language server with `sh install-local.sh`, and select it with the `ostw.deltintegerPath` setting.

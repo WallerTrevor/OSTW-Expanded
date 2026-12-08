@@ -68,7 +68,13 @@ namespace Deltin.Deltinteger.Parse
             else Completed = false;
 
             if (Completed)
+            {
                 Result = Tree[Tree.Length - 1];
+
+                // Reading through a value that may be null (NullSafety.cs).
+                for (int i = 0; i < Tree.Length - 1; i++)
+                    NullSafety.CheckReadThrough(parseInfo, Tree, i, ExprContextTree[i].GetRange());
+            }
 
             // Get the completion items for each expression in the path.
             GetCompletion(parseInfo, scope);
@@ -172,7 +178,19 @@ namespace Deltin.Deltinteger.Parse
         /// <summary>Sets the related output comment. This assumes that the result is both an IExpression and an IStatement.</summary>
         public void OutputComment(FileDiagnostics diagnostics, DocRange range, string comment) => (Result as IStatement)?.OutputComment(diagnostics, range, comment);
 
-        public ExpressionTreeParseResult ParseTree(ActionSet actionSet, bool expectingValue)
+        public ExpressionTreeParseResult ParseTree(ActionSet actionSet, bool expectingValue) => ParseTree(actionSet, expectingValue, Tree.Length, out _);
+
+        /// <summary>Parses every part but the last, and gives the action set the last one is parsed with: the object
+        /// before it as 'this'. A property's set runs in it (Properties.cs).</summary>
+        public ActionSet ParseToLast(ActionSet actionSet)
+        {
+            ParseTree(actionSet, false, Tree.Length - 1, out var lastSet);
+            return lastSet;
+        }
+
+        /// <summary>Parses the first <paramref name="count"/> parts. <paramref name="nextSet"/> is the action set the
+        /// part after them is parsed with, when it is not a variable kept in a workshop variable.</summary>
+        ExpressionTreeParseResult ParseTree(ActionSet actionSet, bool expectingValue, int count, out ActionSet nextSet)
         {
             IGettable currentObjectReference = null;
             IWorkshopTree target = null; // The resulting player.
@@ -182,7 +200,7 @@ namespace Deltin.Deltinteger.Parse
             IWorkshopTree currentObject = null;
             List<IWorkshopTree> resultingSources = new List<IWorkshopTree>();
 
-            for (int i = 0; i < Tree.Length; i++)
+            for (int i = 0; i < count; i++)
             {
                 bool isLast = i == Tree.Length - 1;
                 IWorkshopTree current = null;
@@ -227,7 +245,7 @@ namespace Deltin.Deltinteger.Parse
                     SourceIndexReference source = new SourceIndexReference(currentObjectReference, currentObject);
                     type.AddObjectVariablesToAssigner(actionSet.ToWorkshop, source, currentAssigner);
 
-                    if (type is ClassType && currentObject is Element currentObjectAsElement && actionSet.ValidateReferences is not null)
+                    if ((type is ClassType || type is Interfaces.InterfaceType) && currentObject is Element currentObjectAsElement && actionSet.ValidateReferences is not null)
                         actionSet.ValidateReferences.Add(currentObjectAsElement, ExprContextTree[i].ReferenceErrorName(), _parseInfo.Script, ExprContextTree[i].GetRange());
                 }
 
@@ -241,6 +259,10 @@ namespace Deltin.Deltinteger.Parse
                 result = current;
                 resultingSources.Add(result);
             }
+
+            nextSet = count < Tree.Length
+                ? actionSet.New(currentAssigner).New(currentObject).New(new SourceIndexReference(currentObjectReference, previousTarget as Element, currentObject))
+                : null;
 
             if (result == null && expectingValue) throw new Exception("Expression tree result is null");
             return new ExpressionTreeParseResult(result, target, currentObjectReference);

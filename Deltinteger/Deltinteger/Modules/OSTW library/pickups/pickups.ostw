@@ -1,0 +1,72 @@
+import "../effects/effects.ostw";
+
+// ============================================================================
+//  Pickups: health packs, ammo, ultimate charge and power-ups that respawn. Each pickup keeps the time it was last
+//  taken in a variable of yours; it's back after respawnSeconds. Run its rule for players within reach.
+// ============================================================================
+
+// The pickup has respawned.
+Boolean IsPickupAvailable(Number takenAt, Number respawnSeconds = 10): TotalTimeElapsed() - takenAt >= respawnSeconds;
+// Seconds until it respawns.
+Number PickupRespawnTimeLeft(Number takenAt, Number respawnSeconds = 10): Max(0, takenAt + respawnSeconds - TotalTimeElapsed());
+// The closest living player close enough to take it, or null.
+Player PlayerTakingPickup(Vector position, Number radius = 1.5): FirstOf(SortedArray(FilteredArray(AllLivingPlayers(Team.All),
+    DistanceBetween(PositionOf(ArrayElement()), position) <= radius), DistanceBetween(ArrayElement(), position)));
+
+// Shows the pickup: an orb and an icon while it's there, a countdown while it respawns.
+void ShowPickup(in Vector position, in Number takenAt, in Number respawnSeconds = 10, in Color color = Color.Green, Icon icon = Icon.Plus)
+{
+    CreateEffect(IsPickupAvailable(takenAt, respawnSeconds) ? AllPlayers(Team.All) : null, Effect.Orb, color, position + Vector(0, 0.6, 0), 0.5,
+        EffectRev.VisibleToPositionRadiusAndColor);
+    CreateIcon(IsPickupAvailable(takenAt, respawnSeconds) ? AllPlayers(Team.All) : null, position + Vector(0, 1.6, 0), icon, IconRev.VisibleToPositionAndColor,
+        color, false);
+    CreateInWorldText(IsPickupAvailable(takenAt, respawnSeconds) ? null : AllPlayers(Team.All), <"<0>", RoundUp(PickupRespawnTimeLeft(takenAt, respawnSeconds))>,
+        position + Vector(0, 1, 0), 1.2, Clipping.ClipAgainstSurfaces, InworldTextRev.VisibleToPositionAndString, Color.Gray, Spectators.DefaultVisibility);
+}
+
+// A health pack: heals amount if it's there.
+void TakeHealthPack(ref Number takenAt, in Player player, in Number amount = 75, in Number respawnSeconds = 10)
+{
+    if (IsPickupAvailable(takenAt, respawnSeconds))
+    {
+        takenAt = TotalTimeElapsed();
+        Heal(player, null, amount);
+        PlayPickupFlash(EyePosition(player), Color.Green);
+    }
+}
+
+// An ammo pack: refills the clip if it's there.
+void TakeAmmoPack(ref Number takenAt, in Player player, in Number respawnSeconds = 10)
+{
+    if (IsPickupAvailable(takenAt, respawnSeconds))
+    {
+        takenAt = TotalTimeElapsed();
+        SetAmmo(player, 0, MaxAmmo(player, 0));
+        PlayPickupFlash(EyePosition(player), Color.Yellow);
+    }
+}
+
+// Ultimate charge: adds percent if it's there.
+void TakeUltimateChargePickup(ref Number takenAt, in Player player, in Number percent = 25, in Number respawnSeconds = 20)
+{
+    if (IsPickupAvailable(takenAt, respawnSeconds))
+    {
+        takenAt = TotalTimeElapsed();
+        SetUltimateCharge(player, Min(100, UltimateChargePercent(player) + percent));
+        PlayPickupFlash(EyePosition(player), Color.SkyBlue);
+    }
+}
+
+// A damage power-up for seconds, if it's there. Waits while it lasts.
+void TakePowerUp(ref Number takenAt, in Player player, in Number damagePercent = 150, in Number seconds = 8, in Number respawnSeconds = 30)
+{
+    if (IsPickupAvailable(takenAt, respawnSeconds))
+    {
+        takenAt = TotalTimeElapsed();
+        PlayPickupFlash(EyePosition(player), Color.Purple);
+        BigMessage(player, "Power up!");
+        SetDamageDealt(player, damagePercent);
+        Wait(seconds, WaitBehavior.IgnoreCondition);
+        SetDamageDealt(player, 100);
+    }
+}

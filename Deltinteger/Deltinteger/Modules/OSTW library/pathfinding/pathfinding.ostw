@@ -1,0 +1,311 @@
+// ============================================================================
+//  Pathfinding: dummy bots walk anywhere on a map using precomputed paths (Floyd-Warshall).
+//
+//  Use it by importing a map file (each one brings this core with it):
+//      import "OSTW library/pathfinding/maps/black-forest.ostw";
+//  or every map at once:
+//      import "OSTW library/pathfinding/maps/all-maps.ostw";
+//  Then:
+//      StartPathfindingTo(bot, destination);   // walks there, re-routing on its own; again any time to change it
+//      StopPathfinding(bot);
+//  Wait for IsPathfindingReady() before the first StartPathfindingTo (the data unpacks over a few seconds at the start).
+//
+//  This module has variables (it has to): globals _extendedGlobalCollection, pfI1, pfI2, pfHop, _arrayConstructor
+//  and player variable _extendedPlayerCollection. Don't use those names in your mode.
+// ============================================================================
+
+globalvar define _extendedGlobalCollection;
+globalvar define pfI1;
+globalvar define pfI2;
+globalvar define pfHop;
+globalvar define _arrayConstructor;
+playervar define _extendedPlayerCollection;
+
+rule: "【PF Decompress】Decompress map"
+if (_extendedGlobalCollection[3] == true)
+{
+    _extendedGlobalCollection[10] = false;
+    _extendedGlobalCollection[2] = -99;
+    _extendedGlobalCollection[4] = <"<0><1>", <"<0><1><2>", <"<0><1><2>", <"<0><1><2>", " !#$%&'()*+,-./:;<=>?@[]^_`|~ ¡¢£¤¥¦§¨©«¬­®¯°±´¶·¸»¿×÷˂˃˄˅˒˓˔˕˖˗˘˙˚˛˜˝˞˟˥˦˧˨˩˪˫˭˯˰˱˲˳˴˵˶˷˸˹˺˻˼˽", "˾˿̴̵̶̷̸̡̢̧̨̛̖̗̘̙̜̝̞̟̠̣̤̥̦̩̪̫̬̭̮̯̰̱̲̳̹̺̻̼͇͈͉͍͎̀́̂̃̄̅̆̇̈̉̊̋̌̍̎̏̐̑̒̓̔̽̾̿̀́͂̓̈́͆͊͋͌̕̚ͅ͏͓͔͕͖͙͚͐͑͒͗͛ͣͤͥͦͧͨͩͪͫͬͭͮͯ͘͜͟͢͝͞͠͡͵͸͹;΀΁΂΃΄΅·΋΍΢", "϶҂҃҄҅҆҇҈҉԰՗՘՚՛՜՝՞՟։֊֋֌֍֎֏֐ְֱֲֳִֵֶַָֹֺֻּֽ֑֖֛֢֣֤֥֦֧֪֚֭֮֒֓֔֕֗֘֙֜֝֞֟֠֡֨֩֫֬֯־ֿ׀ׁׂ׃ׅׄ׆ׇ׈׉׊׋׌׍׎׏׫׬׭׮׳״׵׶׷׸׹׺׻׼׽׾׿؀؁؂؃؄؅؆؇؈؉؊؋،؍؎؏ؐؑؒؓؔؕ">, "ؘؙؚؖؗ؛؜؝؞؟ًٌٍَُِّْٕٖٜٟٓٔٗ٘ٙٚٛٝٞ٪٫٬٭ٰ۔ۖۗۘۙۚۛۜ۝۞ۣ۟۠ۡۢۤۧۨ۩۪ۭ۫۬۽۾܀܁܂܃܄܅܆܇܈܉܊܋܌܍܎܏ܑܱܴܷܸܹܻܼܾ݂݄݆݈ܰܲܳܵܶܺܽܿ݀݁݃݅݇݉݊݋݌ަާިީުޫެޭޮޯް޲޳޴޵޶޷޸޹޺޻", "޼޽޾޿߲߫߬߭߮߯߰߱߳߶߷߸߹߻߼߽߾߿ࠖࠗ࠘࠙ࠛࠜࠝࠞࠟࠠࠡࠢࠣࠥࠦࠧࠩࠪࠫࠬ࠭࠮࠯࠰࠱࠲࠳࠴࠵࠶࠷࠸࠹࠺࠻࠼࠽࠾࠿࡙࡚࡛࡜࡝࡞࡟࡫࡬࡭࡮࡯ࡰࡱࡲࡳࡴࡵࡶࡷࡸࡹࡺࡻࡼࡽࡾࡿࢀࢁࢂࢃࢄࢅࢆࢇ࢈ࢉࢊࢋࢌࢍࢎ࢏࢐࢑࢒࢓࢔࢕࢖࢙࢚࢛ࢗ࢘࢜࢝࢞࢟ࢵࣈࣉ࣊࣋࣌࣍">, "࣏࣐࣑࣒࣓࣎ࣔࣕࣖࣗࣘࣙࣚࣛࣜࣝࣞࣟ࣠࣡࣢ࣰࣱࣲࣣࣦࣩ࣭࣮࣯ࣶࣹࣺࣤࣥࣧࣨ࣪࣫࣬ࣳࣴࣵࣷࣸࣻࣼࣽࣾࣿऀँंःऺऻ़ािीुूृॄॅॆेैॉॊोौ्ॎॏ॒॑॓॔ॕॖॗॢॣ।॥॰ঁংঃ঄঍঎঑঒঩঱঳঴঵঺঻়ািীুূৃৄ৅৆েৈ৉৊োৌ্৏৐৑৒৓৔৕৖ৗ", "৘৙৚৛৞ৢৣ৤৥৲৳৺৻৽৾৿਀ਁਂਃ਄਋਌਍਎਑਒਩਱਴਷਺਻਼਽ਾਿੀੁੂ੃੄੅੆ੇੈ੉੊ੋੌ੍੎੏੐ੑ੒੓੔੕੖੗੘੝੟੠੡੢੣੤੥ੰੱੵ੶੷੸੹੺੻੼੽੾੿઀ઁંઃ઄઎઒઩઱઴઺઻઼ાિીુૂૃૄૅ૆ેૈૉ૊ોૌ્૎૏૑૒૓૔૕૖૗૘૙૚૛૜૝૞">, "૟ૢૣ૤૥૰૱૲૳૴૵૶૷૸ૺૻૼ૽૾૿଀ଁଂଃ଄଍଎଑଒଩଱଴଺଻଼ାିୀୁୂୃୄ୅୆େୈ୉୊ୋୌ୍୎୏୐୑୒୓୔୕ୖୗ୘୙୚୛୞ୢୣ୤୥୰୸୹୺୻୼୽୾୿஀஁ஂ஄஋஌஍஑஖஗஘஛஝஠஡஢஥஦஧஫஬஭஺஻஼஽ாிீுூ௃௄௅ெேை௉ொோௌ்௎௏௑௒௓௔௕">;
+    _extendedGlobalCollection[0] = [];
+    _extendedGlobalCollection[1] = [];
+    for (pfI1 = 0; CountOf(FirstOf(_extendedGlobalCollection[3])); 1)
+    {
+        for (pfI2 = 0; StringLength(FirstOf(_extendedGlobalCollection[3])[pfI1]); 6)
+        {
+            _extendedGlobalCollection[0] = Append(FirstOf(_extendedGlobalCollection), Vector((IndexOfStringChar(_extendedGlobalCollection[4], CharInString(FirstOf(_extendedGlobalCollection[3])[pfI1], pfI2)) * 1024 + IndexOfStringChar(_extendedGlobalCollection[4], CharInString(FirstOf(_extendedGlobalCollection[3])[pfI1], pfI2 + 1)) - 524288) / 100, (IndexOfStringChar(_extendedGlobalCollection[4], CharInString(FirstOf(_extendedGlobalCollection[3])[pfI1], pfI2 + 2)) * 1024 + IndexOfStringChar(_extendedGlobalCollection[4], CharInString(FirstOf(_extendedGlobalCollection[3])[pfI1], pfI2 + 3)) - 524288) / 100, (IndexOfStringChar(_extendedGlobalCollection[4], CharInString(FirstOf(_extendedGlobalCollection[3])[pfI1], pfI2 + 4)) * 1024 + IndexOfStringChar(_extendedGlobalCollection[4], CharInString(FirstOf(_extendedGlobalCollection[3])[pfI1], pfI2 + 5)) - 524288) / 100));
+            MinWait();
+        }
+    }
+    _extendedGlobalCollection[5] = 0;
+    _extendedGlobalCollection[6] = [];
+    for (pfI1 = 0; CountOf(_extendedGlobalCollection[3][1]); 1)
+    {
+        for (pfI2 = 0; StringLength(_extendedGlobalCollection[3][1][pfI1]); 1)
+        {
+            _extendedGlobalCollection[7] = IndexOfStringChar(_extendedGlobalCollection[4], CharInString(_extendedGlobalCollection[3][1][pfI1], pfI2));
+            if (_extendedGlobalCollection[5] == 0)
+            {
+                if (!_extendedGlobalCollection[7])
+                {
+                    _extendedGlobalCollection[1] = Append(_extendedGlobalCollection[1], [_extendedGlobalCollection[6]]);
+                    _extendedGlobalCollection[6] = [];
+                }
+                else
+                {
+                    _extendedGlobalCollection[5] = 1;
+                    _extendedGlobalCollection[6] = Append(_extendedGlobalCollection[6], [[_extendedGlobalCollection[7] - 1, []]]);
+                }
+            }
+            else if (_extendedGlobalCollection[5] == 1)
+            {
+                if (!_extendedGlobalCollection[7])
+                {
+                    _extendedGlobalCollection[5] = 0;
+                }
+                else
+                {
+                    _arrayConstructor = _extendedGlobalCollection[6];
+                    _arrayConstructor[CountOf(_extendedGlobalCollection[6]) - 1] = [FirstOf(LastOf(_extendedGlobalCollection[6])), Append(LastOf(_extendedGlobalCollection[6])[1], _extendedGlobalCollection[7] - 1)];
+                    _extendedGlobalCollection[6] = _arrayConstructor;
+                }
+            }
+            if (!(pfI2 % 20))
+            {
+                MinWait();
+            }
+        }
+        MinWait();
+    }
+    _extendedGlobalCollection[8] = [];
+    for (pfI1 = 0; CountOf(FirstOf(_extendedGlobalCollection)); 1)
+    {
+        _extendedGlobalCollection[8] = Append(_extendedGlobalCollection[8], IndexOfStringChar(_extendedGlobalCollection[4], CharInString(_extendedGlobalCollection[3][3][RoundToInteger(pfI1 / 42, Rounding.Down)], pfI1 % 42 * 3 + 2)));
+        if (!(pfI1 % 20))
+        {
+            MinWait();
+        }
+    }
+    _extendedGlobalCollection[9] = MappedArray(FirstOf(_extendedGlobalCollection), CurrentArrayIndex());
+    _extendedGlobalCollection[11] = [];
+    for (pfI1 = 0; LastOf(SortedArray(_extendedGlobalCollection[8], ArrayElement())) + 1; 1)
+    {
+        _arrayConstructor = _extendedGlobalCollection[11];
+        _arrayConstructor[pfI1] = FilteredArray(_extendedGlobalCollection[9], _extendedGlobalCollection[8][ArrayElement()] == pfI1);
+        _extendedGlobalCollection[11] = _arrayConstructor;
+        MinWait();
+    }
+    pfHop = [];
+    _extendedGlobalCollection[16] = 0;
+    for (pfI1 = 0; CountOf(FirstOf(_extendedGlobalCollection)); 1)
+    {
+        _extendedGlobalCollection[13] = IndexOfStringChar(_extendedGlobalCollection[4], CharInString(_extendedGlobalCollection[3][3][RoundToInteger(pfI1 / 42, Rounding.Down)], pfI1 % 42 * 3)) * 1024 + IndexOfStringChar(_extendedGlobalCollection[4], CharInString(_extendedGlobalCollection[3][3][RoundToInteger(pfI1 / 42, Rounding.Down)], pfI1 % 42 * 3 + 1));
+        _extendedGlobalCollection[12] = [];
+        _extendedGlobalCollection[15] = 0;
+        while (_extendedGlobalCollection[15] < CountOf(FirstOf(_extendedGlobalCollection)))
+        {
+            _extendedGlobalCollection[14] = IndexOfStringChar(_extendedGlobalCollection[4], CharInString(_extendedGlobalCollection[3][2][RoundToInteger(_extendedGlobalCollection[13] / 128, Rounding.Down)], _extendedGlobalCollection[13] % 128));
+            _extendedGlobalCollection[15] += _extendedGlobalCollection[14] % 128 + 1;
+            _extendedGlobalCollection[12] = Append(_extendedGlobalCollection[12], _extendedGlobalCollection[15] * 8 + RoundToInteger(_extendedGlobalCollection[14] / 128, Rounding.Down));
+            _extendedGlobalCollection[13] += 1;
+            _extendedGlobalCollection[16] += 1;
+            if (!(_extendedGlobalCollection[16] % 12))
+            {
+                MinWait();
+            }
+        }
+        pfHop[pfI1] = _extendedGlobalCollection[12];
+        _extendedGlobalCollection[16] += 1;
+        if (!(_extendedGlobalCollection[16] % 12))
+        {
+            MinWait();
+        }
+    }
+    _extendedGlobalCollection[12] = 0;
+    _extendedGlobalCollection[3] = true;
+    _extendedGlobalCollection[4] = 0;
+    _extendedGlobalCollection[2] = 0;
+    _extendedGlobalCollection[10] = true;
+}
+
+void pfUpdateNodeMeta() "【PF Core Subroutine】☞ Update node meta"
+{
+    _extendedPlayerCollection[7] = TotalTimeElapsed();
+    _extendedPlayerCollection[6] = PositionOf(EventPlayer());
+}
+
+void pfWalkToDestination() "☆【PF Core Subroutine】☞ Walk to destination"
+{
+    StartThrottleInDirection(EventPlayer(), DirectionTowards(PositionOf(EventPlayer()) * Vector(1, 0, 1), (_extendedPlayerCollection[4] == -1 ? FirstOf(_extendedPlayerCollection) : FirstOf(_extendedGlobalCollection)[_extendedPlayerCollection[4]]) * Vector(1, 0, 1)), DistanceBetween(PositionOf(EventPlayer()), _extendedPlayerCollection[4] == -1 ? FirstOf(_extendedPlayerCollection) : FirstOf(_extendedGlobalCollection)[_extendedPlayerCollection[4]]) > 0.4 && (_extendedPlayerCollection[4] != -1 || !(!_extendedPlayerCollection[2] || DistanceBetween(FirstOf(_extendedPlayerCollection), _extendedPlayerCollection[2]) > 3)), Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle, ThrottleRev.DirectionAndMagnitude);
+}
+
+rule: "【PF Core】Update & Execute"
+Event.OngoingPlayer
+if (FirstOf(_extendedPlayerCollection) == true)
+if ((!_extendedPlayerCollection[2] || DistanceBetween(FirstOf(_extendedPlayerCollection), _extendedPlayerCollection[2]) > 3) == true)
+{
+    if (!_extendedGlobalCollection[10])
+    {
+        WaitUntil(_extendedGlobalCollection[10], 99999);
+    }
+    Wait(RandomReal(0, 0.3), WaitBehavior.IgnoreCondition);
+    _extendedPlayerCollection[2] = FirstOf(_extendedPlayerCollection);
+    if (!_extendedPlayerCollection[3] || _extendedPlayerCollection[4] == -1)
+    {
+        _extendedPlayerCollection[4] = FirstOf(SortedArray(ArraySlice(SortedArray(_extendedGlobalCollection[9], DistanceBetween(FirstOf(_extendedGlobalCollection)[ArrayElement()], PositionOf(EventPlayer()))), 0, 5), !IsInLineOfSight(FirstOf(_extendedGlobalCollection)[ArrayElement()] + Vector(0, 2, 0), PositionOf(EventPlayer()) + Vector(0, 2, 0), BarrierLOS.NoBarriersBlock)));
+    }
+    _extendedPlayerCollection[10] = FirstOf(SortedArray(ArraySlice(SortedArray(_extendedGlobalCollection[11][_extendedGlobalCollection[8][_extendedPlayerCollection[4]]], DistanceBetween(FirstOf(_extendedGlobalCollection)[ArrayElement()], _extendedPlayerCollection[2])), 0, 5), !IsInLineOfSight(FirstOf(_extendedGlobalCollection)[ArrayElement()] + Vector(0, 2, 0), _extendedPlayerCollection[2] + Vector(0, 2, 0), BarrierLOS.NoBarriersBlock)));
+    _extendedPlayerCollection[3] = true;
+    _extendedPlayerCollection[5] = FirstOf(_extendedGlobalCollection)[_extendedPlayerCollection[4]];
+    pfUpdateNodeMeta();
+    pfWalkToDestination();
+    Wait(0.5, WaitBehavior.IgnoreCondition);
+    LoopIfConditionIsTrue();
+}
+
+void pfLookupNextHop() "【PF Core Subroutine】☞ Look up next hop (Floyd-Warshall, packed runs)"
+{
+    _extendedPlayerCollection[12] = FirstOf(FilteredArray(pfHop[_extendedPlayerCollection[4]], ArrayElement() >= (_extendedPlayerCollection[10] + 1) * 8)) % 8;
+}
+
+void pfProgressEventPlayer() "【PF Core Subroutine】☞ Progress event player"
+{
+    if (_extendedPlayerCollection[4] == _extendedPlayerCollection[10])
+    {
+        _extendedPlayerCollection[1] = [];
+        _extendedPlayerCollection[4] = -1;
+    }
+    else
+    {
+        pfLookupNextHop();
+        if (_extendedPlayerCollection[12] >= CountOf(_extendedGlobalCollection[1][_extendedPlayerCollection[4]]))
+        {
+            _extendedPlayerCollection[1] = [];
+            _extendedPlayerCollection[4] = -1;
+        }
+        else
+        {
+            _extendedPlayerCollection[11] = _extendedPlayerCollection[4];
+            _extendedPlayerCollection[4] = FirstOf(_extendedGlobalCollection[1][_extendedPlayerCollection[11]][_extendedPlayerCollection[12]]);
+            _extendedPlayerCollection[1] = FirstOf(FilteredArray(_extendedGlobalCollection[1][_extendedPlayerCollection[4]], FirstOf(ArrayElement()) == _extendedPlayerCollection[11]))[1];
+        }
+    }
+    _extendedPlayerCollection[5] = _extendedPlayerCollection[4] == -1 ? FirstOf(_extendedPlayerCollection) : FirstOf(_extendedGlobalCollection)[_extendedPlayerCollection[4]];
+    pfUpdateNodeMeta();
+}
+
+void pfRecalibrate() "【PF Core Subroutine】☞ Recalibrate"
+{
+    StopThrottleInDirection(EventPlayer());
+    _extendedPlayerCollection[4] = -1;
+    _extendedPlayerCollection[2] = null;
+    _extendedPlayerCollection[3] = false;
+}
+
+rule: "【PF Core】Watch progress (checked every 4 ticks)"
+Event.OngoingPlayer
+if (_extendedPlayerCollection[3] == true)
+{
+    _extendedPlayerCollection[9] = false;
+    _extendedPlayerCollection[13] = 0;
+    while (_extendedPlayerCollection[3])
+    {
+        if (_extendedPlayerCollection[5] && _extendedPlayerCollection[4] != -1 && DistanceBetween(PositionOf(EventPlayer()) * Vector(1, 0, 1), _extendedPlayerCollection[5] * Vector(1, 0, 1)) <= Max(0.6, HorizontalSpeedOf(EventPlayer()) * 0.08) && (AbsoluteValue(YOf(PositionOf(EventPlayer())) - YOf(_extendedPlayerCollection[5])) <= 1.5 || IsInAir(EventPlayer())))
+        {
+            pfProgressEventPlayer();
+        }
+        else if (_extendedPlayerCollection[5] && DistanceBetween((_extendedPlayerCollection[6] + _extendedPlayerCollection[5]) / 2 * (IsInAir(EventPlayer()) ? Vector(1, 0, 1) : Vector(1, 1, 1)), PositionOf(EventPlayer()) * (IsInAir(EventPlayer()) ? Vector(1, 0, 1) : Vector(1, 1, 1))) > (DistanceBetween(_extendedPlayerCollection[6], _extendedPlayerCollection[5]) + 4) * 1.2)
+        {
+            pfRecalibrate();
+        }
+        if (!_extendedPlayerCollection[5] || MagnitudeOf(VelocityOf(EventPlayer())) >= 3)
+        {
+            _extendedPlayerCollection[13] = 0;
+            _extendedPlayerCollection[9] = false;
+        }
+        else if (!_extendedPlayerCollection[13])
+        {
+            _extendedPlayerCollection[13] = TotalTimeElapsed();
+        }
+        else if (TotalTimeElapsed() - _extendedPlayerCollection[13] > 2.1)
+        {
+            _extendedPlayerCollection[9] = true;
+        }
+        Wait(0.064, WaitBehavior.IgnoreCondition);
+    }
+}
+
+rule: "【PF Core】Stop throttle when pfDestination is reset"
+Event.OngoingPlayer
+if (_extendedPlayerCollection[3] == true)
+if (FirstOf(_extendedPlayerCollection) == null)
+{
+    StopThrottleInDirection(EventPlayer());
+    _extendedPlayerCollection[3] = false;
+    _extendedPlayerCollection[2] = null;
+    _extendedPlayerCollection[4] = -1;
+}
+
+rule: "【PF Core】Insurance"
+Event.OngoingPlayer
+if (_extendedPlayerCollection[3] == true)
+if (_extendedPlayerCollection[5] == true)
+{
+    if (_extendedPlayerCollection[4] == _extendedPlayerCollection[10] && DistanceBetween(EventPlayer(), _extendedPlayerCollection[2]) < DistanceBetween(_extendedPlayerCollection[5], _extendedPlayerCollection[2]) && IsInLineOfSight(PositionOf(EventPlayer()) + Vector(0, 0.25, 0), _extendedPlayerCollection[2] + Vector(0, 0.25, 0), BarrierLOS.NoBarriersBlock))
+    {
+        pfProgressEventPlayer();
+    }
+    else if (_extendedPlayerCollection[5] != FirstOf(_extendedPlayerCollection) && _extendedPlayerCollection[4] == -1 && DistanceBetween(_extendedPlayerCollection[2], FirstOf(_extendedPlayerCollection)) < 3 && IsInLineOfSight(_extendedPlayerCollection[2] + Up(), FirstOf(_extendedPlayerCollection) + Up(), BarrierLOS.NoBarriersBlock))
+    {
+        _extendedPlayerCollection[5] = FirstOf(_extendedPlayerCollection);
+    }
+    else if (DistanceBetween(EventPlayer(), _extendedPlayerCollection[5]) > 0.4 && !(!_extendedPlayerCollection[2] || DistanceBetween(FirstOf(_extendedPlayerCollection), _extendedPlayerCollection[2]) > 3) && (_extendedPlayerCollection[9] || DistanceBetween(_extendedPlayerCollection[6], _extendedPlayerCollection[5]) - 4.95 * (TotalTimeElapsed() - _extendedPlayerCollection[7]) < 0) && !HasStatus(EventPlayer(), Status.Rooted) && !HasStatus(EventPlayer(), Status.Frozen) && !HasStatus(EventPlayer(), Status.Asleep) && !HasStatus(EventPlayer(), Status.KnockedDown) && !HasStatus(EventPlayer(), Status.Stunned))
+    {
+        pfRecalibrate();
+    }
+    Wait(2, WaitBehavior.IgnoreCondition);
+    LoopIfConditionIsTrue();
+}
+
+
+// ---------- Helpers ----------
+
+// True once the map data has finished unpacking.
+Boolean IsPathfindingReady(): _extendedGlobalCollection[10];
+// Every node (walkable spot) on this map.
+Vector[] PathNodes(): FirstOf(_extendedGlobalCollection);
+// How many nodes this map has.
+Number NumberOfPathNodes(): CountOf(FirstOf(_extendedGlobalCollection));
+// The spot of node number node.
+Vector PathNode(Number node): FirstOf(_extendedGlobalCollection)[node];
+// The node closest to a spot.
+Number NearestPathNode(Vector position): FirstOf(SortedArray(_extendedGlobalCollection[9], DistanceBetween(FirstOf(_extendedGlobalCollection)[ArrayElement()], position)));
+// Which connected area a node is in. Nodes in different areas can't reach each other (e.g. a separate spawn room).
+Number PathAreaOf(Number node): _extendedGlobalCollection[8][node];
+// Two spots are in the same walkable area.
+Boolean AreInSamePathArea(Vector a, Vector b): PathAreaOf(NearestPathNode(a)) == PathAreaOf(NearestPathNode(b));
+// The next node on the shortest path from one node to another.
+Number NextPathNode(Number fromNode, Number goalNode): FirstOf(_extendedGlobalCollection[1][fromNode][FirstOf(FilteredArray(pfHop[fromNode],
+    ArrayElement() >= (goalNode + 1) * 8)) % 8]);
+// A random walkable spot on the map, or one within radius of position (roaming, spawn points).
+Vector RandomPathSpot(): RandomValueInArray(FirstOf(_extendedGlobalCollection));
+// A random walkable spot within radius of position.
+Vector RandomPathSpotNear(Vector position, Number radius): RandomValueInArray(FilteredArray(FirstOf(_extendedGlobalCollection), DistanceBetween(ArrayElement(), position) <= radius));
+// The player is currently pathfinding / where to / has been stuck for 2 seconds.
+Boolean IsPathfinding(Player player = EventPlayer()): player._extendedPlayerCollection[3];
+// Where the player is pathfinding to.
+Vector PathfindingDestination(Player player = EventPlayer()): FirstOf(player._extendedPlayerCollection);
+// The pathfinding player has been stuck for about 2 seconds.
+Boolean IsPathfindingStuck(Player player = EventPlayer()): player._extendedPlayerCollection[9];
+
+// Sends a bot (or a player with forced throttle) walking to destination along the paths.
+void StartPathfindingTo(in Player player, in Vector destination)
+{
+    player._extendedPlayerCollection[0] = destination;
+}
+
+// Stops it.
+void StopPathfinding(in Player player)
+{
+    player._extendedPlayerCollection[0] = null;
+}

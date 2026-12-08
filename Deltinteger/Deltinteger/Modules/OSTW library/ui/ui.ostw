@@ -1,0 +1,49 @@
+import "../vectors/vectors.ostw";
+import "../time/time.ostw";
+
+// ============================================================================
+//  UI: in-world text and icons stuck to the player's screen, menus you aim at, and timing bars
+//  (skill checks, power meters). Macros only.
+// ============================================================================
+
+// ---------- Screen space ----------
+
+// The world spot that shows at (right, up) on the player's screen, distance meters in front of their eyes.
+// right/up are meters at that distance (at distance 3, right 1 is about a quarter of the screen over).
+// Wrap it in UpdateEveryFrame(...) for in-world text, icons and effects that stick to the screen.
+Vector SpotOnScreen(Player player, Number right, Number up, Number distance = 3): EyePosition(player) + FacingDirectionOf(player) * distance +
+    RightOf(FacingDirectionOf(player)) * right + CrossProduct(RightOf(FacingDirectionOf(player)), FacingDirectionOf(player)) * up;
+
+// ---------- Menus you aim at ----------
+
+// Which of these spots the player is looking at (closest to the crosshair, within maxDegrees), or null.
+Vector LookedAtSpot(Player player, Vector[] spots, Number maxDegrees = 10): FirstOf(SortedArray(FilteredArray(spots,
+    IsInViewAngle(player, ArrayElement(), maxDegrees)), AngleBetweenDirections(FacingDirectionOf(player), DirectionTowards(EyePosition(player), ArrayElement()))));
+// Its index in spots, or -1.
+Number LookedAtIndex(Player player, Vector[] spots, Number maxDegrees = 10): IndexOfArrayValue(spots, LookedAtSpot(player, spots, maxDegrees));
+// A 2D cursor from how far the player has turned since the menu opened: Vector(x, y, 0), x to the right, y up.
+// Save HorizontalFacingAngleOf and VerticalFacingAngleOf when the menu opens and pass them in.
+// If it moves the wrong way on an axis, give that a negative sensitivity.
+Vector CursorFromFacing(Player player, Number openYaw, Number openPitch, Number sensitivity = 0.05): Vector(
+    AngleDifference(HorizontalFacingAngleOf(player), openYaw) * sensitivity, (openPitch - VerticalFacingAngleOf(player)) * sensitivity, 0);
+// The cursor is over a button centered at center with halfSize = Vector(half width, half height, 0).
+Boolean IsCursorOver(Vector cursor, Vector center, Vector halfSize): AbsoluteValue(XOf(cursor) - XOf(center)) <= XOf(halfSize) &&
+    AbsoluteValue(YOf(cursor) - YOf(center)) <= YOf(halfSize);
+// The item a vertical list's cursor is on: the list starts at topY going down, itemHeight apart.
+Number ListIndexAt(Number cursorY, Number topY, Number itemHeight, Number count): Clamp(RoundDown((topY - cursorY) / itemHeight + 0.5), 0, count - 1);
+
+// ---------- Timing bars ----------
+
+// A needle sweeping 0 -> 1 -> 0, one sweep per secondsPerSweep (power meters, golf swings).
+Number BouncingMeter(Number startTime, Number secondsPerSweep = 1): PingPong((TotalTimeElapsed() - startTime) / secondsPerSweep, 1);
+// A needle going 0 -> 1 and starting over (skill-check dials).
+Number LoopingMeter(Number startTime, Number secondsPerLap = 1.2): PositiveModulo((TotalTimeElapsed() - startTime) / secondsPerLap, 1);
+// The needle is inside the target zone that starts at zoneStart and is zoneSize wide (0 to 1).
+Boolean IsNeedleInZone(Number needle, Number zoneStart, Number zoneSize): needle >= zoneStart && needle <= zoneStart + zoneSize;
+// "---------|---------": a text meter with the needle as "|" (length up to 21 characters).
+String MeterText(Number needle, Number length = 21): <"<0>|<1>", StringSlice("--------------------", 0, RoundToNearest(Clamp01(needle) * (length - 1))),
+    StringSlice("--------------------", 0, length - 1 - RoundToNearest(Clamp01(needle) * (length - 1)))>;
+// A slot-machine style index that ticks through count items, slowing to a stop after seconds (hero spinners, prize wheels).
+// finalIndex is where it lands; save a random one when the spin starts.
+Number SpinnerIndex(Number startTime, Number seconds, Number count, Number finalIndex, Number ticks = 30): PositiveModulo(finalIndex -
+    RoundToNearest(ticks * (1 - EaseOut(TimeProgress(startTime, seconds)))), count);

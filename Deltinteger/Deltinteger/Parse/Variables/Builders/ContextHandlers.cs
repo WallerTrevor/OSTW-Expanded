@@ -59,6 +59,22 @@ namespace Deltin.Deltinteger.Parse
             if (_defineContext.MacroSymbol)
                 componentCollection.AddComponent(new MacroComponent(_defineContext.MacroSymbol.Range));
 
+            // Property: a macro of its get's value, with a set.
+            if (_defineContext.Property is not null)
+                componentCollection.AddComponent(new Properties.PropertyComponent(_defineContext));
+
+            // A type with '?': its values may be null.
+            if (_defineContext.Type is ParseType { Nullable: not null } nullableType)
+                componentCollection.AddComponent(new NullableComponent(nullableType.Nullable.Range));
+
+            // A record's value: a field that can't be assigned.
+            if (_defineContext.RecordField)
+                componentCollection.AddComponent(new Records.RecordFieldComponent(_defineContext));
+
+            // Tags: @Setting, @Hud, @Inspect (Tags.cs).
+            if (_defineContext.Tags.Count > 0)
+                TagComponent.AddAll(ParseInfo, _defineContext.Tags, componentCollection);
+
             // Target workshop variable
             if (_defineContext.Target.HasValue)
                 componentCollection.AddComponent(new TargetWorkshopComponent(_defineContext.Target.Value, variableSetKind));

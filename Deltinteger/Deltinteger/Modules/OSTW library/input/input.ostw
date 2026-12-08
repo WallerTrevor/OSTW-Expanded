@@ -1,0 +1,79 @@
+import "../vectors/vectors.ostw";
+
+// ============================================================================
+//  Input: movement keys as directions, aiming, and button prompts.
+//  Macros only.
+// ============================================================================
+
+// ---------- Movement keys ----------
+
+// True while the player is pressing a movement key (or the stick is past the deadzone).
+Boolean IsPressingMovement(Player player = EventPlayer(), Number deadzone = 0.2): MagnitudeOf(ThrottleOf(player)) > deadzone;
+// Forward/back input, -1 to 1.
+Number ForwardInputOf(Player player = EventPlayer()): ZOf(ThrottleOf(player));
+// Sideways input, -1 to 1 (positive = left, Overwatch's Left() axis).
+Number SidewaysInputOf(Player player = EventPlayer()): XOf(ThrottleOf(player));
+// The flat world direction the movement keys point, relative to where the player looks (normal controls).
+Vector ThrottleDirectionOf(Player player = EventPlayer()): Normalize(FlatVector(WorldVectorOf(ThrottleOf(player), player, LocalVector.Rotation)));
+// The movement keys as a fixed screen direction for top-down cameras: W is always the same way, whatever way the player faces.
+// If W doesn't point "up" on your camera, set screenTurn to 90, 180 or 270.
+Vector ScreenThrottleDirectionOf(Player player = EventPlayer(), Number screenTurn = 0): DirectionFromAngles(
+    HorizontalAngleFromDirection(Vector(XOf(ThrottleOf(player)), 0, ZOf(ThrottleOf(player)))) + screenTurn, 0);
+
+// ---------- Aiming ----------
+
+// The spot the player's crosshair is on (first wall or player hit), up to range meters away.
+Vector AimPointOf(Player player = EventPlayer(), Number range = 100): RayCastHitPosition(EyePosition(player), EyePosition(player) + FacingDirectionOf(player) * range,
+    AllPlayers(Team.All), player, true);
+// The player under the crosshair, or null.
+Player PlayerUnderCrosshair(Player player = EventPlayer(), Number range = 100): RayCastHitPlayer(EyePosition(player), EyePosition(player) + FacingDirectionOf(player) * range,
+    AllPlayers(Team.All), player, true);
+// The direction the surface under the crosshair faces (place things flat on walls/floors).
+Vector AimSurfaceNormalOf(Player player = EventPlayer(), Number range = 100): RayCastHitNormal(EyePosition(player), EyePosition(player) + FacingDirectionOf(player) * range,
+    AllPlayers(Team.All), player, true);
+// True if the crosshair is within maxDegrees of position (and the spot is in sight).
+Boolean IsAimingAt(Player player, Vector position, Number maxDegrees = 10): IsInViewAngle(player, position, maxDegrees) &&
+    IsInLineOfSight(EyePosition(player), position, BarrierLOS.NoBarriersBlock);
+// True if the crosshair is within maxDegrees of the target's head and they're in sight.
+Boolean IsAimingAtPlayer(Player player, Player target, Number maxDegrees = 5): IsAimingAt(player, EyePosition(target), maxDegrees);
+
+// ---------- Button prompts (show the player's own keybinds) ----------
+
+// "F Open the door"
+String ButtonPrompt(Button button, String action): <"<0> <1>", InputBindingString(button), action>;
+// "Hold F to open the door"
+String HoldPrompt(Button button, String action): <"Hold <0> to <1>", InputBindingString(button), action>;
+// "Press F to open the door"
+String PressPrompt(Button button, String action): <"Press <0> to <1>", InputBindingString(button), action>;
+
+// ---------- Locking buttons ----------
+
+// Turns off every button (Primary, Secondary, Ability 1 and 2, Ultimate, Interact, Jump, Melee, Reload, Crouch) for cutscenes and menus.
+void DisallowAllButtons(in Any players = EventPlayer())
+{
+    DisallowButton(players, Button.PrimaryFire);
+    DisallowButton(players, Button.SecondaryFire);
+    DisallowButton(players, Button.Ability1);
+    DisallowButton(players, Button.Ability2);
+    DisallowButton(players, Button.Ultimate);
+    DisallowButton(players, Button.Interact);
+    DisallowButton(players, Button.Jump);
+    DisallowButton(players, Button.Melee);
+    DisallowButton(players, Button.Reload);
+    DisallowButton(players, Button.Crouch);
+}
+
+// Gives back every button DisallowAllButtons took.
+void AllowAllButtons(in Any players = EventPlayer())
+{
+    AllowButton(players, Button.PrimaryFire);
+    AllowButton(players, Button.SecondaryFire);
+    AllowButton(players, Button.Ability1);
+    AllowButton(players, Button.Ability2);
+    AllowButton(players, Button.Ultimate);
+    AllowButton(players, Button.Interact);
+    AllowButton(players, Button.Jump);
+    AllowButton(players, Button.Melee);
+    AllowButton(players, Button.Reload);
+    AllowButton(players, Button.Crouch);
+}

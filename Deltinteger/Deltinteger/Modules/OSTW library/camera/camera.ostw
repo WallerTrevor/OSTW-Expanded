@@ -1,0 +1,89 @@
+import "../vectors/vectors.ostw";
+import "../input/input.ostw";
+
+// ============================================================================
+//  Camera: third person (with wall checks), top-down, orbiting.
+//  Macros give camera spots; methods start the camera. No variables.
+//  Stop any of these with StopCamera(player).
+// ============================================================================
+
+// ---------- Third person ----------
+
+// Where a third-person camera wants to be: behind the player's eyes, a bit up and over the shoulder.
+Vector ThirdPersonWantedEye(Player player = EventPlayer(), Number distance = 4, Number height = 0.5, Number side = 0.8): EyePosition(player) -
+    FacingDirectionOf(player) * distance + Vector(0, height, 0) + RightOf(FacingDirectionOf(player)) * side;
+// The third-person camera spot, pulled in so it never goes through walls.
+Vector ThirdPersonEye(Player player = EventPlayer(), Number distance = 4, Number height = 0.5, Number side = 0.8): RayCastHitPosition(EyePosition(player),
+    ThirdPersonWantedEye(player, distance, height, side), null, AllPlayers(Team.All), false) +
+    DirectionTowards(ThirdPersonWantedEye(player, distance, height, side), EyePosition(player)) * 0.25;
+// Where the third-person camera looks: exactly what the crosshair is on, so shots still go where you aim.
+Vector ThirdPersonLookAt(Player player = EventPlayer(), Number range = 100): AimPointOf(player, range);
+
+// Starts an over-the-shoulder third-person camera. blendSpeed smooths the camera (0 = snap).
+void StartThirdPersonCamera(in Player player = EventPlayer(), in Number distance = 4, in Number height = 0.5, in Number side = 0.8, in Number blendSpeed = 20)
+{
+    StartCamera(player, ThirdPersonEye(player, distance, height, side), ThirdPersonLookAt(player), blendSpeed);
+}
+
+// ---------- Top-down ----------
+
+// Straight above center.
+Vector TopDownEye(Vector center, Number height = 30): center + Vector(0, height, 0);
+// Looking straight down at center. screenUp is the world direction that points up on screen.
+Vector TopDownLookAt(Vector center, Vector screenUp = Forward()): center + screenUp * 0.01;
+
+// Starts a fixed top-down camera over center (top-down and arcade modes).
+void StartTopDownCamera(in Player player, in Vector center, in Number height = 30, in Vector screenUp = Forward())
+{
+    StartCamera(player, TopDownEye(center, height), TopDownLookAt(center, screenUp), 0);
+}
+
+// Starts a top-down camera that follows the player.
+void StartFollowingTopDownCamera(in Player player = EventPlayer(), in Number height = 20, in Number blendSpeed = 10)
+{
+    StartCamera(player, TopDownEye(PositionOf(player), height), TopDownLookAt(PositionOf(player)), blendSpeed);
+}
+
+// ---------- Orbit ----------
+
+// A camera spot circling center once every secondsPerLap, height meters up.
+Vector OrbitEye(Vector center, Number radius = 15, Number height = 8, Number secondsPerLap = 20): center +
+    DirectionFromAngles(TotalTimeElapsed() * 360 / secondsPerLap, 0) * radius + Vector(0, height, 0);
+
+// Starts a slow cinematic orbit around center (lobbies, victory screens, spectators).
+void StartOrbitCamera(in Player player, in Vector center, in Number radius = 15, in Number height = 8, in Number secondsPerLap = 20)
+{
+    StartCamera(player, OrbitEye(center, radius, height, secondsPerLap), center, 5);
+}
+
+// ---------- Shake, side-scroll and isometric ----------
+
+// A shaky offset for the camera (explosions, earthquakes): add it to a camera's eye and look spots.
+Vector CameraShakeOffset(Number strength = 0.15, Number speed = 25): Vector(SineFromDegrees(TotalTimeElapsed() * speed * 37) * strength,
+    SineFromDegrees(TotalTimeElapsed() * speed * 53) * strength, SineFromDegrees(TotalTimeElapsed() * speed * 29) * strength);
+// The eye for a side-scrolling camera: distance meters off to side of the player.
+Vector SideScrollEye(Player player = EventPlayer(), Number distance = 12, Vector side = Left(), Number height = 1): PositionOf(player) + side * distance +
+    Vector(0, height, 0);
+// The eye for an isometric camera: up and back at a fixed angle.
+Vector IsometricEye(Player player = EventPlayer(), Number distance = 20, Number yaw = 45, Number pitch = 35): PositionOf(player) -
+    DirectionFromAngles(yaw, pitch) * distance;
+
+// Shakes the player's view for seconds, then gives it back. Waits.
+void ShakeCamera(in Player player, in Number strength = 0.15, in Number seconds = 0.5)
+{
+    StartCamera(player, EyePosition(player) + CameraShakeOffset(strength), EyePosition(player) + FacingDirectionOf(player) * 10 + CameraShakeOffset(strength), 0);
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    StopCamera(player);
+}
+
+// A side-scrolling camera following the player (pair it with SnapToPlane).
+void StartSideScrollCamera(in Player player, in Number distance = 12, in Vector side = Left(), in Number height = 1)
+{
+    StartCamera(player, SideScrollEye(player, distance, side, height), PositionOf(player) + Vector(0, height, 0), 15);
+}
+
+// An isometric camera following the player.
+void StartIsometricCamera(in Player player, in Number distance = 20, in Number yaw = 45, in Number pitch = 35)
+{
+    StartCamera(player, IsometricEye(player, distance, yaw, pitch), PositionOf(player), 15);
+}

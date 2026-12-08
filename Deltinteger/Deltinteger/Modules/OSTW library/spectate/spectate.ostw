@@ -1,0 +1,65 @@
+import "../camera/camera.ostw";
+import "../camera/cutscene.ostw";
+import "../arrays/arrays.ostw";
+
+// ============================================================================
+//  Spectate: death cameras, killcams, following other players, and overviews.
+//  Cameras that last a while wait, so run them in a rule that can wait (a Player Died rule works).
+// ============================================================================
+
+// The next living player of team after current (cycling who you spectate).
+Player NextLivingToSpectate(Player current, Team team = Team.All): NextValueInArray(AllLivingPlayers(team), current);
+
+// Follows a player from behind (third person, never through walls).
+void SpectatePlayer(in Player viewer, in Player target, in Number distance = 4)
+{
+    StartCamera(viewer, ThirdPersonEye(target, distance, 0.6, 0), EyePosition(target) + FacingDirectionOf(target) * 10, 15);
+}
+
+// Death camera: from where the victim died, looks at their killer for seconds. Waits.
+void SpectateKiller(in Player victim, in Player killer, in Number seconds = 3)
+{
+    StartCamera(victim, EvaluateOnce(EyePosition(victim) + Vector(0, 0.5, 0)), EyePosition(killer), 10);
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    StopCamera(victim);
+}
+
+// Killcam: over the killer's shoulder for seconds. Waits.
+void ShowKillcam(in Player victim, in Player killer, in Number seconds = 3)
+{
+    StartCamera(victim, OverShoulderShot(killer), EyePosition(killer) + FacingDirectionOf(killer) * 10, 20);
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    StopCamera(victim);
+}
+
+// Follows a random living player of team other than the viewer (dead players in elimination modes). target is a variable of yours.
+void SpectateRandomLiving(ref Any target, in Player viewer, in Team team = Team.All)
+{
+    target = RandomValueInArray(RemoveFromArray(AllLivingPlayers(team), viewer));
+    SpectatePlayer(viewer, target);
+}
+
+// A slow overview circling a spot (between rounds, after the match).
+void ShowOverview(in Any viewers, in Vector center, in Number radius = 25, in Number height = 15)
+{
+    StartOrbitCamera(viewers, center, radius, height, 30);
+}
+
+// Gives the camera back.
+void StopSpectating(in Any viewers)
+{
+    StopCamera(viewers);
+}
+
+// Lets dead players spectate everyone (not just teammates), or stops it.
+void AllowSpectatingAll(in Any players, in Boolean allowed = true)
+{
+    if (allowed)
+    {
+        EnableSpectate(players);
+    }
+    else
+    {
+        DisableSpectate(players);
+    }
+}

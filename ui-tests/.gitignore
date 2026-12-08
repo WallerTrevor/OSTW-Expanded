@@ -1,0 +1,3 @@
+# The test server log, its pid and screenshots; Python caches.
+.run/
+__pycache__/

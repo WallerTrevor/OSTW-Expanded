@@ -1,0 +1,12 @@
+// ============================================================================
+//  Core: small building blocks the other modules use.
+// ============================================================================
+
+// Passes a value through unchanged but typed as Any, for workshop tricks OSTW's type checker would reject
+// (e.g. StringSplit on a player, a Number where a Player is expected). Compiles to exactly the value.
+Any AnyValue(Any value): value;
+// The first value that isn't null/0/false: ValueOrFallback(savedSpawn, defaultSpawn).
+Any ValueOrFallback(Any value, Any fallback): value ? value : fallback;
+// True if value is a vector, false if it's a number: vectors turn into text as "(x, y, z)".
+// (The value - value != null trick doesn't work in OSTW 3.4: its optimizer turns value - value into 0.)
+Boolean IsVector(Any value): StringContains(<"<0>", value>, "(");

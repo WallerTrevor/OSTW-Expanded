@@ -27,7 +27,8 @@ namespace Deltin.Deltinteger.Parse
             _definedIn = definedIn;
             Attributes = new VariableInstanceAttributes()
             {
-                CanBeSet = var.StoreType != StoreType.None,
+                // A property with a set has no variable, but assigning it runs the set.
+                CanBeSet = (var.StoreType != StoreType.None || var.HasSetter) && !var.ReadOnly,
                 StoreType = var.StoreType,
                 UseDefaultVariableAssigner = !var.IsMacro,
                 ContainingType = definedIn

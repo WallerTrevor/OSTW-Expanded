@@ -1,0 +1,46 @@
+// ============================================================================
+//  Queue: waiting lines of players for duels and king-of-the-hill rotations (scrim lobbies, 1v1 modes).
+//  The queue is an array variable of yours; the front is the next to play.
+// ============================================================================
+
+// The player's place in line (1 = next, 0 = not in line).
+Number PlaceInQueue(Player[] queue, Player player): IndexOfArrayValue(queue, player) + 1;
+// Who plays next.
+Player NextInQueue(Player[] queue): FirstOf(queue);
+// "Queue: 3/6" or "Not in queue".
+String QueuePlaceText(Player[] queue, Player player): PlaceInQueue(queue, player) == 0 ? "Not in queue" : <"Queue: <0>/<1>", PlaceInQueue(queue, player),
+    CountOf(queue)>;
+
+// Adds a player to the back of the line (once).
+void JoinQueue(ref Any[] queue, in Player player)
+{
+    if (!ArrayContains(queue, player))
+    {
+        queue = Append(queue, player);
+    }
+}
+
+// Takes a player out of the line.
+void LeaveQueue(ref Any[] queue, in Player player)
+{
+    queue = RemoveFromArray(queue, player);
+}
+
+// Takes the front player out of the line into next.
+void TakeNextFromQueue(ref Any[] queue, ref Any next)
+{
+    next = FirstOf(queue);
+    queue = ArraySlice(queue, 1, CountOf(queue));
+}
+
+// Sends a player (a duel's loser) to the back of the line.
+void SendToBackOfQueue(ref Any[] queue, in Player player)
+{
+    queue = Append(RemoveFromArray(queue, player), player);
+}
+
+// Drops players who left the game from the line.
+void RemoveLeaversFromQueue(ref Any[] queue)
+{
+    queue = FilteredArray(queue, EntityExists(ArrayElement()));
+}

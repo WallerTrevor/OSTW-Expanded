@@ -1,0 +1,721 @@
+import "ai.ostw";
+
+// ============================================================================
+//  Bot kits: one fighting step per hero, plus a generic kit for any hero
+//  and a healer kit. Call one every ~0.2 seconds from a loop rule with the bot and its current target:
+//      rule: "Reinhardt bots" Event.OngoingPlayer Player.Reinhardt if (IsDummyBot(EventPlayer()) == true)
+//      { FightAsReinhardt(EventPlayer(), botTarget); Wait(0.2, WaitBehavior.IgnoreCondition); LoopIfConditionIsTrue(); }
+//  Pass the target as a variable (it's read many times per step).
+// ============================================================================
+
+// Any hero: aims (leading projectiles), fires within range, uses abilities now and then, ults when it's worth it.
+void FightAsAnyHero(in Player bot, in Player target)
+{
+    if (CanSeePlayer(bot, target))
+    {
+        AimBotAt(bot, target, ProjectileSpeedOf(HeroOf(bot)), ProjectileGravityOf(HeroOf(bot)), 360);
+        if (DistanceBetween(bot, target) <= PreferredRangeOf(HeroOf(bot)) * 1.5)
+        {
+            StartHoldingButton(bot, Button.PrimaryFire);
+        }
+        else
+        {
+            StopHoldingButton(bot, Button.PrimaryFire);
+        }
+        if (DistanceBetween(bot, target) <= PreferredRangeOf(HeroOf(bot)) * 1.2 && RandomInteger(0, 6) == 0)
+        {
+            UseAbilityIfReady(bot, Button.Ability1);
+        }
+        if (DistanceBetween(bot, target) <= PreferredRangeOf(HeroOf(bot)) * 1.2 && RandomInteger(0, 6) == 0)
+        {
+            UseAbilityIfReady(bot, Button.Ability2);
+        }
+        UseUltimateIfWorthIt(bot, 2, 10);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.PrimaryFire);
+    }
+}
+
+// A healer: looks at an ally and holds the button that heals (Mercy staff, Moira spray, Lucio...).
+void HealAlly(in Player bot, in Player ally, in Button healButton = Button.PrimaryFire)
+{
+    if (IsValidTarget(ally) && IsInLineOfSight(EyePosition(bot), EyePosition(ally), BarrierLOS.NoBarriersBlock))
+    {
+        TurnBotToward(bot, EyePosition(ally), 360);
+        StartHoldingButton(bot, healButton);
+    }
+    else
+    {
+        StopHoldingButton(bot, healButton);
+    }
+}
+
+// Reinhardt: Earthshatter up close, Charge when lined up on flat ground, Fire Strike at mid range, hammer up close,
+// shield up while walking in under fire.
+void FightAsReinhardt(in Player bot, in Player target)
+{
+    if (CanSeePlayer(bot, target) && !IsUsingAbility1(bot))
+    {
+        AimBotAt(bot, target, 0, 0, 360);
+        if (IsUltimateReady(bot) && DistanceBetween(bot, target) <= 8)
+        {
+            PressButton(bot, Button.Ultimate);
+        }
+        else if (IsWithinRange(bot, target, 7, 18) && AbsoluteValue(YOf(PositionOf(target)) - YOf(PositionOf(bot))) < 1.5 &&
+            IsInLineOfSight(PositionOf(bot) + Vector(0, 0.7, 0), PositionOf(target) + Vector(0, 0.7, 0), BarrierLOS.NoBarriersBlock) && RandomInteger(0, 8) == 0)
+        {
+            StopHoldingButton(bot, Button.SecondaryFire);
+            PressButton(bot, Button.Ability1);
+        }
+        else if (IsWithinRange(bot, target, 6, 25) && RandomInteger(0, 3) == 0)
+        {
+            PressButton(bot, Button.Ability2);
+        }
+        if (DistanceBetween(bot, target) <= 4)
+        {
+            StopHoldingButton(bot, Button.SecondaryFire);
+            StartHoldingButton(bot, Button.PrimaryFire);
+        }
+        else
+        {
+            StopHoldingButton(bot, Button.PrimaryFire);
+            if (IsUnderFire(bot))
+            {
+                StartHoldingButton(bot, Button.SecondaryFire);
+            }
+            else
+            {
+                StopHoldingButton(bot, Button.SecondaryFire);
+            }
+        }
+    }
+    else if (!IsUsingAbility1(bot))
+    {
+        CeaseFire(bot);
+    }
+}
+
+// Torbjorn: rivets at range, shotgun burst up close, turret now and then, Overload when hurt or close, Molten Core near enemies.
+void FightAsTorbjorn(in Player bot, in Player target)
+{
+    if (CanSeePlayer(bot, target))
+    {
+        AimBotAt(bot, target, 70, 4.9, 360);
+        if (DistanceBetween(bot, target) <= 7)
+        {
+            StopHoldingButton(bot, Button.PrimaryFire);
+            PressButton(bot, Button.SecondaryFire);
+        }
+        else
+        {
+            StartHoldingButton(bot, Button.PrimaryFire);
+        }
+        if (DistanceBetween(bot, target) <= 20 && RandomInteger(0, 5) == 0)
+        {
+            PressButton(bot, Button.Ability1);
+        }
+        if (DistanceBetween(bot, target) <= 10 || NormalizedHealth(bot) < 0.5)
+        {
+            PressButton(bot, Button.Ability2);
+        }
+        if (IsUltimateReady(bot) && DistanceBetween(bot, target) <= 12)
+        {
+            PressButton(bot, Button.Ultimate);
+        }
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.PrimaryFire);
+    }
+}
+
+// Hanzo: Dragonstrike, Storm Arrows volleys up close, Sonic Arrow now and then, otherwise draw and loose. Waits about a second.
+void FightAsHanzo(in Player bot, in Player target)
+{
+    if (CanSeePlayer(bot, target))
+    {
+        AimBotAt(bot, target, 110, 4.9, 360);
+        if (IsUltimateReady(bot) && DistanceBetween(bot, target) <= 30 && RandomInteger(0, 3) == 0)
+        {
+            PressButton(bot, Button.Ultimate);
+        }
+        if (DistanceBetween(bot, target) <= 15 && RandomInteger(0, 5) == 0)
+        {
+            PressButton(bot, Button.Ability2);
+            Wait(0.25, WaitBehavior.IgnoreCondition);
+            PressButton(bot, Button.PrimaryFire);
+            Wait(0.25, WaitBehavior.IgnoreCondition);
+            PressButton(bot, Button.PrimaryFire);
+            Wait(0.25, WaitBehavior.IgnoreCondition);
+            PressButton(bot, Button.PrimaryFire);
+            Wait(0.25, WaitBehavior.IgnoreCondition);
+            PressButton(bot, Button.PrimaryFire);
+            Wait(0.25, WaitBehavior.IgnoreCondition);
+            PressButton(bot, Button.PrimaryFire);
+        }
+        else
+        {
+            if (RandomInteger(0, 8) == 0)
+            {
+                PressButton(bot, Button.Ability1);
+            }
+            StartHoldingButton(bot, Button.PrimaryFire);
+            Wait(0.65, WaitBehavior.IgnoreCondition);
+            StopHoldingButton(bot, Button.PrimaryFire);
+            Wait(0.3, WaitBehavior.IgnoreCondition);
+        }
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.PrimaryFire);
+    }
+}
+
+// Brigitte: Repair Pack for a hurt teammate in sight, flail up close, shield under fire, Whip Shot at mid range, Rally near enemies.
+void FightAsBrigitte(in Player bot, in Player target)
+{
+    if (EntityExists(MostHurtTeammateOf(bot, 25)) && NormalizedHealth(MostHurtTeammateOf(bot, 25)) < 0.75 && RandomInteger(0, 4) == 0)
+    {
+        TurnBotToward(bot, EyePosition(MostHurtTeammateOf(bot, 25)), 720);
+        Wait(0.3, WaitBehavior.IgnoreCondition);
+        PressButton(bot, Button.Ability2);
+    }
+    if (CanSeePlayer(bot, target))
+    {
+        AimBotAt(bot, target, 0, 0, 360);
+        if (DistanceBetween(bot, target) <= 5)
+        {
+            StopHoldingButton(bot, Button.SecondaryFire);
+            StartHoldingButton(bot, Button.PrimaryFire);
+        }
+        else
+        {
+            StopHoldingButton(bot, Button.PrimaryFire);
+            if (IsUnderFire(bot))
+            {
+                StartHoldingButton(bot, Button.SecondaryFire);
+            }
+            else
+            {
+                StopHoldingButton(bot, Button.SecondaryFire);
+            }
+        }
+        if (IsWithinRange(bot, target, 6, 18) && RandomInteger(0, 6) == 0)
+        {
+            PressButton(bot, Button.Ability1);
+        }
+        if (IsUltimateReady(bot) && DistanceBetween(bot, target) <= 15)
+        {
+            PressButton(bot, Button.Ultimate);
+        }
+    }
+    else
+    {
+        CeaseFire(bot);
+    }
+}
+
+// ============================================================================
+//  More heroes. Most build on FightAsShooter (aim, fire in range, abilities in range now and then, ult when worth it)
+//  and add what makes the hero tick. Button choices follow the current default binds; ranges are in meters.
+// ============================================================================
+
+// The shared kit: aims (leading projectiles), holds primary within fireRange, uses Ability 1 / 2 within their ranges now and then
+// (-1 = never), and ults when ultEnemies are within ultRadius (99 = never).
+void FightAsShooter(in Player bot, in Player target, in Number projectileSpeed = 0, in Number gravity = 0, in Number fireRange = 25,
+    in Number ability1Range = 15, in Number ability2Range = 15, in Number ultEnemies = 2, in Number ultRadius = 12)
+{
+    if (CanSeePlayer(bot, target))
+    {
+        AimBotAt(bot, target, projectileSpeed, gravity, 360);
+        if (DistanceBetween(bot, target) <= fireRange)
+        {
+            StartHoldingButton(bot, Button.PrimaryFire);
+        }
+        else
+        {
+            StopHoldingButton(bot, Button.PrimaryFire);
+        }
+        if (DistanceBetween(bot, target) <= ability1Range && RandomInteger(0, 5) == 0)
+        {
+            UseAbilityIfReady(bot, Button.Ability1);
+        }
+        if (DistanceBetween(bot, target) <= ability2Range && RandomInteger(0, 5) == 0)
+        {
+            UseAbilityIfReady(bot, Button.Ability2);
+        }
+        UseUltimateIfWorthIt(bot, ultEnemies, ultRadius);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.PrimaryFire);
+    }
+}
+
+// Ana: scoped shots from range, Sleep Dart on divers, Biotic Grenade in close fights.
+void FightAsAna(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 125, 0, 40, 10, 15, 99, 0);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) > 12)
+    {
+        StartHoldingButton(bot, Button.SecondaryFire);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.SecondaryFire);
+    }
+}
+
+// Ashe: aims down sights at range, Coach Gun away from divers, Dynamite at mid range, B.O.B. on groups.
+void FightAsAshe(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 40, 6, 25, 2, 20);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) > 10)
+    {
+        StartHoldingButton(bot, Button.SecondaryFire);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.SecondaryFire);
+    }
+}
+
+// Baptiste: burst fire, Regenerative Burst when hurt, Immortality Field when nearly dead, Amplification Matrix on groups.
+void FightAsBaptiste(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 30, -1, -1, 2, 15);
+    if (NormalizedHealth(bot) < 0.6)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+    if (NormalizedHealth(bot) < 0.35)
+    {
+        UseAbilityIfReady(bot, Button.Ability2);
+    }
+}
+
+// Bastion: reconfigures to turret form at mid range while healthy, Tactical Grenade on targets.
+void FightAsBastion(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 30, -1, 20, 99, 0);
+    if (IsWithinRange(bot, target, 5, 25) && NormalizedHealth(bot) > 0.5 && RandomInteger(0, 6) == 0)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+}
+
+// Cassidy: Combat Roll when shot at, Magnetic Grenade up close, Deadeye on groups (fires after charging).
+void FightAsCassidy(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 30, -1, 8, 99, 0);
+    if (IsUnderFire(bot) && RandomInteger(0, 3) == 0)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+    if (WantsUltimate(bot, 2, 25))
+    {
+        PressButton(bot, Button.Ultimate);
+        Wait(1.5, WaitBehavior.IgnoreCondition);
+        PressButton(bot, Button.PrimaryFire);
+    }
+}
+
+// D.Va: Boosters to close in, Micro Missiles, Defense Matrix when shot at, Self-Destruct on groups.
+void FightAsDva(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 12, -1, 20, 2, 10);
+    if (IsWithinRange(bot, target, 12, 30) && RandomInteger(0, 4) == 0)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+    if (IsUnderFire(bot))
+    {
+        StartHoldingButton(bot, Button.SecondaryFire);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.SecondaryFire);
+    }
+}
+
+// Doomfist: Hand Cannon, Rocket Punch (charges then lets go) at mid range, Seismic Slam, Power Block when shot at. Waits up to a second.
+void FightAsDoomfist(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 80, 0, 15, 15, -1, 2, 15);
+    if (IsUnderFire(bot) && RandomInteger(0, 3) == 0)
+    {
+        UseAbilityIfReady(bot, Button.Ability2);
+    }
+    if (CanSeePlayer(bot, target) && IsWithinRange(bot, target, 5, 15) && IsAbilityReady(bot, Button.SecondaryFire) && RandomInteger(0, 4) == 0)
+    {
+        StartHoldingButton(bot, Button.SecondaryFire);
+        Wait(0.9, WaitBehavior.IgnoreCondition);
+        StopHoldingButton(bot, Button.SecondaryFire);
+    }
+}
+
+// Echo: Tri-Shot, Sticky Bombs at mid range, Flight now and then, Focusing Beam on weakened targets, Duplicate when charged.
+void FightAsEcho(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 75, 0, 25, 30, -1, 1, 30);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) <= 15 && RandomInteger(0, 5) == 0)
+    {
+        PressButton(bot, Button.SecondaryFire);
+    }
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) <= 10 && NormalizedHealth(target) < 0.5)
+    {
+        UseAbilityIfReady(bot, Button.Ability2);
+    }
+}
+
+// Genji: shuriken, fan of blades up close, Swift Strike to finish weakened targets, Deflect when shot at, Dragonblade on groups.
+void FightAsGenji(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 60, 0, 20, -1, -1, 2, 10);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) <= 6)
+    {
+        PressButton(bot, Button.SecondaryFire);
+    }
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) <= 15 && NormalizedHealth(target) < 0.4)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+    if (IsUnderFire(bot) && RandomInteger(0, 2) == 0)
+    {
+        UseAbilityIfReady(bot, Button.Ability2);
+    }
+}
+
+// Illari: Solar Rifle, Outburst away from divers, Healing Pylon now and then, Captive Sun on groups.
+void FightAsIllari(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 30, 5, 30, 2, 25);
+}
+
+// Junker Queen: Scattergun, Jagged Blade at mid range, Commanding Shout when hurt, Carnage up close, Rampage on groups.
+void FightAsJunkerQueen(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 10, -1, 5, 2, 12);
+    if (CanSeePlayer(bot, target) && IsWithinRange(bot, target, 6, 15) && RandomInteger(0, 5) == 0)
+    {
+        PressButton(bot, Button.SecondaryFire);
+    }
+    if (NormalizedHealth(bot) < 0.6)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+}
+
+// Junkrat: arcing grenades, Concussion Mine set off next to targets, Steel Trap at his feet when rushed. Waits half a second for mines.
+void FightAsJunkrat(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 25, 9.8, 25, -1, 6, 99, 0);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) <= 10 && IsAbilityReady(bot, Button.Ability1) && RandomInteger(0, 5) == 0)
+    {
+        PressButton(bot, Button.Ability1);
+        Wait(0.5, WaitBehavior.IgnoreCondition);
+        PressButton(bot, Button.SecondaryFire);
+    }
+}
+
+// Kiriko: Kunai at enemies, Protection Suzu when hurt, Kitsune Rush on groups.
+void FightAsKiriko(in Player bot, in Player target)
+{
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) <= 30)
+    {
+        AimBotAt(bot, target, 90, 0, 360);
+        StartHoldingButton(bot, Button.SecondaryFire);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.SecondaryFire);
+    }
+    if (NormalizedHealth(bot) < 0.5)
+    {
+        UseAbilityIfReady(bot, Button.Ability2);
+    }
+    UseUltimateIfWorthIt(bot, 2, 20);
+}
+
+// Lucio: Sonic Amplifier, Soundwave up close, Amp It Up in fights, Sound Barrier when hurt.
+void FightAsLucio(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 50, 0, 20, -1, 20, 99, 0);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) <= 5)
+    {
+        PressButton(bot, Button.SecondaryFire);
+    }
+    if (IsUltimateReady(bot) && NormalizedHealth(bot) < 0.4)
+    {
+        PressButton(bot, Button.Ultimate);
+    }
+}
+
+// Mauga: both chainguns, Overrun at mid range, Cardiac Overdrive when shot at, Cage Fight on groups.
+void FightAsMauga(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 20, -1, -1, 2, 15);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) <= 20)
+    {
+        StartHoldingButton(bot, Button.SecondaryFire);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.SecondaryFire);
+    }
+    if (IsWithinRange(bot, target, 6, 20) && RandomInteger(0, 6) == 0)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+    if (IsUnderFire(bot))
+    {
+        UseAbilityIfReady(bot, Button.Ability2);
+    }
+}
+
+// Mei: Endothermic Blaster up close, icicles at range, Cryo-Freeze when nearly dead, Ice Wall now and then, Blizzard on groups.
+void FightAsMei(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 115, 0, 10, -1, 15, 2, 20);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) > 10 && DistanceBetween(bot, target) <= 35 && RandomInteger(0, 2) == 0)
+    {
+        PressButton(bot, Button.SecondaryFire);
+    }
+    if (NormalizedHealth(bot) < 0.3)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+}
+
+// Mercy: heals the most hurt teammate in range, Guardian Angel to faraway hurt teammates, Valkyrie when charged.
+void FightAsMercy(in Player bot)
+{
+    HealAlly(bot, MostHurtTeammateOf(bot, 15), Button.PrimaryFire);
+    if (EntityExists(MostHurtTeammateOf(bot, 30)) && DistanceBetween(bot, MostHurtTeammateOf(bot, 30)) > 10 && IsAbilityReady(bot, Button.Ability1))
+    {
+        TurnBotToward(bot, EyePosition(MostHurtTeammateOf(bot, 30)), 720);
+        Wait(0.3, WaitBehavior.IgnoreCondition);
+        PressButton(bot, Button.Ability1);
+    }
+    if (IsUltimateReady(bot))
+    {
+        PressButton(bot, Button.Ultimate);
+    }
+}
+
+// Moira: damage beam on enemies, heal spray on hurt teammates, Fade when nearly dead, Biotic Orb (damage) at enemies, Coalescence on groups.
+void FightAsMoira(in Player bot, in Player target)
+{
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) <= 20)
+    {
+        AimBotAt(bot, target, 0, 0, 360);
+        StartHoldingButton(bot, Button.SecondaryFire);
+        if (IsAbilityReady(bot, Button.Ability2) && RandomInteger(0, 6) == 0)
+        {
+            PressButton(bot, Button.Ability2);
+            Wait(0.3, WaitBehavior.IgnoreCondition);
+            PressButton(bot, Button.SecondaryFire);
+        }
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.SecondaryFire);
+        HealAlly(bot, MostHurtTeammateOf(bot, 15), Button.PrimaryFire);
+    }
+    if (NormalizedHealth(bot) < 0.3)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+    UseUltimateIfWorthIt(bot, 2, 20);
+}
+
+// Orisa: Fusion Driver, Fortify when shot at, Javelin Spin up close, Energy Javelin at mid range, Terra Surge on groups.
+void FightAsOrisa(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 90, 0, 25, -1, 6, 2, 8);
+    if (IsUnderFire(bot))
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+    if (CanSeePlayer(bot, target) && IsWithinRange(bot, target, 6, 15) && RandomInteger(0, 5) == 0)
+    {
+        UseAbilityIfReady(bot, Button.SecondaryFire);
+    }
+}
+
+// Pharah: rockets from the air (hovers), Jump Jet now and then, Concussive Blast up close, Barrage on groups.
+void FightAsPharah(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 35, 0, 30, 40, 6, 2, 15);
+    if (CanSeePlayer(bot, target))
+    {
+        StartHoldingButton(bot, Button.Jump);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.Jump);
+    }
+}
+
+// Reaper: shotguns up close, Wraith Form when nearly dead, Death Blossom on groups.
+void FightAsReaper(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 8, -1, -1, 2, 8);
+    if (NormalizedHealth(bot) < 0.3)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+}
+
+// Roadhog: Scrap Gun, Chain Hook at mid range, Pig Pen up close, Take a Breather when hurt, Whole Hog on groups.
+void FightAsRoadhog(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 80, 0, 15, -1, 8, 2, 15);
+    if (CanSeePlayer(bot, target) && IsWithinRange(bot, target, 5, 18) && RandomInteger(0, 4) == 0)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+    if (NormalizedHealth(bot) < 0.4)
+    {
+        StartHoldingButton(bot, Button.SecondaryFire);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.SecondaryFire);
+    }
+}
+
+// Sigma: Hyperspheres, Kinetic Grasp when shot at, Accretion at mid range, Gravitic Flux on groups.
+void FightAsSigma(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 37.5, 0, 22, -1, 20, 2, 15);
+    if (IsUnderFire(bot))
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+}
+
+// Soldier: 76: Heavy Pulse Rifle, Helix Rockets, Sprint when far, Biotic Field when hurt, Tactical Visor with targets around.
+void FightAsSoldier76(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 30, -1, -1, 1, 25);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) <= 20 && RandomInteger(0, 5) == 0)
+    {
+        UseAbilityIfReady(bot, Button.SecondaryFire);
+    }
+    if (IsValidTarget(target) && DistanceBetween(bot, target) > 30)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+    if (NormalizedHealth(bot) < 0.6)
+    {
+        UseAbilityIfReady(bot, Button.Ability2);
+    }
+}
+
+// Sojourn: Railgun, charged shots at range, Power Slide now and then, Disruptor Shot, Overclock when charged.
+void FightAsSojourn(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 25, 25, 20, 1, 30);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) > 15 && RandomInteger(0, 4) == 0)
+    {
+        PressButton(bot, Button.SecondaryFire);
+    }
+}
+
+// Symmetra: Photon beam up close, orbs at range, Sentry Turrets near targets.
+void FightAsSymmetra(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 10, 10, -1, 99, 0);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) > 10 && DistanceBetween(bot, target) <= 25)
+    {
+        StartHoldingButton(bot, Button.SecondaryFire);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.SecondaryFire);
+    }
+}
+
+// Tracer: Pulse Pistols up close, Blink to close in, Recall when nearly dead, Pulse Bomb point blank.
+void FightAsTracer(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 12, -1, -1, 1, 5);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) > 12 && RandomInteger(0, 3) == 0)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+    if (NormalizedHealth(bot) < 0.35)
+    {
+        UseAbilityIfReady(bot, Button.Ability2);
+    }
+}
+
+// Widowmaker: scoped shots at range, Grappling Hook away from divers, Venom Mine now and then, Infra-Sight when charged.
+void FightAsWidowmaker(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 60, -1, 10, 0, 100);
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) > 10)
+    {
+        StartHoldingButton(bot, Button.SecondaryFire);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.SecondaryFire);
+    }
+    if (CanSeePlayer(bot, target) && DistanceBetween(bot, target) <= 6)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+}
+
+// Winston: Tesla Cannon up close, Jump Pack onto targets, Barrier Projector when shot at, Primal Rage when hurt.
+void FightAsWinston(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 8, -1, -1, 99, 0);
+    if (CanSeePlayer(bot, target) && IsWithinRange(bot, target, 8, 25) && RandomInteger(0, 4) == 0)
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+    if (IsUnderFire(bot))
+    {
+        UseAbilityIfReady(bot, Button.Ability2);
+    }
+    if (IsUltimateReady(bot) && NormalizedHealth(bot) < 0.4)
+    {
+        PressButton(bot, Button.Ultimate);
+    }
+}
+
+// Zarya: Particle beam up close, grenades at range, Particle Barrier when shot at, Graviton Surge on groups.
+void FightAsZarya(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 0, 0, 12, -1, -1, 2, 15);
+    if (CanSeePlayer(bot, target) && IsWithinRange(bot, target, 12, 25) && RandomInteger(0, 3) == 0)
+    {
+        AimBotAt(bot, target, 25, 9.8, 360);
+        PressButton(bot, Button.SecondaryFire);
+    }
+    if (IsUnderFire(bot))
+    {
+        UseAbilityIfReady(bot, Button.Ability1);
+    }
+}
+
+// Zenyatta: orbs at range, Orb of Discord on the target, Orb of Harmony on a hurt teammate, Transcendence when hurt. Waits a moment for harmony.
+void FightAsZenyatta(in Player bot, in Player target)
+{
+    FightAsShooter(bot, target, 90, 0, 30, -1, 30, 99, 0);
+    if (EntityExists(MostHurtTeammateOf(bot, 25)) && IsAbilityReady(bot, Button.Ability1) && RandomInteger(0, 5) == 0)
+    {
+        TurnBotToward(bot, EyePosition(MostHurtTeammateOf(bot, 25)), 720);
+        Wait(0.3, WaitBehavior.IgnoreCondition);
+        PressButton(bot, Button.Ability1);
+    }
+    if (IsUltimateReady(bot) && NormalizedHealth(bot) < 0.3)
+    {
+        PressButton(bot, Button.Ultimate);
+    }
+}

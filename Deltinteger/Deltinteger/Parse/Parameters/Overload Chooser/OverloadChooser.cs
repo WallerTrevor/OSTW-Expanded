@@ -78,6 +78,9 @@ namespace Deltin.Deltinteger.Parse.Overload
                     parameterRange: pickyParameterInfo.ExpressionRange);
             }
 
+            // A value that may be null, where null isn't taken (NullSafety.cs).
+            NullSafety.CheckArguments(_parseInfo, Overload, Match.OrderedParameters);
+
             AddNamedArgumentCompletion();
         }
 
@@ -322,8 +325,9 @@ namespace Deltin.Deltinteger.Parse.Overload
 
         private void CheckAccessLevel(OverloadMatch match)
         {
+            // The match is not chosen yet (Match is set from what BestOption returns), so label it from the match itself.
             if (!SemanticsHelper.AccessLevelMatches(match.Option.AccessLevel, match.Option.ContainingType, _parseInfo.ThisType))
-                _parseInfo.Script.Diagnostics.Error(string.Format("'{0}' is inaccessable due to its access level.", Overload.GetLabel(_parseInfo.TranslateInfo, LabelInfo.OverloadError)), _targetRange);
+                _parseInfo.Script.Diagnostics.Error(string.Format("'{0}' is inaccessable due to its access level.", match.Option.Value.GetLabel(_parseInfo.TranslateInfo, LabelInfo.OverloadError)), _targetRange);
         }
 
         private SignatureHelp GetSignatureHelp(DocPos caretPos)

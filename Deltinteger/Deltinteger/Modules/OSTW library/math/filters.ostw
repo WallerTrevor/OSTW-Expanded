@@ -1,0 +1,69 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  Filters: smoothing jittery numbers and positions, and predicting where things are going.
+//  Smoothing, a Kalman filter, motion tracking with velocity and acceleration (leading shots at dodging players),
+//  hysteresis (on/off that doesn't flicker), dead zones, spike removal and running averages.
+// ============================================================================
+
+// ---------- Smoothing ----------
+
+// previous moved toward current by alpha (0 to 1): a simple smoother for numbers or vectors; call it at a steady rate.
+Any SmoothedValue(Any previous, Any current, Number alpha = 0.2): previous + (current - previous) * alpha;
+// The same, whatever the rate you call it at: seconds since the last call; sharpness 5 is smooth, 20 is snappy.
+Any SmoothedValueOverTime(Any previous, Any current, Number sharpness, Number seconds): previous + (current - previous) *
+    (1 - 2.718282 ^ (0 - sharpness * seconds));
+// Kalman filter for one jittery number: estimate and variance are variables of yours (start variance at 1).
+// processNoise is how fast the real value can change, measurementNoise how noisy each reading is.
+void ApplyKalmanFilter(ref Number estimate, ref Number variance, in Number measurement, in Number processNoise = 0.01, in Number measurementNoise = 1)
+{
+    estimate = estimate + (variance + processNoise) / (variance + processNoise + measurementNoise) * (measurement - estimate);
+    variance = (1 - (variance + processNoise) / (variance + processNoise + measurementNoise)) * (variance + processNoise);
+}
+// The same for positions (one variance for all three axes).
+void ApplyKalmanFilterToVector(ref Vector estimate, ref Number variance, in Vector measurement, in Number processNoise = 0.01, in Number measurementNoise = 1)
+{
+    estimate = estimate + (measurement - estimate) * ((variance + processNoise) / (variance + processNoise + measurementNoise));
+    variance = (1 - (variance + processNoise) / (variance + processNoise + measurementNoise)) * (variance + processNoise);
+}
+
+// ---------- Tracking and predicting motion ----------
+
+// Tracks a player's motion: track is a variable of yours (start it at 0). It holds [position, smoothed velocity,
+// smoothed acceleration, time]. Call it every 0.1 to 0.25 seconds; smoothing 0 to 1 (higher reacts faster).
+void TrackMotion(ref Any[] track, in Player player, in Number smoothing = 0.5)
+{
+    track = CountOf(track) < 4 ? [PositionOf(player), VelocityOf(player), Vector(0, 0, 0), TotalTimeElapsed()] : [PositionOf(player),
+        track[1] + (VelocityOf(player) - track[1]) * smoothing, track[2] + ((VelocityOf(player) - track[1]) / Max(0.016, TotalTimeElapsed() - track[3]) -
+        track[2]) * smoothing, TotalTimeElapsed()];
+}
+// Where the tracked player will be in seconds, from their velocity and acceleration.
+Vector TrackPrediction(Any[] track, Number seconds): track[0] + track[1] * seconds + track[2] * (0.5 * seconds * seconds);
+// Where to aim a projectile of speed from from at the tracked player (two refining steps).
+Vector TrackLeadAimPoint(Any[] track, Vector from, Number projectileSpeed): TrackPrediction(track, DistanceBetween(from, TrackPrediction(track,
+    DistanceBetween(from, track[0]) / projectileSpeed)) / projectileSpeed);
+// The tracked player's smoothed velocity.
+Vector TrackedVelocity(Any[] track): track[1];
+// The tracked player's smoothed acceleration (big when they dodge or change direction).
+Vector TrackedAcceleration(Any[] track): track[2];
+
+// ---------- Cleaning up readings ----------
+
+// A steady on/off from a jittery number: turns on above onAbove and only turns off again below offBelow (state is its last value).
+Boolean HysteresisState(Boolean state, Number value, Number onAbove, Number offBelow): state ? value > offBelow : value > onAbove;
+// 0 inside the dead zone (-zone to zone), the value outside it.
+Number WithDeadZone(Number value, Number zone): AbsoluteValue(value) < zone ? 0 : value;
+// The middle one of three readings: throws away a single spike.
+Number MedianOf3(Number a, Number b, Number c): Max(Min(a, b), Min(Max(a, b), c));
+// Moves from previous toward target by at most maxChange (no sudden jumps).
+Number RateLimitedValue(Number previous, Number target, Number maxChange): previous + Clamp(target - previous, 0 - maxChange, maxChange);
+// Adds a reading to history (a variable of yours), keeping only the last count (up to 10 for AverageOfReadings).
+void RememberReading(ref Any[] history, in Any value, in Number count = 10)
+{
+    history = ArraySlice(Append(CountOf(history) > 0 ? history : [], value), Max(0, CountOf(history) + 1 - count), count);
+}
+// The average of up to 10 remembered readings (numbers or vectors).
+Any AverageOfReadings(Any[] history): (history[0] + (CountOf(history) > 1 ? history[1] : history[0] * 0) + (CountOf(history) > 2 ? history[2] : history[0] * 0) +
+    (CountOf(history) > 3 ? history[3] : history[0] * 0) + (CountOf(history) > 4 ? history[4] : history[0] * 0) + (CountOf(history) > 5 ? history[5] : history[0] * 0) +
+    (CountOf(history) > 6 ? history[6] : history[0] * 0) + (CountOf(history) > 7 ? history[7] : history[0] * 0) + (CountOf(history) > 8 ? history[8] : history[0] * 0) +
+    (CountOf(history) > 9 ? history[9] : history[0] * 0)) / Max(1, CountOf(history));

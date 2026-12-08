@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using Deltin.Deltinteger.Compiler;
+using Deltin.Deltinteger.Compiler.Parse;
 using IParserSettingsResolver = Deltin.Deltinteger.LanguageServer.Settings.IParserSettingsResolver;
 
 namespace Deltin.Deltinteger.Parse;
@@ -68,11 +69,15 @@ public class ImportedScript : ImportedFile
     public Document Document { get; }
     private readonly IParserSettingsResolver _settingsResolver;
 
-    public ImportedScript(Uri uri, IParserSettingsResolver settingsResolver) : base(uri)
+    public ImportedScript(Uri uri, IParserSettingsResolver settingsResolver)
+        : this(uri, settingsResolver, settingsResolver.GetParserSettings(uri)) { }
+
+    /// <summary>Reads and parses the file once, with settings that were already resolved for it.
+    /// Safe to call from several threads at once: it only touches this file.</summary>
+    public ImportedScript(Uri uri, IParserSettingsResolver settingsResolver, ParserSettings parserSettings) : base(uri)
     {
-        Document = new Document(uri, Content);
         _settingsResolver = settingsResolver;
-        OnUpdate();
+        Document = new Document(uri, Content, parserSettings);
     }
 
     protected override void OnUpdate()

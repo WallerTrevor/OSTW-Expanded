@@ -1,0 +1,61 @@
+import "../physics/movement.ostw";
+import "../effects/patterns.ostw";
+
+// ============================================================================
+//  Pads: jump pads, launch pads, dash pads and teleporters (parkour, arena and party modes).
+// ============================================================================
+
+// The player is standing on a pad.
+Boolean IsOnPad(Player player, Vector pad, Number radius = 1.5): FlatDistanceBetween(PositionOf(player), pad) <= radius &&
+    AbsoluteValue(YOf(PositionOf(player)) - YOf(pad)) < 1.5;
+// Living players standing on a pad.
+Player[] PlayersOnPad(Vector pad, Number radius = 1.5): FilteredArray(AllLivingPlayers(Team.All), FlatDistanceBetween(PositionOf(ArrayElement()), pad) <=
+    radius && AbsoluteValue(YOf(PositionOf(ArrayElement())) - YOf(pad)) < 1.5);
+
+// Bounces the player straight up.
+void UseJumpPad(in Player player, in Number speed = 15)
+{
+    LaunchUp(player, speed);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.RingExplosion, Color.SkyBlue, PositionOf(player), 2);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.RingExplosionSound, Color.White, PositionOf(player), 60);
+}
+
+// Launches the player in a direction (aim it up a bit to fly over gaps).
+void UseLaunchPad(in Player player, in Vector direction, in Number speed = 20)
+{
+    Launch(player, direction, speed);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.RingExplosion, Color.Orange, PositionOf(player), 2);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.RingExplosionSound, Color.White, PositionOf(player), 60);
+}
+
+// Shoots the player forward the way they face.
+void UseDashPad(in Player player, in Number speed = 18)
+{
+    Dash(player, speed);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.GoodPickupEffect, Color.Yellow, PositionOf(player), 1);
+}
+
+// Teleports the player to destination, facing lookAt, with effects at both ends.
+void UseTeleporter(in Player player, in Vector destination, in Vector lookAt)
+{
+    PlayEffect(AllPlayers(Team.All), PlayEffect.SombraTranslocatorDisappearEffect, Color.White, PositionOf(player), 1);
+    TeleportFacing(player, destination, lookAt);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.SombraTranslocatorReappearEffect, Color.White, destination, 1);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.SombraTranslocatingSound, Color.White, destination, 80);
+}
+
+// Marks a pad: a ring, a pulse and an icon above it.
+void ShowPad(in Vector pad, in Color color = Color.SkyBlue, in Number radius = 1.5, Icon icon = Icon.ArrowUp)
+{
+    CreateEffect(AllPlayers(Team.All), Effect.Ring, color, pad, radius, EffectRev.VisibleToPositionRadiusAndColor);
+    CreatePulsingRing(pad, radius * 0.3, radius, 1, color);
+    CreateIcon(AllPlayers(Team.All), pad + Vector(0, 1.5, 0), icon, IconRev.VisibleToPositionAndColor, color, false);
+}
+
+// Marks both ends of a teleporter: rings and swirling orbs at the entry and a ring at the exit.
+void ShowTeleporter(in Vector entry, in Vector exit, in Color color = Color.Violet)
+{
+    CreateEffect(AllPlayers(Team.All), Effect.Ring, color, entry, 1.5, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateSpiral(entry, 1, 2.5, 1.5, color);
+    CreateEffect(AllPlayers(Team.All), Effect.Ring, color, exit, 1.5, EffectRev.VisibleToPositionRadiusAndColor);
+}

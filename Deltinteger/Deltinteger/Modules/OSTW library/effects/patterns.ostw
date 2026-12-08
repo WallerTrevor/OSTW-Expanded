@@ -1,0 +1,90 @@
+import "../geometry/paths.ostw";
+import "../hud/colors.ostw";
+
+// ============================================================================
+//  Patterns: lasting animated effects (orbiting orbs, pulses, beacons, radar sweeps, spirals) and attack telegraphs.
+//  All animate on their own from TotalTimeElapsed(): no loops or variables, except telegraphs (they remove themselves).
+// ============================================================================
+
+// Four orbs circling center (pickups, buffs, shrines). 4 effects.
+void CreateOrbitingOrbs(in Any center, in Number radius = 1.5, in Number secondsPerLap = 2, in Color color = Color.Yellow, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Orb, color, PointOnOrbit(center, radius, secondsPerLap, 0), 0.25, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateEffect(visibleTo, Effect.Orb, color, PointOnOrbit(center, radius, secondsPerLap, 90), 0.25, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateEffect(visibleTo, Effect.Orb, color, PointOnOrbit(center, radius, secondsPerLap, 180), 0.25, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateEffect(visibleTo, Effect.Orb, color, PointOnOrbit(center, radius, secondsPerLap, 270), 0.25, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// An orb bobbing up and down (floating pickups).
+void CreateBobbingOrb(in Vector position, in Number size = 0.5, in Number bobHeight = 0.4, in Number secondsPerBob = 1.5, in Color color = Color.Yellow,
+    in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Orb, color, position + Vector(0, OscillatingValue(0, bobHeight, secondsPerBob), 0), size,
+        EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// A see-through sphere that grows and shrinks.
+void CreatePulsingSphere(in Any center, in Number minRadius = 1, in Number maxRadius = 2, in Number secondsPerPulse = 1.5, in Color color = Color.Red,
+    in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Sphere, color, center, OscillatingValue(minRadius, maxRadius, secondsPerPulse), EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// A ring on the ground that grows and shrinks.
+void CreatePulsingRing(in Any center, in Number minRadius = 1, in Number maxRadius = 3, in Number secondsPerPulse = 1.5, in Color color = Color.White,
+    in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Ring, color, center, OscillatingValue(minRadius, maxRadius, secondsPerPulse), EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// A beacon: a light beam with a pulsing ring around it (objectives, goals). 2 effects.
+void CreateBeacon(in Vector position, in Color color = Color.SkyBlue, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.LightShaft, color, position, 1, EffectRev.VisibleToPositionRadiusAndColor);
+    CreatePulsingRing(position, 1, 2.5, 2, color, visibleTo);
+}
+
+// A ring cycling through every color.
+void CreateRainbowRing(in Any center, in Number radius = 3, in Number secondsPerCycle = 3, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Ring, RainbowColor(secondsPerCycle), center, radius, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// Sparkles that follow a player (power-ups, VIPs).
+void CreateSparkles(in Player player, in Color color = Color.Yellow, in Number radius = 1, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Sparkles, color, player, radius, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// A beam sweeping around center like a radar.
+void CreateRadarSweep(in Vector center, in Number radius = 6, in Number secondsPerLap = 3, in Color color = Color.Green, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateBeamEffect(visibleTo, BeamType.GoodBeam, center, PointOnOrbit(center, radius, secondsPerLap), color, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// Three orbs spiralling up and down a column (portals, spawners). 3 effects.
+void CreateSpiral(in Vector baseCenter, in Number radius = 1, in Number height = 3, in Number secondsPerTurn = 1.5, in Color color = Color.Violet,
+    in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Orb, color, PointOnOrbit(baseCenter, radius, secondsPerTurn, 0) + Vector(0, PingPong(TotalTimeElapsed() / secondsPerTurn,
+        1) * height, 0), 0.2, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateEffect(visibleTo, Effect.Orb, color, PointOnOrbit(baseCenter, radius, secondsPerTurn, 120) + Vector(0, PingPong(TotalTimeElapsed() / secondsPerTurn +
+        0.33, 1) * height, 0), 0.2, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateEffect(visibleTo, Effect.Orb, color, PointOnOrbit(baseCenter, radius, secondsPerTurn, 240) + Vector(0, PingPong(TotalTimeElapsed() / secondsPerTurn +
+        0.66, 1) * height, 0), 0.2, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// An attack telegraph: an outline of where it will hit and a ring that fills it over seconds, then both disappear.
+// Hit the players inside right after it returns. outlineId and fillId are variables of yours. Waits.
+void ShowTelegraph(ref Any outlineId, ref Any fillId, in Vector center, in Number radius, in Number seconds = 1.5, in Color color = Color.Red,
+    in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Ring, color, center, radius, EffectRev.VisibleToPositionRadiusAndColor);
+    outlineId = LastCreatedEntity();
+    CreateEffect(visibleTo, Effect.Ring, color, center, radius * TimeProgress(EvaluateOnce(TotalTimeElapsed()), seconds),
+        EffectRev.VisibleToPositionRadiusAndColor);
+    fillId = LastCreatedEntity();
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    DestroyEffect(outlineId);
+    DestroyEffect(fillId);
+}

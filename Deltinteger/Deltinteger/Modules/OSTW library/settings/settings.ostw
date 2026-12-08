@@ -1,0 +1,66 @@
+// ============================================================================
+//  Settings: lobby options in the Workshop Settings menu, with readable names, plus ready-made ones for difficulty,
+//  rounds, scores, bots and player stats. Pass plain values (text in quotes, numbers), not variables: Overwatch reads
+//  them when the lobby is made. Using the same category and name twice gives the same setting.
+// ============================================================================
+
+// ---------- Your own settings ----------
+
+// A number setting with decimals.
+Number NumberSetting(String category, String name, Number defaultValue, Number minimum, Number maximum, Number sortOrder = 0): WorkshopSettingReal(category,
+    name, defaultValue, minimum, maximum, sortOrder);
+// A whole-number setting.
+Number WholeNumberSetting(String category, String name, Number defaultValue, Number minimum, Number maximum, Number sortOrder = 0): WorkshopSettingInteger(
+    category, name, defaultValue, minimum, maximum, sortOrder);
+// An on/off setting.
+Boolean SwitchSetting(String category, String name, Boolean defaultValue, Number sortOrder = 0): WorkshopSettingToggle(category, name, defaultValue, sortOrder);
+
+// ---------- Ready-made ----------
+
+// "Easy", "Normal", "Hard" or "Insane": 0 to 3.
+Number DifficultySetting(): WorkshopSettingCombo("Game", "Difficulty", 1, ["Easy", "Normal", "Hard", "Insane"], 0);
+// Bot damage percent for a difficulty.
+Number DifficultyDamagePercent(Number difficulty): [60, 100, 140, 200][difficulty];
+// Bot health percent for a difficulty.
+Number DifficultyHealthPercent(Number difficulty): [60, 100, 150, 250][difficulty];
+// Bot aim speed percent for a difficulty.
+Number DifficultyAimPercent(Number difficulty): [40, 70, 100, 130][difficulty];
+// Points needed to win.
+Number ScoreToWinSetting(Number defaultValue = 10): WorkshopSettingInteger("Game", "Score to win", defaultValue, 1, 100, 1);
+// Round length in minutes.
+Number RoundMinutesSetting(Number defaultValue = 5): WorkshopSettingInteger("Game", "Round length (minutes)", defaultValue, 1, 30, 2);
+// How many rounds.
+Number RoundsSetting(Number defaultValue = 3): WorkshopSettingInteger("Game", "Rounds", defaultValue, 1, 15, 3);
+// Respawn time in seconds.
+Number RespawnSecondsSetting(Number defaultValue = 5): WorkshopSettingReal("Game", "Respawn time (seconds)", defaultValue, 0, 30, 4);
+// Show tips on screen.
+Boolean ShowHintsSetting(): WorkshopSettingToggle("Game", "Show hints", true, 5);
+// How many bots to add (the lobby fits 23).
+Number BotCountSetting(Number defaultValue = 4): WorkshopSettingInteger("Bots", "Bots", defaultValue, 0, 23, 0);
+// Player move speed percent.
+Number MoveSpeedSetting(Number defaultValue = 100): WorkshopSettingInteger("Players", "Move speed %", defaultValue, 50, 300, 0);
+// Player gravity percent.
+Number GravitySetting(Number defaultValue = 100): WorkshopSettingInteger("Players", "Gravity %", defaultValue, 10, 300, 1);
+// Player damage percent.
+Number DamageSetting(Number defaultValue = 100): WorkshopSettingInteger("Players", "Damage %", defaultValue, 10, 500, 2);
+// Player health percent.
+Number HealthSetting(Number defaultValue = 100): WorkshopSettingInteger("Players", "Health %", defaultValue, 10, 500, 3);
+// Debug mode (show dev tools).
+Boolean DebugSetting(): WorkshopSettingToggle("Debug", "Debug mode", false, 0);
+
+// Applies the Players settings (speed, gravity, damage, health) to players.
+void ApplyPlayerSettings(in Any players)
+{
+    SetMoveSpeed(players, MoveSpeedSetting());
+    SetGravity(players, GravitySetting());
+    SetDamageDealt(players, DamageSetting());
+    SetMaxHealth(players, HealthSetting());
+}
+
+// Applies the Difficulty setting to bots (damage, health, aim speed).
+void ApplyDifficultySetting(in Any bots)
+{
+    SetDamageDealt(bots, DifficultyDamagePercent(DifficultySetting()));
+    SetMaxHealth(bots, DifficultyHealthPercent(DifficultySetting()));
+    SetAimSpeed(bots, DifficultyAimPercent(DifficultySetting()));
+}

@@ -1,0 +1,73 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  State: simple state machines made of two variables of yours: the current state (usually a number) and
+//  when it started (a TotalTimeElapsed() timestamp). Give your states names with constants in your mode:
+//      Number Waiting: 0;   Number Fighting: 1;   Number Ended: 2;
+// ============================================================================
+
+// Seconds since the current state started.
+Number TimeInState(Number stateStart): TotalTimeElapsed() - stateStart;
+// The current state has lasted at least seconds (a rule condition for timed changes).
+Boolean HasStateLasted(Number stateStart, Number seconds): TotalTimeElapsed() - stateStart >= seconds;
+// How far through a state that lasts duration seconds, 0 to 1.
+Number StateProgress(Number stateStart, Number duration): Clamp01((TotalTimeElapsed() - stateStart) / duration);
+// Seconds left in a state that lasts duration seconds.
+Number StateTimeLeft(Number stateStart, Number duration): Max(0, stateStart + duration - TotalTimeElapsed());
+// The state started within the last window seconds (one-time "on enter" effects inside looping rules).
+Boolean HasJustEnteredState(Number stateStart, Number window = 0.1): TotalTimeElapsed() - stateStart < window;
+// The state is one of these.
+Boolean IsStateOneOf(Any state, Any[] states): ArrayContains(states, state);
+// The state's name from a list of names (HUD, debugging).
+String StateName(Number state, String[] names): names[state];
+// The state after state when cycling through count states.
+Number NextState(Number state, Number count): (state + 1) % count;
+
+// Switches to newState and restarts the state timer.
+void SetState(ref Any state, ref Number stateStart, in Any newState)
+{
+    state = newState;
+    stateStart = TotalTimeElapsed();
+}
+
+// Switches to newState only if it's not already in it (so the timer doesn't restart).
+void SetStateIfDifferent(ref Any state, ref Number stateStart, in Any newState)
+{
+    if (state != newState)
+    {
+        state = newState;
+        stateStart = TotalTimeElapsed();
+    }
+}
+
+// Moves on to the next of count states.
+void AdvanceState(ref Number state, ref Number stateStart, in Number count)
+{
+    state = (state + 1) % count;
+    stateStart = TotalTimeElapsed();
+}
+
+// Switches to newState once the current state has lasted seconds (call it in a loop).
+void SetStateAfter(ref Any state, ref Number stateStart, in Number seconds, in Any newState)
+{
+    if (TotalTimeElapsed() - stateStart >= seconds)
+    {
+        state = newState;
+        stateStart = TotalTimeElapsed();
+    }
+}
+
+// Waits seconds, then switches to newState. Waits.
+void WaitThenSetState(ref Any state, ref Number stateStart, in Number seconds, in Any newState)
+{
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    state = newState;
+    stateStart = TotalTimeElapsed();
+}
+
+// Shows the state's name and how long it has lasted on screen (debugging state machines).
+void ShowStateDebugHud(in Any viewer, in Number state, in Number stateStart, in String[] names)
+{
+    CreateHudText(viewer, null, <"State: <0>  (<1>s)", names[state], RoundToDecimals(TotalTimeElapsed() - stateStart, 1)>, null, Location.Left, -50,
+        Color.White, Color.Orange, Color.White, HudTextRev.VisibleToAndString, Spectators.VisibleNever);
+}

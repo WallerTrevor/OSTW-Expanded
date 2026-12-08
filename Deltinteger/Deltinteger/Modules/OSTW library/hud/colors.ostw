@@ -1,0 +1,47 @@
+import "../math/math.ostw";
+import "../time/time.ostw";
+
+// ============================================================================
+//  Colors: team colors, health gradients, warning timers, blinking, rainbow and custom RgbColor.
+//  Macros only. Custom colors use 0-255 per channel.
+//  Tip: keep custom colors as Vector(red, green, blue) so they fit in arrays and can be faded.
+// ============================================================================
+
+// ---------- Custom colors ----------
+
+// A custom color from red, green, blue (0-255).
+Color RgbColor(Number red, Number green, Number blue): CustomColor(red, green, blue, 255);
+// A custom color with alpha (0 = see-through, 255 = solid).
+Color RgbaColor(Number red, Number green, Number blue, Number alpha): CustomColor(red, green, blue, alpha);
+// A color stored as Vector(red, green, blue).
+Color ColorFromVector(Vector rgb, Number alpha = 255): CustomColor(XOf(rgb), YOf(rgb), ZOf(rgb), alpha);
+// Fades from one Vector(red, green, blue) color to another, t = 0 to 1.
+Color FadedColor(Vector fromRGB, Vector toRGB, Number t): ColorFromVector(fromRGB + (toRGB - fromRGB) * Clamp01(t));
+// Black (0) to white (1).
+Color GrayColor(Number brightness): CustomColor(255 * Clamp01(brightness), 255 * Clamp01(brightness), 255 * Clamp01(brightness), 255);
+
+// ---------- Meaningful colors ----------
+
+// The team's own color, white for free-for-all.
+Color TeamColor(Team team): team == Team.Team1 ? Color.Team1 : (team == Team.Team2 ? Color.Team2 : Color.White);
+// The color of the player's team.
+Color PlayerTeamColor(Player player = EventPlayer()): TeamColor(TeamOf(player));
+// Green when full, yellow at half, red when empty (smooth). fraction = 0 to 1.
+Color HealthColor(Number fraction): CustomColor(255 * Min(1, 2 - 2 * Clamp01(fraction)), 255 * Min(1, 2 * Clamp01(fraction)), 0, 255);
+// Green to red by the player's health.
+Color PlayerHealthColor(Player player = EventPlayer()): HealthColor(NormalizedHealth(player));
+// White normally, yellow from warnAt seconds left, red from dangerAt (timers).
+Color TimeLeftColor(Number secondsLeft, Number warnAt = 30, Number dangerAt = 10): secondsLeft <= dangerAt ? Color.Red :
+    (secondsLeft <= warnAt ? Color.Yellow : Color.White);
+
+// ---------- Animated colors ----------
+
+// Flips between two colors (warnings, "pick me" items).
+Color BlinkingColor(Color colorA, Color colorB = Color.White, Number secondsPerBlink = 0.5): IsBlinkOn(secondsPerBlink) ? colorA : colorB;
+// Cycles through every hue once per secondsPerCycle.
+Color RainbowColor(Number secondsPerCycle = 3, Number offsetDegrees = 0): CustomColor(
+    127.5 + 127.5 * SineFromDegrees(TotalTimeElapsed() * 360 / secondsPerCycle + offsetDegrees),
+    127.5 + 127.5 * SineFromDegrees(TotalTimeElapsed() * 360 / secondsPerCycle + offsetDegrees + 120),
+    127.5 + 127.5 * SineFromDegrees(TotalTimeElapsed() * 360 / secondsPerCycle + offsetDegrees + 240), 255);
+// Pulses a Vector(red, green, blue) color between 60% and full brightness (glows, pickups).
+Color PulsingColor(Vector rgb, Number secondsPerPulse = 1): ColorFromVector(rgb * (0.6 + 0.4 * SineWave01(secondsPerPulse)));

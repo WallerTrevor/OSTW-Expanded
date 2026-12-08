@@ -1,0 +1,187 @@
+// ============================================================================
+//  Buffs: custom buffs and debuffs with durations: damage and healing over time, crowd control, damage taken
+//  up or down, healing blocked, temporary shields and armor, reveals. Built on Overwatch's statuses, health pools
+//  and damage modifications, so they stack and wear off the way Overwatch's own do.
+//  Ones that change a player's stats for a while wait, so call them in a rule that can wait (or a subroutine with async).
+// ============================================================================
+
+// ---------- Over time ----------
+
+// Burns the target: damage every second plus the burning look.
+void Burn(in Player target, in Player attacker = null, in Number damagePerSecond = 20, in Number seconds = 3)
+{
+    StartDamageOverTime(target, attacker, seconds, damagePerSecond);
+    SetStatus(target, attacker, Status.Burning, seconds);
+}
+
+// Poisons the target: damage every second with a green flash.
+void Poison(in Player target, in Player attacker = null, in Number damagePerSecond = 10, in Number seconds = 5)
+{
+    StartDamageOverTime(target, attacker, seconds, damagePerSecond);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.BadPickupEffect, Color.LimeGreen, target, 1);
+}
+
+// Heals the target every second.
+void GiveRegeneration(in Player target, in Player healer = null, in Number healingPerSecond = 20, in Number seconds = 5)
+{
+    StartHealOverTime(target, healer, seconds, healingPerSecond);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.GoodPickupEffect, Color.Green, target, 1);
+}
+
+// ---------- Crowd control ----------
+
+// Frozen solid (Mei's freeze).
+void Freeze(in Player target, in Player attacker = null, in Number seconds = 2)
+{
+    SetStatus(target, attacker, Status.Frozen, seconds);
+}
+
+// Stunned: can't move or act.
+void Stun(in Player target, in Player attacker = null, in Number seconds = 1)
+{
+    SetStatus(target, attacker, Status.Stunned, seconds);
+}
+
+// Asleep until hit or the time runs out.
+void PutToSleep(in Player target, in Player attacker = null, in Number seconds = 3)
+{
+    SetStatus(target, attacker, Status.Asleep, seconds);
+}
+
+// Hacked: no abilities.
+void Hack(in Player target, in Player attacker = null, in Number seconds = 2)
+{
+    SetStatus(target, attacker, Status.Hacked, seconds);
+}
+
+// Knocked down.
+void KnockDown(in Player target, in Player attacker = null, in Number seconds = 1.5)
+{
+    SetStatus(target, attacker, Status.KnockedDown, seconds);
+}
+
+// Rooted: can't move but can still shoot.
+void Root(in Player target, in Player attacker = null, in Number seconds = 2)
+{
+    SetStatus(target, attacker, Status.Rooted, seconds);
+}
+
+// Slowed to percent speed for seconds. Waits.
+void Slow(in Player target, in Number percent = 50, in Number seconds = 3)
+{
+    SetMoveSpeed(target, percent);
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    SetMoveSpeed(target, 100);
+}
+
+// ---------- Protection ----------
+
+// Takes no damage.
+void MakeInvulnerable(in Player target, in Number seconds = 2)
+{
+    SetStatus(target, null, Status.Invincible, seconds);
+}
+
+// Takes damage but can't die.
+void MakeUnkillable(in Player target, in Number seconds = 2)
+{
+    SetStatus(target, null, Status.Unkillable, seconds);
+}
+
+// Phased out: untouchable and can't act (Reaper's wraith).
+void PhaseOut(in Player target, in Number seconds = 1)
+{
+    SetStatus(target, null, Status.PhasedOut, seconds);
+}
+
+// Removes every crowd control status and stops damage over time.
+void Cleanse(in Player target)
+{
+    ClearStatus(target, Status.Burning);
+    ClearStatus(target, Status.Frozen);
+    ClearStatus(target, Status.Stunned);
+    ClearStatus(target, Status.Asleep);
+    ClearStatus(target, Status.Hacked);
+    ClearStatus(target, Status.KnockedDown);
+    ClearStatus(target, Status.Rooted);
+    StopAllDamageOverTime(target);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.GoodPickupEffect, Color.White, target, 1);
+}
+
+// ---------- Damage and healing taken ----------
+
+// Takes percent damage for seconds (above 100 = vulnerable, below = armored). modificationId is a variable of yours. Waits.
+void ModifyDamageTaken(ref Any modificationId, in Player target, in Number percent = 130, in Number seconds = 4)
+{
+    StartDamageModification(target, AllPlayers(Team.All), percent, DamageModificationRev.ReceiversDamagersAndDamagePercent);
+    modificationId = LastDamageModificationID();
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    StopDamageModification(modificationId);
+}
+
+// Receives percent healing for seconds (0 blocks healing, like Ana's grenade). modificationId is a variable of yours. Waits.
+void ModifyHealingTaken(ref Any modificationId, in Player target, in Number percent = 0, in Number seconds = 3)
+{
+    StartHealingModification(target, AllPlayers(Team.All), percent, HealingModificationRev.ReceiversDamagersAndDamagePercent);
+    modificationId = LastHealingModificationID();
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    StopHealingModification(modificationId);
+}
+
+// Deals percent damage for seconds. Waits.
+void ModifyDamageDealt(in Player target, in Number percent = 150, in Number seconds = 4)
+{
+    SetDamageDealt(target, percent);
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    SetDamageDealt(target, 100);
+}
+
+// ---------- Temporary health ----------
+
+// Extra shields for seconds (they recharge like normal shields). poolId is a variable of yours. Waits.
+void GiveTemporaryShields(ref Any poolId, in Player target, in Number amount = 100, in Number seconds = 5)
+{
+    AddHealthPoolToPlayer(target, HealthType.Shields, amount, true, false);
+    poolId = LastCreatedHealthPool();
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    RemoveHealthPoolFromPlayer(poolId);
+}
+
+// Extra armor for seconds. poolId is a variable of yours. Waits.
+void GiveTemporaryArmor(ref Any poolId, in Player target, in Number amount = 100, in Number seconds = 5)
+{
+    AddHealthPoolToPlayer(target, HealthType.Armor, amount, false, false);
+    poolId = LastCreatedHealthPool();
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    RemoveHealthPoolFromPlayer(poolId);
+}
+
+// ---------- Marks ----------
+
+// Outlines the target through walls for viewers for seconds. Waits.
+void Reveal(in Player target, in Any viewers, in Number seconds = 5, in Color color = Color.Red)
+{
+    StartForcingPlayerOutlines(target, viewers, true, color, OutlineType.Always);
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    StopForcingPlayerOutlines(target, viewers);
+}
+
+// ---------- Checks ----------
+
+// Burning right now.
+Boolean IsBurning(Player player = EventPlayer()): HasStatus(player, Status.Burning);
+// Can't act: stunned, asleep, frozen or knocked down.
+Boolean IsDisabled(Player player = EventPlayer()): HasStatus(player, Status.Stunned) || HasStatus(player, Status.Asleep) ||
+    HasStatus(player, Status.Frozen) || HasStatus(player, Status.KnockedDown);
+// Can't move: disabled or rooted.
+Boolean IsImmobile(Player player = EventPlayer()): IsDisabled(player) || HasStatus(player, Status.Rooted);
+// Can't be hurt or killed right now.
+Boolean IsProtected(Player player = EventPlayer()): HasStatus(player, Status.Invincible) || HasStatus(player, Status.PhasedOut) ||
+    HasStatus(player, Status.Unkillable);
+// A stacking value: base plus perStack for each stack, up to maxStacks.
+Number StackedValue(Number base, Number stacks, Number perStack, Number maxStacks = 5): base + Min(stacks, maxStacks) * perStack;
+// "Burning Frozen" style list of the player's statuses (HUD, debugging).
+String StatusText(Player player = EventPlayer()): <"<0><1><2>", <"<0><1><2>", HasStatus(player, Status.Burning) ? "Burning " : "",
+    HasStatus(player, Status.Frozen) ? "Frozen " : "", HasStatus(player, Status.Stunned) ? "Stunned " : "">, <"<0><1><2>", HasStatus(player, Status.Asleep) ?
+    "Asleep " : "", HasStatus(player, Status.Hacked) ? "Hacked " : "", HasStatus(player, Status.KnockedDown) ? "Knocked down " : "">,
+    <"<0><1>", HasStatus(player, Status.Rooted) ? "Rooted " : "", IsProtected(player) ? "Protected" : "">>;

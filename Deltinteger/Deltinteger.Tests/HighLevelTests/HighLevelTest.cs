@@ -126,6 +126,37 @@ public class HighLevelTest
         test(true);
     }
 
+    [TestMethod("HL test: Inherited fields named like workshop functions")]
+    public void InheritedFieldsNamedLikeWorkshopFunctions()
+    {
+        // Ammo and Damage are workshop functions too: inside the subclass they are still the inherited fields.
+        Compile("""
+        class Weapon {
+            public Number Ammo;
+            public Number Damage;
+        }
+        class Shotgun : Weapon {
+            public void Fire() {
+                Ammo -= 2;
+                Damage = Ammo * 10;
+            }
+        }
+        globalvar Number AMMO; globalvar Number DAMAGE;
+
+        rule: "Test" {
+            Shotgun pump = new Shotgun();
+            pump.Ammo = 10;
+            pump.Fire();
+            AMMO = pump.Ammo;
+            DAMAGE = pump.Damage;
+        }
+        """)
+        .AssertOk()
+        .EmulateTick()
+        .AssertVariable("AMMO", 8)
+        .AssertVariable("DAMAGE", 80);
+    }
+
     [TestMethod("HL test: Simple reference validation")]
     public void SimpleReferenceValidation()
     {

@@ -1,0 +1,39 @@
+// ============================================================================
+//  Interact: things players use by pressing Interact (doors, levers, generators, NPCs): range checks,
+//  prompts that show only to players close enough and looking, and hold-to-use bars.
+// ============================================================================
+
+// The player is within radius of spot.
+Boolean IsInInteractRange(Player player, Vector spot, Number radius = 2.5): DistanceBetween(EyePosition(player), spot) <= radius;
+// Near the spot and looking at it.
+Boolean IsLookingToInteract(Player player, Vector spot, Number radius = 2.5, Number degrees = 30): IsInInteractRange(player, spot, radius) &&
+    IsInViewAngle(player, spot, degrees);
+// Pressing Interact while near and looking at the spot (a rule condition).
+Boolean IsInteractingWith(Player player, Vector spot, Number radius = 2.5): IsButtonHeld(player, Button.Interact) && IsLookingToInteract(player, spot, radius);
+// How far through a hold that started at holdStart, 0 to 1.
+Number InteractHoldProgress(Number holdStart, Number holdSeconds = 2): Min(1, Max(0, (TotalTimeElapsed() - holdStart) / holdSeconds));
+// The closest living player using the spot (near, looking, holding Interact), or null.
+Player PlayerUsingSpot(Vector spot, Number radius = 2.5): FirstOf(SortedArray(FilteredArray(AllLivingPlayers(Team.All), IsButtonHeld(ArrayElement(), Button.Interact) &&
+    DistanceBetween(EyePosition(ArrayElement()), spot) <= radius && IsInViewAngle(ArrayElement(), spot, 30)), DistanceBetween(ArrayElement(), spot)));
+
+// "Interact  Open the door" floating at the spot, only for players near it and looking at it.
+void ShowInteractPrompt(in Vector spot, in String action, in Number radius = 2.5)
+{
+    CreateInWorldText(FilteredArray(AllPlayers(Team.All), DistanceBetween(EyePosition(ArrayElement()), spot) <= radius && IsInViewAngle(ArrayElement(), spot, 30)),
+        <"<0>  <1>", InputBindingString(Button.Interact), action>, spot + Vector(0, 0.5, 0), 1.3, Clipping.DoNotClip, InworldTextRev.VisibleToPositionAndString,
+        Color.White, Spectators.DefaultVisibility);
+}
+
+// A bar filling while the player holds Interact (pass holdStart, a variable you set when they start holding).
+void ShowInteractHoldBar(in Player player, in Number holdStart, in Number holdSeconds = 2, in String action = "Using")
+{
+    CreateProgressBarHudText(IsButtonHeld(player, Button.Interact) ? player : null, InteractHoldProgress(holdStart, holdSeconds) * 100, action, Location.Top, 5,
+        Color.Yellow, Color.White, ProgressBarHudEvaluation.VisibleToValuesAndColor, Spectators.DefaultVisibility);
+}
+
+// Marks something usable: sparkles and a hand icon over it.
+void MarkInteractableSpot(in Vector spot, in Color color = Color.Yellow)
+{
+    CreateEffect(AllPlayers(Team.All), Effect.Sparkles, color, spot, 0.6, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateIcon(AllPlayers(Team.All), spot + Vector(0, 0.8, 0), Icon.Circle, IconRev.VisibleToPositionAndColor, color, false);
+}

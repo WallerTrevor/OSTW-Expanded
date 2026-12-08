@@ -1,0 +1,85 @@
+import "../physics/collisions.ostw";
+import "../combat/combat.ostw";
+
+// ============================================================================
+//  Bullets: projectiles you simulate yourself, drawn with an effect and moved by a loop of yours: bouncing grenades,
+//  homing missiles, slow visible shots. Keep each one's position, velocity and fire time
+//  in variables, then every stepSeconds: StepBullet(...) and check PlayerHitByBullet / WillBulletHitWall.
+//  (For simple straight shots, abilities/powers.ostw's FireProjectile uses Overwatch's own projectiles.)
+// ============================================================================
+
+// Where it will be after one step (gravity in m/s^2 pulls it down).
+Vector NextBulletPosition(Vector position, Vector velocity, Number stepSeconds = 0.05, Number gravity = 0): position + velocity * stepSeconds -
+    Up() * (0.5 * gravity * stepSeconds * stepSeconds);
+// Its velocity after one step (drag slows it, 0 = none).
+Vector NextBulletVelocity(Vector velocity, Number stepSeconds = 0.05, Number gravity = 0, Number drag = 0): velocity * (1 - drag * stepSeconds) -
+    Up() * (gravity * stepSeconds);
+// It will hit a wall this step.
+Boolean WillBulletHitWall(Vector position, Vector velocity, Number stepSeconds = 0.05): !IsInLineOfSight(position, position + velocity * stepSeconds,
+    BarrierLOS.NoBarriersBlock);
+// Where it hits the wall.
+Vector BulletWallHitPoint(Vector position, Vector velocity, Number stepSeconds = 0.05): RayCastHitPosition(position, position + velocity * stepSeconds,
+    null, AllPlayers(Team.All), false);
+// The player it hits this step (exact hitboxes), or null.
+Player PlayerHitByBullet(Vector position, Vector velocity, Player shooter, Number stepSeconds = 0.05): RayCastHitPlayer(position, position + velocity *
+    stepSeconds, AllPlayers(Team.All), shooter, true);
+// The closest player within radius of it (fat projectiles, explosions on contact), or null.
+Player PlayerNearBullet(Vector position, Player shooter, Number radius = 1): FirstOf(SortedArray(FilteredArray(AllLivingPlayers(Team.All),
+    ArrayElement() != shooter && DistanceBetween(PositionOf(ArrayElement()) + Vector(0, 1, 0), position) <= radius), DistanceBetween(ArrayElement(), position)));
+// Its velocity turned a little toward target (homing missiles; turn 0 to 1 per step).
+Vector HomingVelocity(Vector velocity, Vector position, Vector target, Number turn = 0.15): Normalize(Normalize(velocity) +
+    DirectionTowards(position, target) * turn) * MagnitudeOf(velocity);
+// It's older than lifetime seconds.
+Boolean IsBulletExpired(Number firedAt, Number lifetime = 3): TotalTimeElapsed() - firedAt >= lifetime;
+
+// Fires from the shooter's eyes the way they aim.
+void FireBullet(ref Vector position, ref Vector velocity, ref Number firedAt, in Player shooter, in Number speed = 40)
+{
+    position = EyePosition(shooter) + FacingDirectionOf(shooter) * 0.5;
+    velocity = FacingDirectionOf(shooter) * speed;
+    firedAt = TotalTimeElapsed();
+}
+
+// Moves it one step.
+void StepBullet(ref Vector position, ref Vector velocity, in Number stepSeconds = 0.05, in Number gravity = 0, in Number drag = 0)
+{
+    position = NextBulletPosition(position, velocity, stepSeconds, gravity);
+    velocity = NextBulletVelocity(velocity, stepSeconds, gravity, drag);
+}
+
+// Moves it one step, bouncing off walls and floors (grenades). bounciness 1 = no speed lost.
+void StepBouncingBullet(ref Vector position, ref Vector velocity, in Number stepSeconds = 0.05, in Number gravity = 15, in Number bounciness = 0.6)
+{
+    if (WillBulletHitWall(position, velocity, stepSeconds))
+    {
+        position = BulletWallHitPoint(position, velocity, stepSeconds) - Normalize(velocity) * 0.05;
+        velocity = BouncedVelocity(velocity, RayCastHitNormal(position, position + Normalize(velocity) * 0.5, null, AllPlayers(Team.All), false),
+            bounciness);
+    }
+    else
+    {
+        position = NextBulletPosition(position, velocity, stepSeconds, gravity);
+        velocity = NextBulletVelocity(velocity, stepSeconds, gravity, 0);
+    }
+}
+
+// Moves it one step while turning toward target (homing).
+void StepHomingBullet(ref Vector position, ref Vector velocity, in Vector target, in Number stepSeconds = 0.05, in Number turn = 0.15)
+{
+    velocity = HomingVelocity(velocity, position, target, turn);
+    position = position + velocity * stepSeconds;
+}
+
+// Draws it as a glowing orb that follows your position variable. effectId is a variable of yours.
+void ShowBullet(ref Any effectId, in Vector position, in Color color = Color.Orange, in Number size = 0.25)
+{
+    CreateEffect(AllPlayers(Team.All), Effect.Orb, color, position, size, EffectRev.VisibleToPositionRadiusAndColor);
+    effectId = LastCreatedEntity();
+}
+
+// Removes its orb and explodes, damaging everyone in radius.
+void ExplodeBullet(in Any effectId, in Vector position, in Player shooter, in Number damage = 60, in Number radius = 4)
+{
+    DestroyEffect(effectId);
+    DealBlastDamage(position, radius, damage, shooter);
+}

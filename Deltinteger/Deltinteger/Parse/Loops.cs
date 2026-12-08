@@ -38,7 +38,10 @@ namespace Deltin.Deltinteger.Parse
 
             SemanticsHelper.ExpectNonConstant(parseInfo, whileContext.Condition.Range, Condition.Type());
 
-            Block = parseInfo.SetLoopAllowed(true).GetStatement(scope, whileContext.Statement);
+            var flow = parseInfo.NullFlow ?? new NullFlow();
+            var bodyFlow = flow.Branch(NullSafety.Checks(Condition).WhenTrue);
+            Block = parseInfo.SetLoopAllowed(true).SetNullFlow(bodyFlow).GetStatement(scope, whileContext.Statement);
+            flow.AfterBranch(bodyFlow);
             Path = new PathInfo(Block, whileContext.Range, false);
         }
 
@@ -206,7 +209,10 @@ namespace Deltin.Deltinteger.Parse
             }
 
             // Get the block.
-            Block = parseInfo.SetLoopAllowed(true).GetStatement(varScope, forContext.Block);
+            var flow = parseInfo.NullFlow ?? new NullFlow();
+            var bodyFlow = flow.Branch();
+            Block = parseInfo.SetLoopAllowed(true).SetNullFlow(bodyFlow).GetStatement(varScope, forContext.Block);
+            flow.AfterBranch(bodyFlow);
             // Get the path info.
             Path = new PathInfo(Block, forContext.Range, false);
         }
@@ -369,7 +375,10 @@ namespace Deltin.Deltinteger.Parse
             }
 
             // Get the foreach block.
-            block = parseInfo.SetLoopAllowed(true).GetStatement(varScope, foreachContext.Statement);
+            var flow = parseInfo.NullFlow ?? new NullFlow();
+            var bodyFlow = flow.Branch();
+            block = parseInfo.SetLoopAllowed(true).SetNullFlow(bodyFlow).GetStatement(varScope, foreachContext.Statement);
+            flow.AfterBranch(bodyFlow);
             // Get the path info.
             Path = new PathInfo(block, foreachContext.Range, false);
 

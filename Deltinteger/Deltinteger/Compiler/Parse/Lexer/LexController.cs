@@ -20,6 +20,8 @@ public class LexController
     // State
     readonly LexerStateManager stateManager;
     readonly TokenList tokens;
+    // Reused for every token: a controller matches one token at a time.
+    LexMatcher? matcher;
 
     public LexController(
         ParserSettings parserSettings,
@@ -166,7 +168,10 @@ public class LexController
 
     private Match[]? MatchTokensAtPosition(LexPosition position, LexerContextKind contextKind)
     {
-        var matcher = new LexMatcher(parserSettings, content, vanillaSymbols, contextKind, position);
+        if (matcher is null)
+            matcher = new LexMatcher(parserSettings, content, vanillaSymbols, contextKind, position);
+        else
+            matcher.Reset(contextKind, position);
         return matcher.MatchOne();
     }
 
@@ -194,7 +199,7 @@ public class LexMatcher
     private readonly ParserSettings _settings;
     private readonly string _content;
     private readonly VanillaSymbols _vanillaSymbols;
-    private readonly LexerContextKind _contextKind;
+    private LexerContextKind _contextKind;
     private LexPosition _position;
 
     public LexMatcher(
@@ -207,6 +212,13 @@ public class LexMatcher
         _settings = settings;
         _content = content;
         _vanillaSymbols = vanillaSymbols;
+        _contextKind = contextKind;
+        _position = position;
+    }
+
+    /// <summary>Gets the matcher ready to match a token in another context or position.</summary>
+    public void Reset(LexerContextKind contextKind, LexPosition position)
+    {
         _contextKind = contextKind;
         _position = position;
     }
@@ -233,83 +245,90 @@ public class LexMatcher
             return One(Unknown());
     }
 
-    Match? MatchDefault() => Match(
-        MatchActionComment,
-        MatchNumber,
-        () => MatchSymbol("..", TokenType.Spread),
-        MatchCSymbol,
-        () => MatchSymbol('~', TokenType.Squiggle),
-        () => MatchSymbol("|", TokenType.Pipe),
-        () => MatchSymbol('@', TokenType.At),
-        () => MatchKeyword("is", TokenType.Is),
-        () => MatchKeyword("import", TokenType.Import),
-        () => MatchKeyword("for", TokenType.For),
-        () => MatchKeyword("while", TokenType.While),
-        () => MatchKeyword("foreach", TokenType.Foreach),
-        () => MatchKeyword("in", TokenType.In),
-        () => MatchKeyword("rule", TokenType.Rule),
-        () => MatchKeyword("disabled", TokenType.Disabled),
-        () => MatchKeyword("true", TokenType.True),
-        () => MatchKeyword("false", TokenType.False),
-        () => MatchKeyword("null", TokenType.Null),
-        () => MatchKeyword("if", TokenType.If),
-        () => MatchKeyword("else", TokenType.Else),
-        () => MatchKeyword("break", TokenType.Break),
-        () => MatchKeyword("continue", TokenType.Continue),
-        () => MatchKeyword("return", TokenType.Return),
-        () => MatchKeyword("switch", TokenType.Switch),
-        () => MatchKeyword("case", TokenType.Case),
-        () => MatchKeyword("default", TokenType.Default),
-        () => MatchKeyword("class", TokenType.Class),
-        () => MatchKeyword("struct", TokenType.Struct),
-        () => MatchKeyword("enum", TokenType.Enum),
-        () => MatchKeyword("new", TokenType.New),
-        () => MatchKeyword("delete", TokenType.Delete),
-        () => MatchKeyword("define", TokenType.Define),
-        () => MatchKeyword("void", TokenType.Void),
-        () => MatchKeyword("public", TokenType.Public),
-        () => MatchKeyword("private", TokenType.Private),
-        () => MatchKeyword("protected", TokenType.Protected),
-        () => MatchKeyword("static", TokenType.Static),
-        () => MatchKeyword("override", TokenType.Override),
-        () => MatchKeyword("virtual", TokenType.Virtual),
-        () => MatchKeyword("recursive", TokenType.Recursive),
-        () => MatchKeyword("globalvar", TokenType.GlobalVar),
-        () => MatchKeyword("playervar", TokenType.PlayerVar),
-        () => MatchKeyword("persist", TokenType.Persist),
-        () => MatchKeyword("ref", TokenType.Ref),
-        () => MatchKeyword("this", TokenType.This),
-        () => MatchKeyword("root", TokenType.Root),
-        () => MatchKeyword("async", TokenType.Async),
-        () => MatchKeyword("constructor", TokenType.Constructor),
-        () => MatchKeyword("as", TokenType.As),
-        () => MatchKeyword("type", TokenType.Type),
-        () => MatchKeyword("single", TokenType.Single),
-        () => MatchKeyword("const", TokenType.Const),
-        () => MatchKeyword("json", TokenType.Json),
-        () => MatchKeyword("variables", TokenType.WorkshopVariablesEn),
-        () => MatchKeyword("subroutines", TokenType.WorkshopSubroutinesEn),
-        () => MatchKeyword("settings", TokenType.WorkshopSettingsEn),
-        () => MatchVanillaKeyword(_vanillaSymbols.Variables, TokenType.WorkshopVariables),
-        () => MatchVanillaKeyword(_vanillaSymbols.Variables, TokenType.WorkshopSubroutines),
-        () => MatchVanillaKeyword(_vanillaSymbols.Variables, TokenType.WorkshopSettings),
-        MatchIdentifier,
-        () => MatchString());
+    Match? MatchDefault() => Match(DefaultMatchers);
 
-    Match[]? MatchWorkshopContext() =>
-        MatchMany(
-            () => One(MatchNumber()),
-            () => One(MatchCSymbol()),
-            () => One(MatchString()),
-            () => One(MatchVanillaKeyword(_vanillaSymbols.AllTeams, TokenType.AllTeams)),
-            () => One(MatchVanillaKeyword(_vanillaSymbols.Team1, TokenType.Team1)),
-            () => One(MatchVanillaKeyword(_vanillaSymbols.Team2, TokenType.Team2)),
-            () => MatchVanillaConstantWithDisabledMoniker(_vanillaSymbols.ScriptSymbols),
-            () => One(MatchVanillaKeyword(_vanillaSymbols.Actions, TokenType.WorkshopActions)),
-            () => One(MatchVanillaKeyword(_vanillaSymbols.Conditions, TokenType.WorkshopConditions)),
-            () => One(MatchVanillaKeyword(_vanillaSymbols.Event, TokenType.WorkshopEvent)),
-            () => One(MatchVanillaKeyword(VanillaInfo.LowercaseDisabled, TokenType.DisabledWorkshopItem)),
-            () => One(MatchVanillaSymbol()));
+    // Built once: the matchers are tried in this order for every token.
+    static readonly Func<LexMatcher, Match?>[] DefaultMatchers = {
+        matcher => matcher.MatchActionComment(),
+        matcher => matcher.MatchNumber(),
+        matcher => matcher.MatchSymbol("..", TokenType.Spread),
+        matcher => matcher.MatchCSymbol(),
+        matcher => matcher.MatchSymbol('~', TokenType.Squiggle),
+        matcher => matcher.MatchSymbol("|", TokenType.Pipe),
+        matcher => matcher.MatchSymbol('@', TokenType.At),
+        matcher => matcher.MatchKeyword("is", TokenType.Is),
+        matcher => matcher.MatchKeyword("import", TokenType.Import),
+        matcher => matcher.MatchKeyword("for", TokenType.For),
+        matcher => matcher.MatchKeyword("while", TokenType.While),
+        matcher => matcher.MatchKeyword("foreach", TokenType.Foreach),
+        matcher => matcher.MatchKeyword("in", TokenType.In),
+        matcher => matcher.MatchKeyword("rule", TokenType.Rule),
+        matcher => matcher.MatchKeyword("disabled", TokenType.Disabled),
+        matcher => matcher.MatchKeyword("true", TokenType.True),
+        matcher => matcher.MatchKeyword("false", TokenType.False),
+        matcher => matcher.MatchKeyword("null", TokenType.Null),
+        matcher => matcher.MatchKeyword("if", TokenType.If),
+        matcher => matcher.MatchKeyword("else", TokenType.Else),
+        matcher => matcher.MatchKeyword("break", TokenType.Break),
+        matcher => matcher.MatchKeyword("continue", TokenType.Continue),
+        matcher => matcher.MatchKeyword("return", TokenType.Return),
+        matcher => matcher.MatchKeyword("switch", TokenType.Switch),
+        matcher => matcher.MatchKeyword("case", TokenType.Case),
+        matcher => matcher.MatchKeyword("default", TokenType.Default),
+        matcher => matcher.MatchKeyword("class", TokenType.Class),
+        matcher => matcher.MatchKeyword("struct", TokenType.Struct),
+        matcher => matcher.MatchKeyword("enum", TokenType.Enum),
+        matcher => matcher.MatchKeyword("new", TokenType.New),
+        matcher => matcher.MatchKeyword("delete", TokenType.Delete),
+        matcher => matcher.MatchKeyword("define", TokenType.Define),
+        matcher => matcher.MatchKeyword("void", TokenType.Void),
+        matcher => matcher.MatchKeyword("public", TokenType.Public),
+        matcher => matcher.MatchKeyword("private", TokenType.Private),
+        matcher => matcher.MatchKeyword("protected", TokenType.Protected),
+        matcher => matcher.MatchKeyword("static", TokenType.Static),
+        matcher => matcher.MatchKeyword("override", TokenType.Override),
+        matcher => matcher.MatchKeyword("virtual", TokenType.Virtual),
+        matcher => matcher.MatchKeyword("recursive", TokenType.Recursive),
+        matcher => matcher.MatchKeyword("globalvar", TokenType.GlobalVar),
+        matcher => matcher.MatchKeyword("playervar", TokenType.PlayerVar),
+        matcher => matcher.MatchKeyword("persist", TokenType.Persist),
+        matcher => matcher.MatchKeyword("ref", TokenType.Ref),
+        matcher => matcher.MatchKeyword("this", TokenType.This),
+        matcher => matcher.MatchKeyword("root", TokenType.Root),
+        matcher => matcher.MatchKeyword("async", TokenType.Async),
+        matcher => matcher.MatchKeyword("constructor", TokenType.Constructor),
+        matcher => matcher.MatchKeyword("as", TokenType.As),
+        matcher => matcher.MatchKeyword("type", TokenType.Type),
+        matcher => matcher.MatchKeyword("single", TokenType.Single),
+        matcher => matcher.MatchKeyword("const", TokenType.Const),
+        matcher => matcher.MatchKeyword("json", TokenType.Json),
+        matcher => matcher.MatchKeyword("variables", TokenType.WorkshopVariablesEn),
+        matcher => matcher.MatchKeyword("subroutines", TokenType.WorkshopSubroutinesEn),
+        matcher => matcher.MatchKeyword("settings", TokenType.WorkshopSettingsEn),
+        matcher => matcher.MatchVanillaKeyword(matcher._vanillaSymbols.Variables, TokenType.WorkshopVariables),
+        matcher => matcher.MatchVanillaKeyword(matcher._vanillaSymbols.Variables, TokenType.WorkshopSubroutines),
+        matcher => matcher.MatchVanillaKeyword(matcher._vanillaSymbols.Variables, TokenType.WorkshopSettings),
+        matcher => matcher.MatchIdentifier(),
+        matcher => matcher.MatchString()
+    };
+
+    Match[]? MatchWorkshopContext() => MatchMany(WorkshopContextMatchers);
+
+    // Built once: the matchers are tried in this order for every token.
+    static readonly Func<LexMatcher, Match[]?>[] WorkshopContextMatchers = {
+        matcher => One(matcher.MatchNumber()),
+        matcher => One(matcher.MatchCSymbol()),
+        matcher => One(matcher.MatchString()),
+        matcher => One(matcher.MatchVanillaKeyword(matcher._vanillaSymbols.AllTeams, TokenType.AllTeams)),
+        matcher => One(matcher.MatchVanillaKeyword(matcher._vanillaSymbols.Team1, TokenType.Team1)),
+        matcher => One(matcher.MatchVanillaKeyword(matcher._vanillaSymbols.Team2, TokenType.Team2)),
+        matcher => matcher.MatchVanillaConstantWithDisabledMoniker(matcher._vanillaSymbols.ScriptSymbols),
+        matcher => One(matcher.MatchVanillaKeyword(matcher._vanillaSymbols.Actions, TokenType.WorkshopActions)),
+        matcher => One(matcher.MatchVanillaKeyword(matcher._vanillaSymbols.Conditions, TokenType.WorkshopConditions)),
+        matcher => One(matcher.MatchVanillaKeyword(matcher._vanillaSymbols.Event, TokenType.WorkshopEvent)),
+        matcher => One(matcher.MatchVanillaKeyword(VanillaInfo.LowercaseDisabled, TokenType.DisabledWorkshopItem)),
+        matcher => One(matcher.MatchVanillaSymbol())
+    };
 
     Match[]? MatchLobbySettingsContext()
     {
@@ -317,52 +336,59 @@ public class LexMatcher
         if (disabledSettingMatch is not null)
             return disabledSettingMatch;
 
-        var match = Match(
-            MatchNumber,
-            () => MatchString(),
-            MatchCSymbol,
-            MatchVanillaSymbol
-        );
+        var match = Match(LobbySettingsMatchers);
         return One(match);
     }
 
-    Match? MatchCSymbol() => Match(
-        () => MatchSymbol('{', TokenType.CurlyBracket_Open),
-        () => MatchSymbol('}', TokenType.CurlyBracket_Close),
-        () => MatchSymbol('(', TokenType.Parentheses_Open),
-        () => MatchSymbol(')', TokenType.Parentheses_Close),
-        () => MatchSymbol('[', TokenType.SquareBracket_Open),
-        () => MatchSymbol(']', TokenType.SquareBracket_Close),
-        () => MatchSymbol(':', TokenType.Colon),
-        () => MatchSymbol('?', TokenType.QuestionMark),
-        () => MatchSymbol(';', TokenType.Semicolon),
-        () => MatchSymbol('.', TokenType.Dot),
-        () => MatchSymbol("=>", TokenType.Arrow),
-        () => MatchSymbol("!=", TokenType.NotEqual),
-        () => MatchSymbol("==", TokenType.EqualEqual),
-        () => MatchSymbol("<=", TokenType.LessThanOrEqual),
-        () => MatchSymbol(">=", TokenType.GreaterThanOrEqual),
-        () => MatchSymbol('!', TokenType.Exclamation),
-        () => MatchSymbol("^=", TokenType.HatEqual),
-        () => MatchSymbol("*=", TokenType.MultiplyEqual),
-        () => MatchSymbol("/=", TokenType.DivideEqual),
-        () => MatchSymbol("%=", TokenType.ModuloEqual),
-        () => MatchSymbol("+=", TokenType.AddEqual),
-        () => MatchSymbol("-=", TokenType.SubtractEqual),
-        () => MatchSymbol('=', TokenType.Equal),
-        () => MatchSymbol('<', TokenType.LessThan),
-        () => MatchSymbol('>', TokenType.GreaterThan),
-        () => MatchSymbol(',', TokenType.Comma),
-        () => MatchSymbol('^', TokenType.Hat),
-        () => MatchSymbol('*', TokenType.Multiply),
-        () => MatchSymbol('/', TokenType.Divide),
-        () => MatchSymbol('%', TokenType.Modulo),
-        () => MatchSymbol("++", TokenType.PlusPlus),
-        () => MatchSymbol('+', TokenType.Add),
-        () => MatchSymbol("--", TokenType.MinusMinus),
-        () => MatchSymbol('-', TokenType.Subtract),
-        () => MatchSymbol("&&", TokenType.And),
-        () => MatchSymbol("||", TokenType.Or));
+    static readonly Func<LexMatcher, Match?>[] LobbySettingsMatchers = {
+        matcher => matcher.MatchNumber(),
+        matcher => matcher.MatchString(),
+        matcher => matcher.MatchCSymbol(),
+        matcher => matcher.MatchVanillaSymbol()
+    };
+
+    Match? MatchCSymbol() => Match(CSymbolMatchers);
+
+    // Built once: the matchers are tried in this order for every token.
+    static readonly Func<LexMatcher, Match?>[] CSymbolMatchers = {
+        matcher => matcher.MatchSymbol('{', TokenType.CurlyBracket_Open),
+        matcher => matcher.MatchSymbol('}', TokenType.CurlyBracket_Close),
+        matcher => matcher.MatchSymbol('(', TokenType.Parentheses_Open),
+        matcher => matcher.MatchSymbol(')', TokenType.Parentheses_Close),
+        matcher => matcher.MatchSymbol('[', TokenType.SquareBracket_Open),
+        matcher => matcher.MatchSymbol(']', TokenType.SquareBracket_Close),
+        matcher => matcher.MatchSymbol(':', TokenType.Colon),
+        matcher => matcher.MatchSymbol("??", TokenType.NullCoalesce),
+        matcher => matcher.MatchSymbol('?', TokenType.QuestionMark),
+        matcher => matcher.MatchSymbol(';', TokenType.Semicolon),
+        matcher => matcher.MatchSymbol('.', TokenType.Dot),
+        matcher => matcher.MatchSymbol("=>", TokenType.Arrow),
+        matcher => matcher.MatchSymbol("!=", TokenType.NotEqual),
+        matcher => matcher.MatchSymbol("==", TokenType.EqualEqual),
+        matcher => matcher.MatchSymbol("<=", TokenType.LessThanOrEqual),
+        matcher => matcher.MatchSymbol(">=", TokenType.GreaterThanOrEqual),
+        matcher => matcher.MatchSymbol('!', TokenType.Exclamation),
+        matcher => matcher.MatchSymbol("^=", TokenType.HatEqual),
+        matcher => matcher.MatchSymbol("*=", TokenType.MultiplyEqual),
+        matcher => matcher.MatchSymbol("/=", TokenType.DivideEqual),
+        matcher => matcher.MatchSymbol("%=", TokenType.ModuloEqual),
+        matcher => matcher.MatchSymbol("+=", TokenType.AddEqual),
+        matcher => matcher.MatchSymbol("-=", TokenType.SubtractEqual),
+        matcher => matcher.MatchSymbol('=', TokenType.Equal),
+        matcher => matcher.MatchSymbol('<', TokenType.LessThan),
+        matcher => matcher.MatchSymbol('>', TokenType.GreaterThan),
+        matcher => matcher.MatchSymbol(',', TokenType.Comma),
+        matcher => matcher.MatchSymbol('^', TokenType.Hat),
+        matcher => matcher.MatchSymbol('*', TokenType.Multiply),
+        matcher => matcher.MatchSymbol('/', TokenType.Divide),
+        matcher => matcher.MatchSymbol('%', TokenType.Modulo),
+        matcher => matcher.MatchSymbol("++", TokenType.PlusPlus),
+        matcher => matcher.MatchSymbol('+', TokenType.Add),
+        matcher => matcher.MatchSymbol("--", TokenType.MinusMinus),
+        matcher => matcher.MatchSymbol('-', TokenType.Subtract),
+        matcher => matcher.MatchSymbol("&&", TokenType.And),
+        matcher => matcher.MatchSymbol("||", TokenType.Or)
+    };
 
     static Match[]? One(Match? match) => match is null ? null : new[] { match.Value };
 
@@ -371,6 +397,28 @@ public class LexMatcher
         foreach (var match in matchers)
         {
             var m = match();
+            if (m is not null)
+                return m;
+        }
+        return null;
+    }
+
+    Match? Match(Func<LexMatcher, Match?>[] matchers)
+    {
+        foreach (var match in matchers)
+        {
+            var m = match(this);
+            if (m is not null)
+                return m;
+        }
+        return null;
+    }
+
+    Match[]? MatchMany(Func<LexMatcher, Match[]?>[] matchers)
+    {
+        foreach (var match in matchers)
+        {
+            var m = match(this);
             if (m is not null)
                 return m;
         }
@@ -389,6 +437,16 @@ public class LexMatcher
     }
 
     private LexScanner MakeScanner(LexPosition? position = default) => new(position ?? _position, _content);
+
+    /// <summary>Whether the character at the current position is the given one.</summary>
+    bool IsAt(char character) => _position.Index < _content.Length && _content[_position.Index] == character;
+
+    /// <summary>Whether the character at the current position is one of the given ones.</summary>
+    bool IsAtAny(char[] characters) => _position.Index < _content.Length && characters.Contains(_content[_position.Index]);
+
+    /// <summary>Whether the text at the current position starts with the given text.</summary>
+    bool IsAtText(string text) => text.Length == 0 ||
+        (_position.Index + text.Length <= _content.Length && string.CompareOrdinal(_content, _position.Index, text, 0, text.Length) == 0);
     private WhitespaceLexScanner MakeWsLexScanner(LexPosition? position = default) => new(position ?? _position, _content);
 
     // * Matchers *
@@ -399,6 +457,8 @@ public class LexMatcher
     /// <returns>Whether the keyword was matched.</returns>
     Match? MatchKeyword(string keyword, TokenType tokenType)
     {
+        if (!IsAtText(keyword))
+            return null;
         LexScanner scanner = MakeScanner();
         if (scanner.Match(keyword) && !scanner.AtIdentifierChar())
         {
@@ -411,6 +471,8 @@ public class LexMatcher
     /// <returns>Whether a symbol was matched.</returns>
     Match? MatchSymbol(string symbol, TokenType tokenType)
     {
+        if (!IsAtText(symbol))
+            return null;
         LexScanner scanner = MakeScanner();
         if (scanner.Match(symbol))
         {
@@ -423,6 +485,8 @@ public class LexMatcher
     /// <returns>Whether a symbol was matched.</returns>
     Match? MatchSymbol(char symbol, TokenType tokenType)
     {
+        if (!IsAt(symbol))
+            return null;
         LexScanner scanner = MakeScanner();
         if (scanner.Match(symbol))
         {
@@ -435,6 +499,8 @@ public class LexMatcher
     /// <returns>Whether an identifier was matched.</returns>
     Match? MatchIdentifier()
     {
+        if (!IsAtAny(CharData.IdentifierCharacters))
+            return null;
         LexScanner scanner = MakeScanner();
 
         // Advance while the current character is an identifier.
@@ -448,6 +514,9 @@ public class LexMatcher
     /// <returns>Whether a string was matched.</returns>
     Match? MatchString(bool continueInterpolatedString = false, bool single = false)
     {
+        // A new string starts with $, ' or ".
+        if (!continueInterpolatedString && !IsAt('$') && !IsAt('\'') && !IsAt('"'))
+            return null;
         LexScanner scanner = MakeScanner();
 
         // Interpolated string.
@@ -502,6 +571,9 @@ public class LexMatcher
     /// <returns>Whether a number was matched.</returns>
     Match? MatchNumber()
     {
+        // A number starts with a digit or a decimal point.
+        if (!IsAtAny(CharData.NumericalCharacters) && !IsAt('.'))
+            return null;
         LexScanner scanner = MakeScanner();
 
         // Get the number.
@@ -538,6 +610,7 @@ public class LexMatcher
 
     Match? MatchActionComment()
     {
+        if (!IsAt('#')) return null;
         LexScanner scanner = MakeScanner();
         // Action comment.
         if (!scanner.At('#')) return null;
@@ -552,6 +625,7 @@ public class LexMatcher
 
     Match? MatchLineComment(LexScanner? scanner = null)
     {
+        if (scanner is null && !IsAt('/')) return null;
         scanner ??= MakeScanner();
         if (!scanner.At('/') || !scanner.At('/', 1)) return null;
 
@@ -567,6 +641,7 @@ public class LexMatcher
 
     Match? MatchBlockComment(LexScanner? scanner = null)
     {
+        if (scanner is null && !IsAt('/')) return null;
         scanner ??= MakeScanner();
         if (!scanner.At('/') || !scanner.At('*', 1)) return null;
 
@@ -724,6 +799,9 @@ public class LexMatcher
     /// <summary>Skips whitespace.</summary>
     LexPosition Skip(LexScanner? scanner = default)
     {
+        // Nothing to skip unless the text continues with whitespace or a comment.
+        if (scanner is null && !IsAtAny(CharData.WhitespaceCharacters) && !IsAt('/'))
+            return _position;
         scanner ??= MakeScanner();
 
         do

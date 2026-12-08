@@ -1,0 +1,154 @@
+import "../math/math.ostw";
+import "../math/random.ostw";
+import "../arrays/arrays.ostw";
+import "../vectors/vectors.ostw";
+
+// ============================================================================
+//  Neural networks: small feed-forward networks that run in the workshop and can learn while the game runs,
+//  by training on examples (backpropagation) or by evolving (copy the best bot's weights with small mutations).
+//  A layer has up to 8 inputs and up to 8 neurons. Its weights are one flat array with 8 slots per neuron:
+//  the weight from input i into neuron n is at n * 8 + i (slots past your input count are simply unused).
+//  Biases are one number per neuron. A network is 2 layers: inputs -> hidden (tanh) -> outputs (tanh, -1 to 1).
+//      hiddenWeights = RandomWeights(6);  hiddenBiases = ZerosArray(6);      (6 hidden neurons)
+//      outputWeights = RandomWeights(3);  outputBiases = ZerosArray(3);      (3 outputs)
+//      RunNetwork(hidden, outputs, inputs, hiddenWeights, hiddenBiases, outputWeights, outputBiases);
+//  Pass variables as the arrays: the workshop can't put one array function inside another.
+//  tools/neural_train.py trains the same networks outside the game and prints the weights to paste in.
+// ============================================================================
+
+// ---------- Activations ----------
+
+// S-curve from 0 to 1 (probabilities, on/off decisions).
+Number Sigmoid(Number x): 1 / (1 + 2.718282 ^ (0 - x));
+// S-curve from -1 to 1 (the usual choice for hidden layers and signed outputs).
+Number Tanh(Number x): 2 / (1 + 2.718282 ^ (-2 * x)) - 1;
+// 0 below zero, x above (fast, but only for hidden layers).
+Number Relu(Number x): Max(0, x);
+// ReLU that lets a little through below zero, so neurons can't get stuck at 0.
+Number LeakyRelu(Number x, Number leak = 0.01): Max(x * leak, x);
+// A cheap S-curve from -1 to 1 without powers.
+Number Softsign(Number x): x / (1 + AbsoluteValue(x));
+// How steep each activation is at output y (used in training).
+Number SigmoidSlope(Number y): y * (1 - y);
+Number TanhSlope(Number y): 1 - y * y;
+Number ReluSlope(Number y): y > 0 ? 1 : 0;
+
+// ---------- Layers ----------
+
+// One neuron's weighted sum before its activation: its 8 weights times the inputs, plus bias.
+Number NeuronWeightedSum(Number[] inputs, Number[] weights, Number neuron, Number bias): bias + weights[neuron * 8] * inputs[0] +
+    weights[neuron * 8 + 1] * inputs[1] + weights[neuron * 8 + 2] * inputs[2] + weights[neuron * 8 + 3] * inputs[3] +
+    weights[neuron * 8 + 4] * inputs[4] + weights[neuron * 8 + 5] * inputs[5] + weights[neuron * 8 + 6] * inputs[6] +
+    weights[neuron * 8 + 7] * inputs[7];
+// A tanh layer's outputs (one per bias).
+Number[] TanhLayer(Number[] inputs, Number[] weights, Number[] biases): MappedArray(biases, Tanh(NeuronWeightedSum(inputs, weights,
+    CurrentArrayIndex(), ArrayElement())));
+// A sigmoid layer's outputs (0 to 1).
+Number[] SigmoidLayer(Number[] inputs, Number[] weights, Number[] biases): MappedArray(biases, Sigmoid(NeuronWeightedSum(inputs, weights,
+    CurrentArrayIndex(), ArrayElement())));
+// A ReLU layer's outputs.
+Number[] ReluLayer(Number[] inputs, Number[] weights, Number[] biases): MappedArray(biases, Max(0, NeuronWeightedSum(inputs, weights,
+    CurrentArrayIndex(), ArrayElement())));
+// A layer with no activation (raw scores).
+Number[] LinearLayer(Number[] inputs, Number[] weights, Number[] biases): MappedArray(biases, NeuronWeightedSum(inputs, weights,
+    CurrentArrayIndex(), ArrayElement()));
+// Runs the 2-layer network: hidden and outputs are variables of yours that receive each layer's results.
+void RunNetwork(ref Number[] hidden, ref Number[] outputs, in Number[] inputs, in Number[] hiddenWeights, in Number[] hiddenBiases,
+    in Number[] outputWeights, in Number[] outputBiases)
+{
+    hidden = TanhLayer(inputs, hiddenWeights, hiddenBiases);
+    outputs = TanhLayer(hidden, outputWeights, outputBiases);
+}
+
+// ---------- Making and reading networks ----------
+
+// Random starting weights for a layer of neurons (up to 8): neurons * 8 numbers between -scale and scale.
+Number[] RandomWeights(Number neurons, Number scale = 1): MappedArray(IndexArray(neurons * 8), RandomReal(0 - scale, scale));
+// count zeros (starting biases).
+Number[] ZerosArray(Number count): MappedArray(IndexArray(count), 0);
+// Which output is biggest (the action the network picks).
+Number BestOutput(Number[] outputs): IndexOfArrayValue(outputs, MaxInArray(outputs));
+// How wrong the outputs are: the average squared difference from targets (up to 8 values; 0 = perfect).
+Number NetworkError(Number[] outputs, Number[] targets): ((outputs[0] - targets[0]) * (outputs[0] - targets[0]) + (outputs[1] - targets[1]) *
+    (outputs[1] - targets[1]) + (outputs[2] - targets[2]) * (outputs[2] - targets[2]) + (outputs[3] - targets[3]) * (outputs[3] - targets[3]) +
+    (outputs[4] - targets[4]) * (outputs[4] - targets[4]) + (outputs[5] - targets[5]) * (outputs[5] - targets[5]) + (outputs[6] - targets[6]) *
+    (outputs[6] - targets[6]) + (outputs[7] - targets[7]) * (outputs[7] - targets[7])) / Max(1, CountOf(outputs));
+// A reading squeezed into -1 to 1 from its usual range (networks learn best from small inputs).
+Number ScaledInput(Number value, Number low, Number high): Clamp((value - low) / (high - low) * 2 - 1, -1, 1);
+
+// ---------- Learning from examples (backpropagation) ----------
+
+// What the hidden neuron input gets blamed for: the output errors sent back through its weights.
+Number BackpropSum(Number[] outputWeights, Number[] outputErrors, Number input): outputWeights[input] * outputErrors[0] +
+    outputWeights[8 + input] * outputErrors[1] + outputWeights[16 + input] * outputErrors[2] + outputWeights[24 + input] * outputErrors[3] +
+    outputWeights[32 + input] * outputErrors[4] + outputWeights[40 + input] * outputErrors[5] + outputWeights[48 + input] * outputErrors[6] +
+    outputWeights[56 + input] * outputErrors[7];
+// Trains the 2-layer network on one example: nudges every weight so the outputs for inputs move toward targets (-1 to 1).
+// rate is how big the nudge is (0.05 to 0.5; 0.2 suits most). hidden, outputs, hiddenErrors and outputErrors are working variables of yours.
+// Repeat over many examples (and many times); NetworkError shows how it's going.
+void TrainNetwork(ref Number[] hidden, ref Number[] outputs, ref Number[] hiddenErrors, ref Number[] outputErrors, ref Number[] hiddenWeights,
+    ref Number[] hiddenBiases, ref Number[] outputWeights, ref Number[] outputBiases, in Number[] inputs, in Number[] targets, in Number rate = 0.2)
+{
+    hidden = TanhLayer(inputs, hiddenWeights, hiddenBiases);
+    outputs = TanhLayer(hidden, outputWeights, outputBiases);
+    outputErrors = MappedArray(outputs, (targets[CurrentArrayIndex()] - ArrayElement()) * (1 - ArrayElement() * ArrayElement()));
+    hiddenErrors = MappedArray(hidden, BackpropSum(outputWeights, outputErrors, CurrentArrayIndex()) * (1 - ArrayElement() * ArrayElement()));
+    outputWeights = MappedArray(outputWeights, ArrayElement() + rate * outputErrors[RoundToInteger(CurrentArrayIndex() / 8, Rounding.Down)] *
+        hidden[CurrentArrayIndex() % 8]);
+    outputBiases = MappedArray(outputBiases, ArrayElement() + rate * outputErrors[CurrentArrayIndex()]);
+    hiddenWeights = MappedArray(hiddenWeights, ArrayElement() + rate * hiddenErrors[RoundToInteger(CurrentArrayIndex() / 8, Rounding.Down)] *
+        inputs[CurrentArrayIndex() % 8]);
+    hiddenBiases = MappedArray(hiddenBiases, ArrayElement() + rate * hiddenErrors[CurrentArrayIndex()]);
+}
+// Trains a single tanh layer on one example (cheaper; learns simpler things). outputs and errors are working variables of yours.
+void TrainLayer(ref Number[] outputs, ref Number[] errors, ref Number[] weights, ref Number[] biases, in Number[] inputs, in Number[] targets,
+    in Number rate = 0.2)
+{
+    outputs = TanhLayer(inputs, weights, biases);
+    errors = MappedArray(outputs, (targets[CurrentArrayIndex()] - ArrayElement()) * (1 - ArrayElement() * ArrayElement()));
+    weights = MappedArray(weights, ArrayElement() + rate * errors[RoundToInteger(CurrentArrayIndex() / 8, Rounding.Down)] * inputs[CurrentArrayIndex() % 8]);
+    biases = MappedArray(biases, ArrayElement() + rate * errors[CurrentArrayIndex()]);
+}
+
+// ---------- Learning by evolving ----------
+
+// The weights with some of them nudged: each changes with mutationChance percent, by up to amount either way.
+// Give the next bot (or the next round) a mutated copy of the best one's weights.
+Number[] MutatedWeights(Number[] weights, Number amount = 0.3, Number mutationChance = 20): MappedArray(weights, RandomChance(mutationChance) ?
+    ArrayElement() + RandomReal(0 - amount, amount) : ArrayElement());
+// Each weight from one parent or the other at random (breeding two good bots).
+Number[] CrossedWeights(Number[] parentA, Number[] parentB): MappedArray(parentA, RandomInteger(0, 1) == 0 ? ArrayElement() : parentB[CurrentArrayIndex()]);
+// Every weight t of the way from a to b (0.5 = halfway).
+Number[] BlendedWeights(Number[] a, Number[] b, Number t = 0.5): MappedArray(a, ArrayElement() + (b[CurrentArrayIndex()] - ArrayElement()) * t);
+
+// ---------- Bots driven by a network ----------
+
+// 8 inputs a fighting bot can learn from, each -1 to 1 or 0 to 1: distance to target, target to the right (+) or left (-),
+// how well it's aiming at the target, height difference, its own health, the target's health, whether it sees the target,
+// and how well the target is aiming at it.
+Number[] BotSenses(Player bot, Player target): [Min(1, DistanceBetween(bot, target) / 40), DotProduct(DirectionTowards(EyePosition(bot),
+    EyePosition(target)), RightOf(FacingDirectionOf(bot))), DotProduct(FacingDirectionOf(bot), DirectionTowards(EyePosition(bot), EyePosition(target))),
+    Clamp((YOf(PositionOf(target)) - YOf(PositionOf(bot))) / 10, -1, 1), NormalizedHealth(bot), NormalizedHealth(target),
+    IsInLineOfSight(EyePosition(bot), EyePosition(target), BarrierLOS.NoBarriersBlock) ? 1 : 0, DotProduct(FacingDirectionOf(target),
+    DirectionTowards(EyePosition(target), EyePosition(bot)))];
+// Moves a bot from network outputs (-1 to 1): outputs[0] toward (+) or away from (-) the target, outputs[1] strafe right (+) or left (-),
+// outputs[2] above 0 shoots, outputs[3] above 0.5 jumps. Keeps it facing the target. Call it every 0.1 to 0.25 seconds.
+void ActOnNetworkOutputs(in Player bot, in Player target, in Number[] outputs)
+{
+    StartFacing(bot, DirectionTowards(EyePosition(bot), EyePosition(target)), 400, Relative.ToWorld, FacingRev.DirectionAndTurnRate);
+    StartThrottleInDirection(bot, FlatDirectionTowards(PositionOf(bot), PositionOf(target)) * outputs[0] + RightOf(FacingDirectionOf(bot)) *
+        outputs[1], Min(1, AbsoluteValue(outputs[0]) + AbsoluteValue(outputs[1])), Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle,
+        ThrottleRev.None);
+    if (outputs[2] > 0)
+    {
+        StartHoldingButton(bot, Button.PrimaryFire);
+    }
+    else
+    {
+        StopHoldingButton(bot, Button.PrimaryFire);
+    }
+    if (outputs[3] > 0.5 && IsOnGround(bot))
+    {
+        PressButton(bot, Button.Jump);
+    }
+}

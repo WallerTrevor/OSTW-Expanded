@@ -1,0 +1,52 @@
+import "base1024.ostw";
+
+// ============================================================================
+//  Tenths: 0.1 accuracy.  Best for most map positions.
+//  Vectors: 5 characters each, 25 per string, -3276.8 to 3276.7 per axis.
+//  Numbers: 2 characters each, 64 per string, -52428.8 to 52428.7.
+//  Make the data with:  python3 encode_base1024.py 0.1 vectors "Vector(1, 2, 3), Vector(4, 5, 6)"
+//                  or:  python3 encode_base1024.py 0.1 numbers "1, 2.5, -3"
+//  table is your stored Base1024Table() variable (see base1024.ostw). index starts at 0.
+// ============================================================================
+
+// The vector at index.
+Vector TenthVectorAt(String table, String[] data, Number index): Vector(
+    (Base1024Digit(table, data[RoundDown(index / 25)], index % 25 * 5 + 0) * 64 + RoundDown(Base1024Digit(table, data[RoundDown(index / 25)], index % 25 * 5 + 1) / 16) - 32768) / 10,
+    ((Base1024Digit(table, data[RoundDown(index / 25)], index % 25 * 5 + 1) % 16) * 4096 + Base1024Digit(table, data[RoundDown(index / 25)], index % 25 * 5 + 2) * 4 + RoundDown(Base1024Digit(table, data[RoundDown(index / 25)], index % 25 * 5 + 3) / 256) - 32768) / 10,
+    ((Base1024Digit(table, data[RoundDown(index / 25)], index % 25 * 5 + 3) % 256) * 256 + RoundDown(Base1024Digit(table, data[RoundDown(index / 25)], index % 25 * 5 + 4) / 4) - 32768) / 10);
+// How many vectors the data holds.
+Number NumberOfTenthVectors(String[] data): Base1024ItemCount(data, 25, 5);
+
+// The number at index.
+Number TenthNumberAt(String table, String[] data, Number index): (Base1024Pair(table, data[RoundDown(index / 64)], index % 64 * 2) - 524288) / 10;
+// How many numbers the data holds.
+Number NumberOfTenthNumbers(String[] data): Base1024ItemCount(data, 64, 2);
+
+// Decodes every vector into output (a variable you own), using counter (another variable) for the loop.
+// Pauses a tick every 25 vectors so big data doesn't spike the server.
+void DecodeTenthVectors(ref Vector[] output, ref Number counter, in String table, in String[] data)
+{
+    output = [];
+    for (counter = 0; NumberOfTenthVectors(data); 1)
+    {
+        output[counter] = TenthVectorAt(table, data, counter);
+        if (counter % 25 == 24)
+        {
+            MinWait();
+        }
+    }
+}
+
+// Decodes every number into output, the same way.
+void DecodeTenthNumbers(ref Number[] output, ref Number counter, in String table, in String[] data)
+{
+    output = [];
+    for (counter = 0; NumberOfTenthNumbers(data); 1)
+    {
+        output[counter] = TenthNumberAt(table, data, counter);
+        if (counter % 25 == 24)
+        {
+            MinWait();
+        }
+    }
+}

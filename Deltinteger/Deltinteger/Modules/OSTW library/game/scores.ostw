@@ -1,0 +1,53 @@
+import "../hud/text.ostw";
+
+// ============================================================================
+//  Scores: leaders, ranks, ties, score-to-win checks and score text, for players and teams.
+// ============================================================================
+
+// Players sorted from the highest score to the lowest.
+Player[] ScoreRanking(Player[] players = AllPlayers(Team.All)): SortedArray(players, -ScoreOf(ArrayElement()));
+// The player with the highest score.
+Player LeadingPlayer(Player[] players = AllPlayers(Team.All)): FirstOf(ScoreRanking(players));
+// The highest score.
+Number HighestScore(Player[] players = AllPlayers(Team.All)): ScoreOf(FirstOf(ScoreRanking(players)));
+// The player's place: 1 = first (players tied share a place).
+Number ScoreRankOf(Player player, Player[] players = AllPlayers(Team.All)): CountOf(FilteredArray(players, ScoreOf(ArrayElement()) > ScoreOf(player))) + 1;
+// "1st", "2nd"... for the player.
+String ScoreRankText(Player player, Player[] players = AllPlayers(Team.All)): OrdinalText(ScoreRankOf(player, players));
+// Two or more players share the top score.
+Boolean IsTiedForFirst(Player[] players = AllPlayers(Team.All)): CountOf(players) > 1 &&
+    ScoreOf(ScoreRanking(players)[0]) == ScoreOf(ScoreRanking(players)[1]);
+// Someone has reached target points.
+Boolean HasAnyoneReachedScore(Number target, Player[] players = AllPlayers(Team.All)): IsTrueForAny(players, ScoreOf(ArrayElement()) >= target);
+// "Name  12".
+String ScoreLine(Player player): <"<0>  <1>", player, ScoreOf(player)>;
+
+// The team ahead (Team.All when tied).
+Team LeadingTeam(): TeamScore(Team.Team1) > TeamScore(Team.Team2) ? Team.Team1 : (TeamScore(Team.Team2) > TeamScore(Team.Team1) ? Team.Team2 : Team.All);
+// A team has reached target points.
+Boolean HasTeamReachedScore(Number target): TeamScore(Team.Team1) >= target || TeamScore(Team.Team2) >= target;
+// How many points apart the teams are.
+Number TeamScoreGap(): AbsoluteValue(TeamScore(Team.Team1) - TeamScore(Team.Team2));
+// "3 - 2".
+String TeamScoresText(): <"<0> - <1>", TeamScore(Team.Team1), TeamScore(Team.Team2)>;
+
+// Adds points to a player and shows "+1" to them.
+void AddScore(in Player player, in Number points = 1)
+{
+    ModifyPlayerScore(player, points);
+    SmallMessage(player, <"+<0>", points>);
+}
+
+// Adds points to a team.
+void AddTeamScore(in Team team, in Number points = 1)
+{
+    ModifyTeamScore(team, points);
+}
+
+// Sets every player and both teams back to 0.
+void ResetAllScores()
+{
+    SetPlayerScore(AllPlayers(Team.All), 0);
+    SetTeamScore(Team.Team1, 0);
+    SetTeamScore(Team.Team2, 0);
+}

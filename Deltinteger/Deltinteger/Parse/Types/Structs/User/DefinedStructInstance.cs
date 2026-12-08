@@ -16,7 +16,23 @@ namespace Deltin.Deltinteger.Parse
             };
 
             Description = provider.Doc?.Description;
+
+            // A record compares field by field.
+            if (provider.IsRecord)
+                Operations.AddTypeOperation(Records.RecordValues.Equality(this, provider.BooleanType));
         }
+
+        Constructor[] _recordConstructors;
+
+        /// <summary>A record's constructor takes its values in order (made when first asked for: it needs the fields).</summary>
+        public override Constructor[] Constructors
+        {
+            get => Provider.IsRecord ? _recordConstructors ??= new Constructor[] { new Records.RecordConstructor(this, Provider.DeltinScript) } : base.Constructors;
+            protected set => base.Constructors = value;
+        }
+
+        public override IWorkshopTree New(ActionSet actionSet, Constructor constructor, WorkshopParameter[] parameters)
+            => constructor is Records.RecordConstructor ? Records.RecordValues.New(this, parameters) : base.New(actionSet, constructor, parameters);
 
         public override IEnumerable<CodeType> GetAssigningTypes()
         {

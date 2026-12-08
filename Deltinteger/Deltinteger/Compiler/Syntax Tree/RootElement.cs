@@ -16,6 +16,11 @@ public readonly struct RootElement
     readonly VanillaRule? _vanillaRule = null;
     readonly TypeAliasContext? _typeAlias = null;
     readonly VanillaSettingsSyntax? _vanillaSettings = null;
+    readonly EventContext? _event = null;
+    readonly ListenerContext? _listener = null;
+    readonly SequenceContext? _sequence = null;
+    readonly MachineContext? _machine = null;
+    readonly InterfaceContext? _interface = null;
 
     public RootElement(Import import) => _import = import;
     public RootElement(RuleContext rule) => _rule = rule;
@@ -26,6 +31,11 @@ public readonly struct RootElement
     public RootElement(VanillaRule vanillaRule) => _vanillaRule = vanillaRule;
     public RootElement(TypeAliasContext typeAlias) => _typeAlias = typeAlias;
     public RootElement(VanillaSettingsSyntax vanillaSettings) => _vanillaSettings = vanillaSettings;
+    public RootElement(EventContext eventContext) => _event = eventContext;
+    public RootElement(ListenerContext listener) => _listener = listener;
+    public RootElement(SequenceContext sequence) => _sequence = sequence;
+    public RootElement(MachineContext machine) => _machine = machine;
+    public RootElement(InterfaceContext interfaceContext) => _interface = interfaceContext;
 
     public static void Iter(
         IEnumerable<RootElement> rootObjects,
@@ -37,7 +47,12 @@ public readonly struct RootElement
         Action<VanillaVariableCollection>? variables = null,
         Action<VanillaRule>? vanillaRule = null,
         Action<TypeAliasContext>? typeAlias = null,
-        Action<VanillaSettingsSyntax>? vanillaSettings = null)
+        Action<VanillaSettingsSyntax>? vanillaSettings = null,
+        Action<EventContext>? eventDeclaration = null,
+        Action<ListenerContext>? listener = null,
+        Action<SequenceContext>? sequence = null,
+        Action<MachineContext>? machine = null,
+        Action<InterfaceContext>? interfaceContext = null)
     {
         foreach (var rootObject in rootObjects)
         {
@@ -50,7 +65,12 @@ public readonly struct RootElement
                 variables,
                 vanillaRule,
                 typeAlias,
-                vanillaSettings);
+                vanillaSettings,
+                eventDeclaration,
+                listener,
+                sequence,
+                machine,
+                interfaceContext);
         }
     }
 
@@ -63,7 +83,12 @@ public readonly struct RootElement
         Action<VanillaVariableCollection>? variables = null,
         Action<VanillaRule>? vanillaRule = null,
         Action<TypeAliasContext>? typeAlias = null,
-        Action<VanillaSettingsSyntax>? vanillaSettings = null)
+        Action<VanillaSettingsSyntax>? vanillaSettings = null,
+        Action<EventContext>? eventDeclaration = null,
+        Action<ListenerContext>? listener = null,
+        Action<SequenceContext>? sequence = null,
+        Action<MachineContext>? machine = null,
+        Action<InterfaceContext>? interfaceContext = null)
     {
         if (_import is not null) import?.Invoke(_import);
         else if (_rule is not null) rule?.Invoke(_rule);
@@ -74,5 +99,10 @@ public readonly struct RootElement
         else if (_vanillaRule is not null) vanillaRule?.Invoke(_vanillaRule);
         else if (_typeAlias is not null) typeAlias?.Invoke(_typeAlias);
         else if (_vanillaSettings is not null) vanillaSettings?.Invoke(_vanillaSettings);
+        else if (_event is not null) eventDeclaration?.Invoke(_event);
+        else if (_listener is not null) listener?.Invoke(_listener);
+        else if (_sequence is not null) sequence?.Invoke(_sequence);
+        else if (_machine is not null) machine?.Invoke(_machine);
+        else if (_interface is not null) interfaceContext?.Invoke(_interface);
     }
 }

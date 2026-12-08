@@ -43,6 +43,14 @@ public abstract record EmulateValue
         array.Remove(value);
         return From(array);
     }
+    /// <summary>Array Slice: count values from start, cut to the values the array has.</summary>
+    public static EmulateValue ArraySlice(EmulateValue array, double start, double count)
+    {
+        var items = array.Spread();
+        int from = (int)Math.Clamp(start, 0, items.Length);
+        int take = (int)Math.Clamp(count, 0, items.Length - from);
+        return From(items.Skip(from).Take(take));
+    }
     public EmulateValue RemoveAtIndex(double index)
     {
         var array = Spread().ToList();
@@ -242,7 +250,7 @@ public abstract record EmulateValue
 
             Result<EmulateValue, string> evalAll(Func<EmulateValue[], EmulateValue> then) => p.SelectResult(p => eval(p)).AndThen<EmulateValue>(values => then([.. values]));
 
-            Result<string, string> evalEnumMember(int parameter) => p[0] is ElementEnumMember enumMember ?
+            Result<string, string> evalEnumMember(int parameter) => p[parameter] is ElementEnumMember enumMember ?
                 Result<string, string>.Ok(enumMember.Name) :
                 Result<string, string>.Error("Expected workshop select value or constant");
 
@@ -255,6 +263,17 @@ public abstract record EmulateValue
                 ("Multiply", 2) => arithmetic(Multiply),
                 ("Divide", 2) => arithmetic(Divide),
                 ("Modulo", 2) => arithmetic(Modulo),
+                ("Raise To Power", 2) => arithmetic(Pow),
+                ("Max", 2) => arithmetic(Max),
+                ("Min", 2) => arithmetic(Min),
+                ("Absolute Value", 1) => one(value => Math.Abs(value.AsNumber())),
+                // Rounded as the compiler folds constants (Optimize.cs): Math.Round for To Nearest.
+                ("Round To Integer", 2) => evalEnumMember(1).AndThen<EmulateValue>(rounding => one(value => rounding switch
+                {
+                    "Up" => Math.Ceiling(value.AsNumber()),
+                    "Down" => Math.Floor(value.AsNumber()),
+                    _ => Math.Round(value.AsNumber())
+                })),
                 ("Compare", 3) => Evaluate(p[0], state).And(EmulateHelper.ExtractOperator(p[1])).And(Evaluate(p[2], state)).MapValue(ab_c => Compare(ab_c.a.a, ab_c.a.b, ab_c.b)),
                 ("And", 2) => arithmetic((a, b) => a.AsBoolean() && b.AsBoolean()),
                 ("Or", 2) => arithmetic((a, b) => a.AsBoolean() || b.AsBoolean()),
@@ -270,6 +289,8 @@ public abstract record EmulateValue
                 ("Value In Array", 2) => arithmetic((array, index) => array.ValueInArray(index)),
                 ("Index Of Array Value", 2) => arithmetic((array, value) => array.IndexOf(value)),
                 ("Append To Array", 2) => arithmetic((array, value) => array.Append(value)),
+                ("Array Contains", 2) => arithmetic((array, value) => array.IndexOf(value).AsNumber() >= 0),
+                ("Array Slice", 3) => evalAll(values => ArraySlice(values[0], values[1].AsNumber(), values[2].AsNumber())),
                 ("Filtered Array", 2) => EvaluateFilter(p[0], p[1], state),
                 ("Mapped Array", 2) => EvaluateMap(p[0], p[1], state),
                 ("Current Array Value", _) => state.CurrentArrayValue ?? Default,
@@ -281,8 +302,18 @@ public abstract record EmulateValue
                 ("Z Component Of", 1) => eval(p[0]).MapValue(value => From(value.AsVector().Z)),
                 ("Custom Color", 4) => evalAll(values => From(values[0].AsNumber(), values[1].AsNumber(), values[2].AsNumber(), values[3].AsNumber())),
                 ("Host Player", _) => state.PlayerList.GetHostValue() ?? Default,
+                ("Event Player", _) => state.EventPlayer ?? Default,
+                ("All Players", _) => From(state.PlayerList.Players.Select(player => (EmulateValue)player.Value)),
+                ("Random Value In Array", 1) => one(array => RandomValueIn(array, state)),
+                ("Random Integer", 2) => arithmetic((min, max) => state.Script is null ? min : state.Script.Random.Next((int)Math.Ceiling(min.AsNumber()), (int)Math.Floor(max.AsNumber()) + 1)),
+                ("Random Real", 2) => arithmetic((min, max) => state.Script is null ? min : min.AsNumber() + state.Script.Random.NextDouble() * (max.AsNumber() - min.AsNumber())),
+                ("Total Time Elapsed", _) => From(state.Script?.Seconds ?? 0),
                 ("Null", _) => Default, // Do we need a dedicated null value? probably not
                 ("Team", 1) => evalEnumMember(0).MapValue(t => Team(t)),
+                // A lobby setting is its default (the value at 2) until the host changes it.
+                ("Workshop Setting Integer" or "Workshop Setting Real", 6) => eval(p[2]),
+                ("Workshop Setting Toggle", 4) => eval(p[2]),
+                ("Workshop Setting Combo", 5) => eval(p[2]),
                 (_, _) => $"Emulation for workshop function '{name}' (with {p.Length} parameters) is not supported"
             };
         }
@@ -291,6 +322,15 @@ public abstract record EmulateValue
             return From(dynamicSkip.Value());
         }
         return $"Emulation for IWorkshopTree type '{value.GetType()}' is not supported";
+    }
+
+    /// <summary>Random Value In Array: the same values every run, from the emulation's random numbers.</summary>
+    static EmulateValue RandomValueIn(EmulateValue array, EmulateState state)
+    {
+        var values = array.Spread();
+        if (array.CountOf() == 0)
+            return Default;
+        return values[state.Script?.Random.Next(values.Length) ?? 0];
     }
 
     static Result<EmulateValue, string> EvaluateString(Element element, EmulateState state)

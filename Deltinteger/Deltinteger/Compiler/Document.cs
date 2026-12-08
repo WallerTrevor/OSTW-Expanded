@@ -21,9 +21,13 @@ public class Document
 
     private VersionInstance content;
 
-    public Document(Uri uri, string initialContent)
+    public Document(Uri uri, string initialContent) : this(uri, initialContent, ParserSettings.Default) { }
+
+    /// <summary>Creates a document and parses it once, with the given settings.</summary>
+    public Document(Uri uri, string initialContent, ParserSettings parserSettings)
     {
         Uri = uri;
+        ParserSettings = parserSettings;
         content = new(initialContent);
         Parse(content);
     }

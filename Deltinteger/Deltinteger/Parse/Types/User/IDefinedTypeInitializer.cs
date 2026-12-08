@@ -41,9 +41,13 @@ namespace Deltin.Deltinteger.Parse
             if (declaration is FunctionContext function)
                 return DefinedMethodProvider.GetDefinedMethod(parseInfo, this, function, this);
 
-            // Variable
+            // Variable, or property: its set is a method of the type.
             else if (declaration is VariableDeclaration variable)
-                return new ClassVariable(this, new DefineContextHandler(parseInfo.SetThisType(this), variable)).GetVar();
+            {
+                var var = new ClassVariable(this, new DefineContextHandler(parseInfo.SetThisType(this), variable)).GetVar();
+                Properties.PropertySetters.Make(parseInfo, this, this, variable, var);
+                return var;
+            }
 
             throw new NotImplementedException();
         }

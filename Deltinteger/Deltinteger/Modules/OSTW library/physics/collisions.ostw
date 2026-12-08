@@ -1,0 +1,48 @@
+import "../vectors/vectors.ostw";
+
+// ============================================================================
+//  Collisions: bouncing off walls and balls hitting balls (pool, deflecting, volleyball, tennis).
+//  Macros only. Feed the results into SetVelocity (physics/movement.ostw) or your own ball variables.
+// ============================================================================
+
+// ---------- Surfaces ----------
+
+// A velocity bounced off a surface facing normal. bounciness 1 = perfect bounce, 0 = slide along the surface.
+Vector BouncedVelocity(Vector velocity, Vector normal, Number bounciness = 1): velocity - normal * ((1 + bounciness) * DotProduct(velocity, normal));
+// The same, also losing some sliding speed to friction (0 = none, 1 = stops sliding).
+Vector BouncedVelocityWithFriction(Vector velocity, Vector normal, Number bounciness = 0.8, Number friction = 0.1): (velocity - normal * DotProduct(velocity, normal)) *
+    (1 - friction) - normal * (bounciness * DotProduct(velocity, normal));
+// Something at position moving at velocity hits a wall within stepSeconds.
+Boolean WillHitSurface(Vector position, Vector velocity, Number stepSeconds = 0.016): !IsInLineOfSight(position, position + velocity * stepSeconds,
+    BarrierLOS.NoBarriersBlock);
+// The facing of the surface it would hit (pass to BouncedVelocity).
+Vector SurfaceNormalAhead(Vector position, Vector velocity, Number stepSeconds = 0.016): RayCastHitNormal(position, position + velocity * stepSeconds,
+    null, AllPlayers(Team.All), false);
+
+// ---------- Ball against ball (equal weights) ----------
+
+// Two balls are touching.
+Boolean AreBallsTouching(Vector positionA, Vector positionB, Number radiusA, Number radiusB): DistanceBetween(positionA, positionB) <= radiusA + radiusB;
+// They're moving toward each other (only bounce them then, or they stick together).
+Boolean AreApproaching(Vector positionA, Vector velocityA, Vector positionB, Vector velocityB): DotProduct(velocityA - velocityB, positionB - positionA) > 0;
+// A's velocity after hitting B. For B's, swap the A and B arguments. bounciness 1 = perfect (pool), lower = softer.
+Vector VelocityAfterCollision(Vector positionA, Vector velocityA, Vector positionB, Vector velocityB, Number bounciness = 1): velocityA -
+    DirectionTowards(positionA, positionB) * ((1 + bounciness) / 2 * DotProduct(velocityA - velocityB, DirectionTowards(positionA, positionB)));
+// Where A should move so two overlapping balls just touch (each moves half; swap the arguments for B).
+Vector PushedApartPosition(Vector positionA, Vector positionB, Number radiusA, Number radiusB): positionA + DirectionTowards(positionB, positionA) *
+    (Max(0, radiusA + radiusB - DistanceBetween(positionA, positionB)) / 2);
+
+// ---------- Goals and hoops ----------
+
+// Which side of the flat line a-b a point is on (positive one way, negative the other).
+Number SideOfLine(Vector a, Vector b, Vector point): (XOf(b) - XOf(a)) * (ZOf(point) - ZOf(a)) - (ZOf(b) - ZOf(a)) * (XOf(point) - XOf(a));
+// Something moving from previous to current crossed the flat line between a and b this step (goal lines, finish lines).
+Boolean HasCrossedLine(Vector previous, Vector current, Vector a, Vector b): SideOfLine(a, b, previous) * SideOfLine(a, b, current) < 0 &&
+    SideOfLine(previous, current, a) * SideOfLine(previous, current, b) < 0;
+// It dropped below height this step.
+Boolean HasDroppedBelow(Vector previous, Vector current, Number height): YOf(previous) > height && YOf(current) <= height;
+// It dropped down through a hoop (basketball): crossed the hoop's height within radius of its center.
+Boolean HasGoneThroughHoop(Vector previous, Vector current, Vector hoopCenter, Number radius): HasDroppedBelow(previous, current,
+    YOf(hoopCenter)) && FlatDistanceBetween(current, hoopCenter) <= radius;
+// A deflected velocity: same speed, sent the way the deflector aims (deflect-back games).
+Vector DeflectedVelocity(Vector velocity, Vector aimDirection, Number speedScale = 1): Normalize(aimDirection) * (MagnitudeOf(velocity) * speedScale);

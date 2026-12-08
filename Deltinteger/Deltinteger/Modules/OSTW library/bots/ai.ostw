@@ -1,0 +1,198 @@
+import "bots.ostw";
+import "../players/heroes.ostw";
+import "../abilities/state.ostw";
+
+// ============================================================================
+//  Bot AI: picking targets, keeping the right distance, retreating, using abilities, difficulty.
+//  Run a bot's brain in a loop rule (Event.OngoingPlayer with IsDummyBot) that waits ~0.2s per step.
+//  For hero-specific fighting, see bots/kits.ostw.
+// ============================================================================
+
+// ---------- Targets ----------
+
+// The closest enemy the bot can see within range.
+Player NearestTargetOf(Player bot = EventPlayer(), Number range = 40): ClosestVisibleEnemyTo(bot, range);
+// The visible enemy with the least health.
+Player WeakestTargetOf(Player bot = EventPlayer(), Number range = 40): FirstOf(SortedArray(FilteredArray(EnemiesOf(bot),
+    DistanceBetween(ArrayElement(), bot) <= range && IsInLineOfSight(EyePosition(bot), EyePosition(ArrayElement()), BarrierLOS.NoBarriersBlock)),
+    Health(ArrayElement())));
+// The closest visible enemy, humans before bots (so bots gang up on players, not each other).
+Player HumanFirstTargetOf(Player bot = EventPlayer(), Number range = 40): FirstOf(SortedArray(FilteredArray(EnemiesOf(bot),
+    DistanceBetween(ArrayElement(), bot) <= range && IsInLineOfSight(EyePosition(bot), EyePosition(ArrayElement()), BarrierLOS.NoBarriersBlock)),
+    (IsDummyBot(ArrayElement()) ? 1000 : 0) + DistanceBetween(ArrayElement(), bot)));
+// The visible enemy aiming most directly at the bot.
+Player BiggestThreatTo(Player bot = EventPlayer(), Number range = 40): FirstOf(SortedArray(FilteredArray(EnemiesOf(bot),
+    DistanceBetween(ArrayElement(), bot) <= range && IsInLineOfSight(EyePosition(bot), EyePosition(ArrayElement()), BarrierLOS.NoBarriersBlock)),
+    -DotProduct(FacingDirectionOf(ArrayElement()), DirectionTowards(EyePosition(ArrayElement()), EyePosition(bot)))));
+// The target is still worth chasing (exists and alive).
+Boolean IsValidTarget(Player target): EntityExists(target) && IsAlive(target);
+// An enemy is shooting while aiming at the bot.
+Boolean IsUnderFire(Player bot = EventPlayer(), Number degrees = 8): IsTrueForAny(EnemiesOf(bot), (IsFiringPrimary(ArrayElement()) ||
+    IsFiringSecondary(ArrayElement())) && IsInViewAngle(ArrayElement(), EyePosition(bot), degrees));
+
+// ---------- Ranges and projectiles ----------
+
+// The distance a hero likes to fight from (close range 4, snipers 30, supports 14, others 16).
+Number PreferredRangeOf(Hero hero): ArrayContains(AllCloseRangeHeroes(), hero) ? 4 : (ArrayContains(AllSniperHeroes(), hero) ? 30 :
+    (ArrayContains(AllSupportHeroes(), hero) ? 14 : 16));
+// Between minimum and maximum meters from the target.
+Boolean IsWithinRange(Player bot, Player target, Number minimum, Number maximum): IsBetween(DistanceBetween(bot, target), minimum, maximum);
+// Closer than the bot's hero likes.
+Boolean IsTooClose(Player bot, Player target): DistanceBetween(bot, target) < PreferredRangeOf(HeroOf(bot)) * 0.6;
+// Farther than the bot's hero likes.
+Boolean IsTooFar(Player bot, Player target): DistanceBetween(bot, target) > PreferredRangeOf(HeroOf(bot)) * 1.4;
+// Rough projectile speed of a hero's main weapon in m/s (0 = hitscan), for leading shots. Approximate: tune per mode.
+Number ProjectileSpeedOf(Hero hero): [0, 110, 70, 35, 25, 115, 60, 50, 50, 90, 75, 90, 125, 37.5, 90, 75][1 + IndexOfArrayValue([Hero.Hanzo,
+    Hero.Torbjorn, Hero.Pharah, Hero.Junkrat, Hero.Mei, Hero.Genji, Hero.Lucio, Hero.Mercy, Hero.Kiriko, Hero.Echo, Hero.Zenyatta, Hero.Ana, Hero.Sigma,
+    Hero.Orisa, Hero.Juno], hero)];
+// Rough projectile drop of a hero's main weapon (0 = flies straight). Approximate: tune per mode.
+Number ProjectileGravityOf(Hero hero): [0, 4.9, 4.9, 9.8][1 + IndexOfArrayValue([Hero.Hanzo, Hero.Torbjorn, Hero.Junkrat], hero)];
+
+// ---------- Decisions ----------
+
+// Health is below healthFraction.
+Boolean ShouldRetreat(Player bot = EventPlayer(), Number healthFraction = 0.3): NormalizedHealth(bot) < healthFraction;
+// A walkable spot distance meters directly away from a threat.
+Vector RetreatSpot(Player bot, Player threat, Number distance = 10): NearestWalkablePosition(PositionOf(bot) +
+    FlatDirectionTowards(PositionOf(threat), PositionOf(bot)) * distance);
+// A walkable spot to the side of the target (side 1 or -1) for flanking.
+Vector FlankSpot(Player bot, Player target, Number distance = 8, Number side = 1): NearestWalkablePosition(PositionOf(target) +
+    RightOf(DirectionTowards(PositionOf(target), PositionOf(bot))) * (distance * side));
+// The ultimate is charged and enough enemies are close.
+Boolean WantsUltimate(Player bot = EventPlayer(), Number enemiesNeeded = 2, Number radius = 10): IsUltimateReady(bot) &&
+    CountOf(RemoveFromArray(PlayersWithinRadius(PositionOf(bot), radius, OppositeTeamOf(TeamOf(bot)), RadiusLOS.Surfaces), bot)) >= enemiesNeeded;
+// Which way to move to keep the hero's preferred range: back off, close in, or strafe.
+Vector KiteDirection(Player bot, Player target): IsTooClose(bot, target) ? FlatDirectionTowards(PositionOf(target), PositionOf(bot)) :
+    (IsTooFar(bot, target) ? FlatDirectionTowards(PositionOf(bot), PositionOf(target)) : StrafeDirection(bot, target));
+
+// ---------- Orders ----------
+
+// Aim speed and damage as percents (lower = easier bots).
+void SetBotDifficulty(in Player bot, in Number aimSpeedPercent = 100, in Number damagePercent = 100)
+{
+    SetAimSpeed(bot, aimSpeedPercent);
+    SetDamageDealt(bot, damagePercent);
+}
+
+// Aims at the target (leading projectiles) and holds primary fire.
+void FightTarget(in Player bot, in Player target, in Number projectileSpeed = 0, in Number gravity = 0)
+{
+    AimBotAt(bot, target, projectileSpeed, gravity, 360);
+    StartHoldingButton(bot, Button.PrimaryFire);
+}
+
+// Lets go of both fire buttons.
+void CeaseFire(in Player bot)
+{
+    StopHoldingButton(bot, Button.PrimaryFire);
+    StopHoldingButton(bot, Button.SecondaryFire);
+}
+
+// Keeps moving to hold the hero's preferred range from the target.
+void KiteTarget(in Player bot, in Player target)
+{
+    StartThrottleInDirection(bot, KiteDirection(bot, target), 1, Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle, ThrottleRev.DirectionAndMagnitude);
+}
+
+// KiteTarget with ledge checks: backs off when too close, closes in when too far and strafes in between, but only toward ground (the
+// eye ray tipped 45 degrees down), trying the other strafe side before holding still. One order per call: call it every 0.2 to
+// 0.3 seconds instead of KiteTarget.
+void KiteTargetSafely(in Player bot, in Player target)
+{
+    if (IsSafeToMove(bot, KiteDirection(bot, target)))
+    {
+        StartThrottleInDirection(bot, KiteDirection(bot, target), 1, Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle, ThrottleRev.None);
+    }
+    else if (IsSafeToMove(bot, StrafeDirection(bot, target) * -1))
+    {
+        StartThrottleInDirection(bot, StrafeDirection(bot, target) * -1, 1, Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle,
+            ThrottleRev.None);
+    }
+    else
+    {
+        StopThrottleInDirection(bot);
+    }
+}
+
+// Runs directly away from a threat.
+void RetreatFrom(in Player bot, in Player threat)
+{
+    StartThrottleInDirection(bot, FlatDirectionTowards(PositionOf(threat), PositionOf(bot)), 1, Relative.ToWorld,
+        ThrottleBehavior.ReplaceExistingThrottle, ThrottleRev.DirectionAndMagnitude);
+}
+
+// Walks up to a target, stopping within reach (gives up after timeout seconds). Waits.
+void WalkBotUpTo(in Player bot, in Player target, in Number reach = 2.5, in Number timeout = 5)
+{
+    StartThrottleInDirection(bot, FlatDirectionTowards(PositionOf(bot), PositionOf(target)), DistanceBetween(bot, target) > reach ? 1 : 0,
+        Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle, ThrottleRev.DirectionAndMagnitude);
+    WaitUntil(DistanceBetween(bot, target) <= reach, timeout);
+    StopThrottleInDirection(bot);
+}
+
+// Presses an ability button if it's off cooldown.
+void UseAbilityIfReady(in Player bot, in Button button)
+{
+    if (AbilityCooldown(bot, button) <= 0)
+    {
+        PressButton(bot, button);
+    }
+}
+
+// Uses the ultimate when it's charged and enough enemies are close.
+void UseUltimateIfWorthIt(in Player bot, in Number enemiesNeeded = 2, in Number radius = 10)
+{
+    if (WantsUltimate(bot, enemiesNeeded, radius))
+    {
+        PressButton(bot, Button.Ultimate);
+    }
+}
+
+// Jumps (dodging) if on the ground.
+void DodgeJump(in Player bot)
+{
+    if (IsOnGround(bot))
+    {
+        PressButton(bot, Button.Jump);
+    }
+}
+
+// Makes the bot say a voice line or ping (Communication.Hello, .GroupUp, .Thanks...).
+void SayVoiceLine(in Player bot, Communication type = Communication.Hello)
+{
+    Communicate(bot, type);
+}
+
+// ---------- Senses ----------
+
+// An enemy within radius is shooting (bots hear gunfire through walls).
+Boolean CanHearShots(Player bot = EventPlayer(), Number radius = 25): IsTrueForAny(EnemiesOf(bot), DistanceBetween(ArrayElement(), bot) <= radius &&
+    (IsFiringPrimary(ArrayElement()) || IsFiringSecondary(ArrayElement())));
+// The closest enemy within radius that's shooting, or null.
+Player LoudestEnemyNear(Player bot = EventPlayer(), Number radius = 25): FirstOf(SortedArray(FilteredArray(EnemiesOf(bot), DistanceBetween(ArrayElement(),
+    bot) <= radius && (IsFiringPrimary(ArrayElement()) || IsFiringSecondary(ArrayElement()))), DistanceBetween(ArrayElement(), bot)));
+
+// Remembers where the target was last seen (call it each step). lastSeen is a variable of yours.
+void RememberSighting(ref Vector lastSeen, in Player bot, in Player target)
+{
+    if (CanSeePlayer(bot, target))
+    {
+        lastSeen = PositionOf(target);
+    }
+}
+
+// Walks to where the target was last seen (searching after losing sight).
+void Investigate(in Player bot, in Vector lastSeen)
+{
+    WalkBotTo(bot, lastSeen, 1.5);
+}
+
+// Gets a stuck bot moving: a jump and a sidestep to a random side for half a second. Waits.
+void UnstickBot(in Player bot)
+{
+    PressButton(bot, Button.Jump);
+    StartThrottleInDirection(bot, RightOf(FacingDirectionOf(bot)) * (RandomInteger(0, 1) * 2 - 1), 1, Relative.ToWorld,
+        ThrottleBehavior.ReplaceExistingThrottle, ThrottleRev.None);
+    Wait(0.5, WaitBehavior.IgnoreCondition);
+    StopThrottleInDirection(bot);
+}

@@ -1,0 +1,47 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  Grids: boards for puzzle and board games (falling blocks, Connect 4, chess, minesweeper, tic-tac-toe).
+//  Cells are numbered row by row from 0: index = row * columns + column. Rows count up from row 0.
+//  Store a board as one array with columns * rows values. Macros only.
+// ============================================================================
+
+// The array index of a cell.
+Number CellIndex(Number column, Number row, Number columns): row * columns + column;
+// The column of an array index.
+Number ColumnOfCell(Number index, Number columns): index % columns;
+// The row of an array index.
+Number RowOfCell(Number index, Number columns): RoundDown(index / columns);
+// The cell is on the board.
+Boolean IsInsideGrid(Number column, Number row, Number columns, Number rows): column >= 0 && column < columns && row >= 0 && row < rows;
+// The value in a cell of a board array.
+Any CellValue(Any[] board, Number column, Number row, Number columns): board[CellIndex(column, row, columns)];
+// A row of a board as its own array.
+Any[] BoardRow(Any[] board, Number row, Number columns): ArraySlice(board, row * columns, columns);
+
+// ---------- Lines (Connect 4, tic-tac-toe, match-3) ----------
+
+// length cells in a row all hold value, starting at (column, row) and stepping (stepColumn, stepRow):
+// (1, 0) right, (0, 1) up, (1, 1) and (1, -1) diagonals. length up to 10.
+Boolean IsLineOf(Any[] board, Number columns, Number rows, Number column, Number row, Number stepColumn, Number stepRow, Number length, Any value):
+    IsTrueForAll(ArraySlice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 0, length), IsInsideGrid(column + stepColumn * ArrayElement(), row + stepRow * ArrayElement(),
+    columns, rows) && board[CellIndex(column + stepColumn * ArrayElement(), row + stepRow * ArrayElement(), columns)] == value);
+// Every cell of a row holds a value (line clears in falling-block games).
+Boolean IsRowFull(Any[] board, Number row, Number columns): IsTrueForAll(BoardRow(board, row, columns), ArrayElement());
+
+// ---------- In the world ----------
+
+// The world spot of a cell. origin is cell (0, 0); rightAxis/upAxis are the board's directions
+// (standing board like Connect 4: a flat rightAxis and Up(); a floor board: two flat directions).
+Vector CellPosition(Vector origin, Number column, Number row, Number cellSize, Vector rightAxis, Vector upAxis = Up()): origin +
+    (rightAxis * column + upAxis * row) * cellSize;
+// The nearest cell to a world spot on the board, as Vector(column, row, 0) (what the player is aiming at, where a piece landed).
+Vector CellAtPosition(Vector origin, Vector position, Number cellSize, Vector rightAxis, Vector upAxis = Up()): Vector(
+    RoundToNearest(DotProduct(position - origin, rightAxis) / cellSize), RoundToNearest(DotProduct(position - origin, upAxis) / cellSize), 0);
+
+// ---------- Pieces ----------
+
+// A piece's block offset Vector(x, y, 0) turned counterclockwise by 90-degree steps (falling-block rotation).
+Vector RotatedPieceOffset(Vector offset, Number quarterTurns): PositiveModulo(quarterTurns, 4) == 0 ? offset :
+    (PositiveModulo(quarterTurns, 4) == 1 ? Vector(-YOf(offset), XOf(offset), 0) :
+    (PositiveModulo(quarterTurns, 4) == 2 ? Vector(-XOf(offset), -YOf(offset), 0) : Vector(YOf(offset), -XOf(offset), 0)));

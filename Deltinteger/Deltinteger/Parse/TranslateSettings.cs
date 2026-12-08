@@ -15,6 +15,9 @@ public class TranslateSettings
     public SourcedSettings<DsTomlSettings> SourcedSettings { get; set; }
     public OutputLanguage OutputLanguage { get; set; } = OutputLanguage.enUS;
     public Uri EntryPoint { get; set; }
+    /// <summary>Stops after the script is analyzed, without making workshop code: enough for finding where
+    /// things are used (the editor's rename), and much faster.</summary>
+    public bool AnalyzeOnly { get; set; }
 
     public TranslateSettings(Uri entryPoint, Diagnostics diagnostics, IFileGetter fileGetter)
     {

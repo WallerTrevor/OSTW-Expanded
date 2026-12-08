@@ -40,6 +40,9 @@ namespace Deltin.Deltinteger.Parse
             ComponentCollection = new VariableComponentCollection(_diagnostics);
             _contextHandler.GetComponents(ComponentCollection, GetVariableSetKind());
             CheckComponents();
+            // Tags go on globalvars, playervars and macros outside classes (Tags.cs).
+            if (!AllowsTags)
+                RejectAttributes(new TagIdentifier(TagKind.Setting, TagKind.Hud, TagKind.Inspect));
             ComponentCollection.FinishedObtainingComponents();
 
             _scope = _scopeHandler.GetScope(ComponentCollection.IsAttribute(AttributeType.Static));
@@ -169,6 +172,9 @@ namespace Deltin.Deltinteger.Parse
         }
 
         protected virtual VariableSetKind GetVariableSetKind() => VariableSetKind.Unknown;
+
+        /// <summary>Whether this kind of variable can have tags (Tags.cs).</summary>
+        protected virtual bool AllowsTags => false;
     }
 
     public enum VariableSetKind

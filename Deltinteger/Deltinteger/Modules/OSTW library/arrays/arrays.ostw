@@ -1,0 +1,90 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  Arrays: cycling through options, removing duplicates, set operations, min/max, random picks.
+//  Macros only. Workshop arrays have no sum or range functions, so these cover the common gaps.
+// ============================================================================
+
+// ---------- Basics ----------
+
+// The array has no values.
+Boolean IsArrayEmpty(Any[] array): CountOf(array) == 0;
+// The index of the last value (-1 if empty).
+Number LastIndexOf(Any[] array): CountOf(array) - 1;
+// The value at index, wrapping around both ends (index -1 is the last value).
+Any WrappedValueInArray(Any[] array, Number index): array[PositiveModulo(index, CountOf(array))];
+// The first count values.
+Any[] FirstValuesOf(Any[] array, Number count): ArraySlice(array, 0, count);
+// The last count values.
+Any[] LastValuesOf(Any[] array, Number count): ArraySlice(array, Max(0, CountOf(array) - count), count);
+// [0, 1, 2, ... count - 1] (count up to 64), handy with MappedArray and FilteredArray.
+Number[] IndexArray(Number count): ArraySlice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63], 0, count);
+
+// ---------- Cycling (menus, hero lists, music tracks) ----------
+
+// The value after current, going back to the first after the last.
+Any NextValueInArray(Any[] array, Any current): array[(IndexOfArrayValue(array, current) + 1) % CountOf(array)];
+// The value before current, going to the last before the first.
+Any PreviousValueInArray(Any[] array, Any current): array[PositiveModulo(IndexOfArrayValue(array, current) - 1, CountOf(array))];
+
+// ---------- Picking ----------
+
+// count different random values.
+Any[] RandomValuesInArray(Any[] array, Number count): ArraySlice(RandomizedArray(array), 0, count);
+// The largest value.
+Any MaxInArray(Any[] array): LastOf(SortedArray(array, ArrayElement()));
+// The smallest value.
+Any MinInArray(Any[] array): FirstOf(SortedArray(array, ArrayElement()));
+// How many times value appears.
+Number CountOfValue(Any[] array, Any value): CountOf(FilteredArray(array, ArrayElement() == value));
+
+// ---------- Sets ----------
+
+// Each value once, in the order they first appear.
+Any[] UniqueValuesOf(Any[] array): FilteredArray(array, IndexOfArrayValue(array, ArrayElement()) == CurrentArrayIndex());
+// Values that are in both arrays.
+Any[] ValuesInBoth(Any[] first, Any[] second): FilteredArray(first, ArrayContains(second, ArrayElement()));
+// Values of first that aren't in second (RemoveFromArray does the same for single values).
+Any[] ValuesNotIn(Any[] first, Any[] second): FilteredArray(first, !ArrayContains(second, ArrayElement()));
+// Every value of second is also in first.
+Boolean ArrayContainsAll(Any[] first, Any[] second): IsTrueForAll(second, ArrayContains(first, ArrayElement()));
+
+// ---------- Totals (workshop arrays have no sum, so these loop with a counter variable of yours) ----------
+
+// Adds up values into total.
+void SumArray(ref Number total, ref Number counter, in Number[] values)
+{
+    total = 0;
+    for (counter = 0; CountOf(values); 1)
+    {
+        total += values[counter];
+    }
+}
+
+// The average of values into average.
+void AverageArray(ref Number average, ref Number counter, in Number[] values)
+{
+    average = 0;
+    for (counter = 0; CountOf(values); 1)
+    {
+        average += values[counter];
+    }
+    average = average / Max(1, CountOf(values));
+}
+
+// ---------- Reshaping ----------
+
+// The array back to front.
+Any[] ReversedArray(Any[] array): SortedArray(array, -CurrentArrayIndex());
+// The array shifted left by steps, wrapping around (rotate a turn order, cycle a playlist).
+Any[] RotatedArray(Any[] array, Number steps = 1): MappedArray(array, array[(CurrentArrayIndex() + steps) % CountOf(array)]);
+// The array without the value at index.
+Any[] ArrayWithoutIndex(Any[] array, Number index): FilteredArray(array, CurrentArrayIndex() != index);
+// The array with value inserted at index.
+Any[] ArrayWithInsertedValue(Any[] array, Number index, Any value): Append(Append(ArraySlice(array, 0, index), value), ArraySlice(array, index, CountOf(array)));
+// The array with the value at index replaced.
+Any[] ArrayWithReplacedValue(Any[] array, Number index, Any value): MappedArray(array, CurrentArrayIndex() == index ? value : ArrayElement());
+// The index of the first value meeting condition (use ArrayElement() in it), or -1.
+Number FirstIndexWhere(Any[] array, Boolean condition): IndexOfArrayValue(array, FirstOf(FilteredArray(array, condition)));
+// How many values meet condition (use ArrayElement() in it).
+Number CountWhere(Any[] array, Boolean condition): CountOf(FilteredArray(array, condition));

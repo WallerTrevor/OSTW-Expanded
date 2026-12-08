@@ -16,7 +16,14 @@ namespace Deltin.Deltinteger.Parse
         public OperatorAction(ParseInfo parseInfo, Scope scope, BinaryOperatorExpression context)
         {
             Left = parseInfo.GetExpression(scope, context.Left);
-            Right = parseInfo.GetExpression(scope, context.Right);
+            // The right of && knows what the left checks; the right of || what it checks when false (NullSafety.cs).
+            var rightParseInfo = parseInfo;
+            if (context.Operator.Text is "&&" or "||")
+            {
+                var (whenTrue, whenFalse) = NullSafety.Checks(Left);
+                rightParseInfo = parseInfo.SetNullFlow((parseInfo.NullFlow ?? new NullFlow()).Branch(context.Operator.Text == "&&" ? whenTrue : whenFalse));
+            }
+            Right = rightParseInfo.GetExpression(scope, context.Right);
             _defaultType = parseInfo.Types.Any();
 
             string op = context.Operator.Text;

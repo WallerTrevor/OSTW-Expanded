@@ -10,24 +10,32 @@ static class ErrorReport
 {
     static readonly Queue<string> messages = new();
     static IErrorReporter? errorReporter;
+    // Files are parsed on several threads at once, and a parse can report an error.
+    static readonly object messagesLock = new();
 
     public static void Add(string message)
     {
         Debug.WriteLine(message);
 
-        if (errorReporter is null)
-            messages.Enqueue(message);
-        else
-            errorReporter.OnError(message);
+        lock (messagesLock)
+        {
+            if (errorReporter is null)
+                messages.Enqueue(message);
+            else
+                errorReporter.OnError(message);
+        }
     }
 
     public static void FlushQueuedMessages(IErrorReporter onError)
     {
-        while (messages.Count > 0)
+        lock (messagesLock)
         {
-            onError.OnError(messages.Dequeue());
+            while (messages.Count > 0)
+            {
+                onError.OnError(messages.Dequeue());
+            }
+            errorReporter = onError;
         }
-        errorReporter = onError;
     }
 
     public static T TryOr<T>(T or, Func<T> func)

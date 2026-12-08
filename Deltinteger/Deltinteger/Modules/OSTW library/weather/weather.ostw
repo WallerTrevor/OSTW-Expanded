@@ -1,0 +1,36 @@
+// ============================================================================
+//  Weather: atmosphere made from effects that follow each player (snow, embers, sandstorm, fog) and lightning flashes.
+//  Lasting effects count toward Overwatch's 128-effect limit: one per player each.
+// ============================================================================
+
+// Snowflakes drifting around a player (give it to every player for snowfall).
+void CreateSnow(in Player player, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Sparkles, Color.White, UpdateEveryFrame(PositionOf(player) + Vector(0, 3, 0)), 6, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// Glowing embers around a player (fire levels, lava).
+void CreateEmbers(in Player player, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Sparkles, Color.Orange, UpdateEveryFrame(PositionOf(player) + Vector(0, 2, 0)), 5, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// A dusty orange haze around a player.
+void CreateSandstorm(in Player player, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Cloud, CustomColor(200, 140, 70, 120), UpdateEveryFrame(PositionOf(player) + Vector(0, 1, 0)), 8,
+        EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// A gray fog bank over an area.
+void CreateFog(in Vector center, in Number radius = 20, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Cloud, CustomColor(180, 180, 190, 110), center, radius, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// A lightning flash and thunder somewhere in the sky near center.
+void PlayLightning(in Vector center, in Number radius = 40, in Any visibleTo = AllPlayers(Team.All))
+{
+    PlayEffect(visibleTo, PlayEffect.GoodExplosion, Color.White, center + DirectionFromAngles(RandomReal(0, 360), 0) * RandomReal(0, radius) + Vector(0, 40, 0), 30);
+    PlayEffect(visibleTo, PlayEffect.ExplosionSound, Color.White, center + Vector(0, 20, 0), 200);
+}

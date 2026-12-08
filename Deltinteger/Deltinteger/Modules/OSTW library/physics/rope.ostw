@@ -1,0 +1,63 @@
+import "../math/math.ostw";
+import "../arrays/arrays.ostw";
+import "../vectors/vectors.ostw";
+
+// ============================================================================
+//  Rope: Verlet physics for ropes, chains, grappling lines, tails and swinging bridges, kept in arrays of points.
+//  points and previous are variables of yours. Each tick: StepRope, then ConstrainRope a few times (more = stiffer),
+//  and draw it once with ShowRope (the beams follow the points). Up to 64 points.
+//      points = NewRope(start, end, 12);  previous = points;  ShowRope(loop, points, Color.Yellow);
+//      StepRope(points, previous);  ConstrainRope(points, length / 12, EyePosition(EventPlayer()), anchor, true);  (every tick)
+// ============================================================================
+
+// segments + 1 points in a straight line from start to end.
+Vector[] NewRope(Vector start, Vector end, Number segments): MappedArray(IndexArray(segments + 1), start + (end - start) * (ArrayElement() / segments));
+// Half of the move that brings point back to length from neighbour (each end of a segment moves half).
+Vector RopeCorrection(Vector point, Vector neighbour, Number length): (neighbour - point) * (0.5 * (1 - length / Max(0.001, DistanceBetween(point, neighbour))));
+// One physics step: every point keeps moving the way it was going (Verlet), slowed by damping and pulled down by gravity.
+// previous ends up holding the positions before the step.
+void StepRope(ref Vector[] points, ref Vector[] previous, in Number gravity = 9.8, in Number damping = 0.99, in Number stepSeconds = 0.016)
+{
+    previous = MappedArray(points, ArrayElement() + (ArrayElement() - previous[CurrentArrayIndex()]) * damping - Vector(0, gravity * stepSeconds *
+        stepSeconds, 0));
+    // previous now holds the new positions: swap the two arrays without a third variable.
+    points = MappedArray(points, ArrayElement() + previous[CurrentArrayIndex()]);
+    previous = MappedArray(previous, points[CurrentArrayIndex()] - ArrayElement());
+    points = MappedArray(points, ArrayElement() - previous[CurrentArrayIndex()]);
+}
+// Pulls neighbouring points back to segmentLength apart (one pass: call it 3 to 8 times a step). The first point is pinned
+// to start; the last one is pinned to end when pinEnd is true, and hangs free when it's false.
+void ConstrainRope(ref Vector[] points, in Number segmentLength, in Vector start, in Vector end, in Boolean pinEnd = true)
+{
+    points = MappedArray(points, CurrentArrayIndex() == 0 ? start : (pinEnd && CurrentArrayIndex() == CountOf(points) - 1 ? end : ArrayElement() +
+        RopeCorrection(ArrayElement(), points[CurrentArrayIndex() - 1], segmentLength) + (CurrentArrayIndex() < CountOf(points) - 1 ?
+        RopeCorrection(ArrayElement(), points[CurrentArrayIndex() + 1], segmentLength) : Vector(0, 0, 0))));
+}
+// Keeps every point at height or above (a floor the rope can't sink through).
+void KeepRopeAbove(ref Vector[] points, in Number height)
+{
+    points = MappedArray(points, YOf(ArrayElement()) < height ? VectorWithY(ArrayElement(), height) : ArrayElement());
+}
+// Stops points going through walls and floors: each point stops where a ray from its last spot to its new one hits something.
+// Call it after StepRope (previous holds the last spots then). One ray per point, so keep ropes short when you use it.
+void CollideRope(ref Vector[] points, in Vector[] previous)
+{
+    points = MappedArray(points, RayCastHitPosition(previous[CurrentArrayIndex()], ArrayElement(), null, AllPlayers(Team.All), false) +
+        DirectionTowards(ArrayElement(), previous[CurrentArrayIndex()]) * (DistanceBetween(ArrayElement(), RayCastHitPosition(previous[CurrentArrayIndex()],
+        ArrayElement(), null, AllPlayers(Team.All), false)) > 0.01 ? 0.05 : 0));
+}
+// Draws the rope: one beam per segment that follows the points live. counter is a loop variable of yours; pass points as a variable.
+void ShowRope(ref Number counter, in Vector[] points, in Color color = Color.White)
+{
+    for (counter = 0; counter < CountOf(points) - 1; counter++)
+    {
+        CreateBeamEffect(AllPlayers(Team.All), BeamType.GoodBeam, points[EvaluateOnce(counter)], points[EvaluateOnce(counter) + 1], color,
+            EffectRev.VisibleToPositionRadiusAndColor);
+    }
+}
+// How straight and stretched the rope is: the distance between its ends over its full length (1 = pulled tight).
+Number RopeTautness(Vector[] points, Number segmentLength): DistanceBetween(FirstOf(points), LastOf(points)) / Max(0.001, segmentLength * (CountOf(points) - 1));
+// The rope is pulled tight (within slack): time to pull what's on the end (grappling hooks, tethers).
+Boolean IsRopeTaut(Vector[] points, Number segmentLength, Number slack = 0.05): RopeTautness(points, segmentLength) >= 1 - slack;
+// The point at the free end.
+Vector RopeEnd(Vector[] points): LastOf(points);

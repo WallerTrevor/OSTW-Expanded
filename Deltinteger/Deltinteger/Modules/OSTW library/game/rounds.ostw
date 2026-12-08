@@ -1,0 +1,67 @@
+import "../hud/text.ostw";
+
+// ============================================================================
+//  Rounds: round timers, round numbers, elimination winners and breaks between rounds.
+//  Keep a round number and the round's start time (TotalTimeElapsed()) in variables of your own.
+// ============================================================================
+
+// Seconds left in a round that started at roundStart and lasts roundLength seconds.
+Number RoundTimeLeft(Number roundStart, Number roundLength): Max(0, roundStart + roundLength - TotalTimeElapsed());
+// The round's time is up.
+Boolean IsRoundOver(Number roundStart, Number roundLength): TotalTimeElapsed() >= roundStart + roundLength;
+// How far through the round we are, 0 to 1.
+Number RoundProgress(Number roundStart, Number roundLength): Min(1, Max(0, (TotalTimeElapsed() - roundStart) / roundLength));
+// "1:30" left in the round.
+String RoundTimeText(Number roundStart, Number roundLength): CountdownText(RoundTimeLeft(roundStart, roundLength));
+// "Round 3" or "Round 3/5".
+String RoundNumberText(Number round, Number totalRounds = 0): totalRounds > 0 ? <"Round <0>/<1>", round, totalRounds> : <"Round <0>", round>;
+// This is the last round.
+Boolean IsLastRound(Number round, Number totalRounds): round >= totalRounds;
+// Every player of team is dead (and the team isn't empty).
+Boolean IsTeamEliminated(Team team): NumberOfPlayers(team) > 0 && NumberOfLivingPlayers(team) == 0;
+// One team has been wiped out.
+Boolean HasEliminationWinner(): IsTeamEliminated(Team.Team1) || IsTeamEliminated(Team.Team2);
+// The team still standing (Team.All while both are alive, or both died together).
+Team EliminationWinner(): IsTeamEliminated(Team.Team1) && !IsTeamEliminated(Team.Team2) ? Team.Team2 :
+    (IsTeamEliminated(Team.Team2) && !IsTeamEliminated(Team.Team1) ? Team.Team1 : Team.All);
+// Free-for-all: one player (or nobody) is left alive.
+Boolean IsOneLeftStanding(): NumberOfLivingPlayers(Team.All) <= 1 && NumberOfPlayers(Team.All) > 1;
+// Free-for-all: the last player alive.
+Player LastPlayerStanding(): FirstOf(AllLivingPlayers(Team.All));
+
+// Starts the next round: counts round up, stamps roundStart, brings everyone back and shows "Round N".
+void StartNextRound(ref Number round, ref Number roundStart, in Number totalRounds = 0)
+{
+    round += 1;
+    roundStart = TotalTimeElapsed();
+    Resurrect(AllDeadPlayers(Team.All));
+    BigMessage(AllPlayers(Team.All), RoundNumberText(round, totalRounds));
+}
+
+// A break between rounds: everyone is frozen with a message for seconds (stops hero-swap bugs mid-round). Waits.
+void PauseBetweenRounds(in Number seconds = 5, in String text = "Next round starting")
+{
+    SetStatus(AllPlayers(Team.All), null, Status.Rooted, seconds);
+    BigMessage(AllPlayers(Team.All), text);
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+}
+
+// Gives the round to a team: a point and a big message.
+void AwardRoundToTeam(in Team team)
+{
+    ModifyTeamScore(team, 1);
+    BigMessage(AllPlayers(Team.All), <"<0> wins the round!", team>);
+}
+
+// Gives the round to a player: a point and a big message.
+void AwardRoundToPlayer(in Player player)
+{
+    ModifyPlayerScore(player, 1);
+    BigMessage(AllPlayers(Team.All), <"<0> wins the round!", player>);
+}
+
+// Sends everyone back to their spawn rooms at full health.
+void RespawnEveryone()
+{
+    Respawn(AllPlayers(Team.All));
+}

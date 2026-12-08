@@ -1,0 +1,113 @@
+// ============================================================================
+//  Math: clamping, mapping, rounding, wrapping and easing.
+//  Macros only: no variables, and nothing is added to your mode unless you use it.
+// ============================================================================
+
+// ---------- Ranges ----------
+
+// value kept between low and high.
+Number Clamp(Number value, Number low, Number high): Min(high, Max(low, value));
+// value kept between 0 and 1.
+Number Clamp01(Number value): Min(1, Max(0, value));
+// Blend from -> to. t = 0 gives from, t = 1 gives to.
+Number Lerp(Number from, Number to, Number t): from + (to - from) * t;
+// Where value sits between from and to: 0 at from, 1 at to.
+Number InverseLerp(Number from, Number to, Number value): (value - from) / (to - from);
+// Re-scales value from one range to another, e.g. Remap(health, 0, 100, 0.5, 1.5).
+Number Remap(Number value, Number fromLow, Number fromHigh, Number toLow, Number toHigh): toLow + (value - fromLow) / (fromHigh - fromLow) * (toHigh - toLow);
+// Remap, but never outside the target range.
+Number RemapClamped(Number value, Number fromLow, Number fromHigh, Number toLow, Number toHigh): Clamp(Remap(value, fromLow, fromHigh, toLow, toHigh), Min(toLow, toHigh), Max(toLow, toHigh));
+// True if value is between low and high (both included).
+Boolean IsBetween(Number value, Number low, Number high): value >= low && value <= high;
+// True if a and b are within tolerance of each other.
+Boolean IsApproximately(Number a, Number b, Number tolerance = 0.01): AbsoluteValue(a - b) <= tolerance;
+// current moved toward target by at most maxStep (never overshoots).
+Number MovedTowards(Number current, Number target, Number maxStep): current + Clamp(target - current, -maxStep, maxStep);
+
+// ---------- Rounding ----------
+
+// Rounds down to a whole number.
+Number RoundDown(Number value): RoundToInteger(value, Rounding.Down);
+// Rounds up to a whole number.
+Number RoundUp(Number value): RoundToInteger(value, Rounding.Up);
+// Rounds to the nearest whole number.
+Number RoundToNearest(Number value): RoundToInteger(value, Rounding.Nearest);
+// 10 to the power of n, for n = 0 to 7 (a lookup: faster than ^, and OSTW 3.4's optimizer crashes on "^ 1").
+Number PowerOfTen(Number n): [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000][n];
+// Rounds to that many decimals: RoundToDecimals(3.14159, 2) = 3.14.
+Number RoundToDecimals(Number value, Number decimals): RoundToInteger(value * PowerOfTen(decimals), Rounding.Nearest) / PowerOfTen(decimals);
+// Rounded to the nearest multiple of step: RoundToMultiple(17, 5) = 15.
+Number RoundToMultiple(Number value, Number step): RoundToInteger(value / step, Rounding.Nearest) * step;
+
+// ---------- Wrapping (looping indexes, angles) ----------
+
+// Modulo that never goes negative: PositiveModulo(-1, 4) = 3.
+Number PositiveModulo(Number value, Number divisor): (value % divisor + divisor) % divisor;
+// value looped into [low, high): WrappedBetween(370, 0, 360) = 10.
+Number WrappedBetween(Number value, Number low, Number high): low + PositiveModulo(value - low, high - low);
+// The next / previous index in a list of count items, looping around.
+Number NextIndex(Number index, Number count): PositiveModulo(index + 1, count);
+// The index before index, wrapping from 0 back to count - 1.
+Number PreviousIndex(Number index, Number count): PositiveModulo(index - 1, count);
+// Goes 0 -> length -> 0 -> length... as value keeps going up (power meters, patrols).
+Number PingPong(Number value, Number length): length - AbsoluteValue(PositiveModulo(value, length * 2) - length);
+
+// ---------- Basics ----------
+
+// -1, 0 or 1.
+Number Sign(Number value): value > 0 ? 1 : (value < 0 ? -1 : 0);
+// value * value.
+Number Square(Number value): value * value;
+// value * value * value.
+Number Cube(Number value): value * value * value;
+// The long side of a right triangle with sides a and b.
+Number Hypotenuse(Number a, Number b): SquareRoot(a * a + b * b);
+// Halfway between a and b.
+Number AverageOf(Number a, Number b): (a + b) / 2;
+// The smallest of three numbers.
+Number Min3(Number a, Number b, Number c): Min(a, Min(b, c));
+// The largest of three numbers.
+Number Max3(Number a, Number b, Number c): Max(a, Max(b, c));
+// part as a percentage of whole.
+Number AsPercentOf(Number part, Number whole): part / whole * 100;
+// True for 0, 2, 4...
+Boolean IsEven(Number value): value % 2 == 0;
+// True for 1, 3, 5...
+Boolean IsOdd(Number value): value % 2 != 0;
+// Converts degrees to radians.
+Number DegreesToRadians(Number degrees): degrees * 0.0174532925;
+// Converts radians to degrees.
+Number RadiansToDegrees(Number radians): radians * 57.2957795;
+// How many whole times divisor fits into value: Quotient(17, 5) = 3.
+Number Quotient(Number value, Number divisor): RoundToInteger(value / divisor, Rounding.Down);
+// percent percent of value: PercentOf(200, 15) = 30.
+Number PercentOf(Number value, Number percent): value * percent / 100;
+
+// ---------- Constants, powers and logarithms ----------
+
+// Euler's number e (2.71828...), the base of natural logarithms. For pi, OSTW has Pi() built in.
+Number EulersNumber: 2.71828182845905;
+
+// e to the power of x. Don't pass a constant 1: OSTW 3.4's optimizer crashes on "^ 1".
+Number Exp(Number x): EulersNumber ^ x;
+// The natural logarithm (ln) of value, good to about 3 decimals. Overwatch has no log, so this uses (value ^ 0.0001 - 1) * 10000.
+Number NaturalLog(Number value): (value ^ 0.0001 - 1) * 10000;
+// A rougher natural logarithm, good to about 2 decimals (the same trick with ^ 0.001).
+Number RoughNaturalLog(Number value): (value ^ 0.001 - 1) * 1000;
+// A more exact natural logarithm: NaturalLog plus one Newton step (about 3 times the elements).
+Number PreciseNaturalLog(Number value): NaturalLog(value) - 1 + value * EulersNumber ^ (0 - NaturalLog(value));
+// The logarithm of value in any base: Logarithm(1000) = 3, Logarithm(8, 2) = 3.
+Number Logarithm(Number value, Number logBase = 10): (value ^ 0.0001 - 1) / (logBase ^ 0.0001 - 1);
+
+// ---------- Easing (t from 0 to 1) ----------
+
+// Smooth start and end.
+Number SmoothStep(Number t): Clamp01(t) * Clamp01(t) * (3 - 2 * Clamp01(t));
+// Starts slow, speeds up.
+Number EaseIn(Number t): Clamp01(t) * Clamp01(t);
+// Starts fast, slows down.
+Number EaseOut(Number t): 1 - (1 - Clamp01(t)) * (1 - Clamp01(t));
+// Slow, fast, slow (sine curve).
+Number EaseInOut(Number t): (1 - CosineFromDegrees(Clamp01(t) * 180)) / 2;
+// Overshoots a little past 1, then settles (pop-in UI, bouncy spawns).
+Number EaseOutBack(Number t): 1 + 2.70158 * Cube(Clamp01(t) - 1) + 1.70158 * Square(Clamp01(t) - 1);

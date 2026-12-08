@@ -82,7 +82,7 @@ namespace Deltin.Deltinteger.Parse
             Importer.FromEntryPoint(this, entryPoint);
 
             Translate();
-            if (!Diagnostics.ContainsErrors())
+            if (!translateSettings.AnalyzeOnly && !Diagnostics.ContainsErrors())
                 try
                 {
                     ToWorkshop(translateSettings.AdditionalRules);
@@ -164,6 +164,7 @@ namespace Deltin.Deltinteger.Parse
             GlobalFunctions.GlobalFunctions.Add(this, GlobalScope); // Add built-in methods.
 
             CollectFunctionDeclarations();
+            CollectListeners();
 
             StagedInitiation.Start();
 
@@ -190,7 +191,12 @@ namespace Deltin.Deltinteger.Parse
                         RulesetScope.AddType(newEnum);
                         Types.AllTypes.Add(newEnum);
                         Types.DefinedTypes.Add(newEnum);
-                    });
+                    },
+                    // Machine: a type whose values are its states (with Start, GoTo, Stop, Current and IsRunning), so
+                    // variables can hold a state.
+                    machine: machineContext => GetComponent<Machines.MachinesComponent>().Declare(new ParseInfo(script, this), RulesetScope, machineContext),
+                    // Interface: a type whose values are objects of the classes that implement it.
+                    interfaceContext: interfaceContext => GetComponent<Interfaces.InterfacesComponent>().Declare(new ParseInfo(script, this), RulesetScope, interfaceContext));
         }
 
         void CollectVariableReservations()
@@ -228,9 +234,11 @@ namespace Deltin.Deltinteger.Parse
                     {
                         if (declaration is VariableDeclaration variable)
                         {
-                            Var var = new RuleLevelVariable(
-                                RulesetScope,
-                                new DefineContextHandler(new ParseInfo(script, this) { ScopedVanillaVariables = scopedVanillaVariables }, variable)).GetVar();
+                            var variableParseInfo = new ParseInfo(script, this) { ScopedVanillaVariables = scopedVanillaVariables };
+                            Var var = new RuleLevelVariable(RulesetScope, new DefineContextHandler(variableParseInfo, variable)).GetVar();
+
+                            // A property's set is a method of the top level.
+                            Properties.PropertySetters.Make(variableParseInfo, this, null, variable, var);
 
                             if (var.StoreType != StoreType.None)
                             {
@@ -280,9 +288,24 @@ namespace Deltin.Deltinteger.Parse
                     {
                         var analyzedSubroutineCollection = analyzedVanillaVariables[vanillaCollection];
                         analyzedSubroutineCollection.AddToScope(scopedSubroutines);
-                    }
+                    },
+                    // Event: declared like a method (firing it is calling it).
+                    eventDeclaration: eventContext => GetComponent<Events.EventsComponent>().Declare(parseInfo, RulesetScope, eventContext),
+                    // Sequence: declared as a type, with Start, Stop and IsRunning.
+                    sequence: sequenceContext => GetComponent<Sequences.SequencesComponent>().Declare(parseInfo, RulesetScope, sequenceContext),
+                    // Machine: declared with the types. Its name can't be a variable's or a method's either.
+                    machine: machineContext => GetComponent<Machines.MachinesComponent>().CheckName(parseInfo, RulesetScope, machineContext)
                 );
             }
+        }
+
+        /// <summary>Attaches each listener (on Name { ... }) to its event. This happens after every event is declared and
+        /// before any block is analyzed, so an event knows all its listeners, in the order they are read.</summary>
+        void CollectListeners()
+        {
+            foreach (ScriptFile script in Importer.ScriptFiles)
+                RootElement.Iter(script.Context.RootItems, listener: listener =>
+                    GetComponent<Events.EventsComponent>().Listen(new ParseInfo(script, this), RulesetScope, listener));
         }
 
         void CollectHooks()
@@ -395,6 +418,10 @@ namespace Deltin.Deltinteger.Parse
                 if (value is IndexReference indexReference)
                     DebugVariables.Add(variable, indexReference);
             }
+
+            // @Hud texts (Tags.cs), now that the variables have their places.
+            if (IsComponent<TaggedVariables>(out var taggedVariables))
+                taggedVariables.CreateHuds(this);
 
             // Parse the rules.
             foreach (var ruleVariant in rules)

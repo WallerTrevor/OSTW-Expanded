@@ -1,0 +1,44 @@
+import "combat.ostw";
+
+// ============================================================================
+//  Turrets: stationary guns that shoot the nearest enemy in sight (tower defense, base defense, traps).
+//  Call StepTurret every shot interval from a loop rule.
+// ============================================================================
+
+// The closest living player of targetTeam within range that the turret can see, or null.
+Player TurretTarget(Vector position, Team targetTeam, Number range = 25): FirstOf(SortedArray(FilteredArray(AllLivingPlayers(targetTeam),
+    DistanceBetween(ArrayElement(), position) <= range && IsInLineOfSight(position, EyePosition(ArrayElement()), BarrierLOS.NoBarriersBlock)),
+    DistanceBetween(ArrayElement(), position)));
+// The turret has someone to shoot.
+Boolean TurretHasTarget(Vector position, Team targetTeam, Number range = 25): EntityExists(TurretTarget(position, targetTeam, range));
+
+// Shoots a target: damage, a hit flash and a shot sound.
+void ShootFromTurret(in Vector position, in Player target, in Player owner = null, in Number damage = 15)
+{
+    Damage(target, owner, damage);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.BadExplosion, Color.Orange, EyePosition(target), 0.5);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.DebuffImpactSound, Color.White, position, 60);
+}
+
+// One turret shot at the closest enemy in sight, if any.
+void StepTurret(in Vector position, in Team targetTeam, in Player owner = null, in Number range = 25, in Number damage = 15)
+{
+    if (TurretHasTarget(position, targetTeam, range))
+    {
+        ShootFromTurret(position, TurretTarget(position, targetTeam, range), owner, damage);
+    }
+}
+
+// Draws the turret: an orb on a ring.
+void ShowTurret(in Vector position, in Color color = Color.Red)
+{
+    CreateEffect(AllPlayers(Team.All), Effect.Orb, color, position, 0.6, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateEffect(AllPlayers(Team.All), Effect.Ring, color, position - Vector(0, 1, 0), 1, EffectRev.VisibleToPositionRadiusAndColor);
+}
+
+// A laser sight from the turret to whoever it's targeting.
+void ShowTurretSight(in Vector position, in Team targetTeam, in Number range = 25)
+{
+    CreateBeamEffect(TurretHasTarget(position, targetTeam, range) ? AllPlayers(Team.All) : null, BeamType.TorbjornTurretSightBeam, position,
+        EyePosition(TurretTarget(position, targetTeam, range)), Color.Red, EffectRev.VisibleToPositionRadiusAndColor);
+}

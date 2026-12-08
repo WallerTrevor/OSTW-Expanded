@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Deltin.Deltinteger.Compiler;
 using Deltin.Deltinteger.Compiler.SyntaxTree;
 using Deltin.Deltinteger.LanguageServer;
@@ -12,6 +13,11 @@ namespace Deltin.Deltinteger.Parse
         public Location DefinedAt { get; }
         public bool[] GenericAssigns { get; }
         public ParsedMetaComment Doc { get; }
+        /// <summary>A record (Records.cs): its fields are its values, which can't be assigned; new Name(...) sets them
+        /// in order, and == compares them.</summary>
+        public bool IsRecord => _context.Record is not null;
+        public DeltinScript DeltinScript => _parseInfo.TranslateInfo;
+        public CodeType BooleanType => _parseInfo.Types.Boolean();
         readonly ParseInfo _parseInfo;
         readonly ClassContext _context;
         readonly Scope _scope;
@@ -42,7 +48,7 @@ namespace Deltin.Deltinteger.Parse
             {
                 parseInfo.Script.AddHover(
                     range: typeContext.Identifier.Range,
-                    content: IDefinedTypeInitializer.Hover("struct", this));
+                    content: IDefinedTypeInitializer.Hover(typeContext.Record is null ? "struct" : "record", this));
                 parseInfo.Script.Elements.AddDeclarationCall(this, new DeclarationCall(typeContext.Identifier.Range, true));
             }
 
@@ -53,6 +59,14 @@ namespace Deltin.Deltinteger.Parse
         {
             _staticScope = _scope.Child(true);
             _objectScope = _staticScope.Child(true);
+
+            // Only classes implement interfaces (a struct's other types after ':' are ignored, as they always were).
+            foreach (var inheritContext in _context.Inheriting)
+            {
+                var name = inheritContext.GenericToken?.Text;
+                if (name is not null && _scope.TypesFromName(name).Any(type => type.GetInstance() is Interfaces.InterfaceType))
+                    _parseInfo.Script.Diagnostics.Error($"{Name} is a struct, so it can't implement an interface: only classes can", inheritContext.GenericToken.GetRange(inheritContext.Range));
+            }
 
             // Add type args to scopes.
             foreach (var type in GenericTypes)
@@ -72,8 +86,14 @@ namespace Deltin.Deltinteger.Parse
                     Methods.Add(method);
             }
 
+            // A record's fields are its values: others in its body would be left out of new Name(...) and could change.
+            if (IsRecord)
+                foreach (var declaration in _context.Declarations.OfType<VariableDeclaration>())
+                    if (!declaration.RecordField && !declaration.MacroSymbol && !declaration.Attributes.Static)
+                        _parseInfo.Script.Diagnostics.Error($"A record's fields are its values, in its parentheses: give {Name} a value {declaration.Identifier?.Text} there instead", declaration.Identifier?.Range ?? DefinedAt.range);
+
             if (Variables.Count == 0)
-                _parseInfo.Script.Diagnostics.Error("Structs require at least 1 assignable variable", DefinedAt.range);
+                _parseInfo.Script.Diagnostics.Error(IsRecord ? $"A record needs at least one value, such as record {Name}(Number Value)" : "Structs require at least 1 assignable variable", DefinedAt.range);
         }
 
         public void GetContent()

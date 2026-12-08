@@ -1,0 +1,70 @@
+playervar define HelixFiring ! = false;
+
+rule: "Soldier 76 - Fire Helix"
+Event.OnDamageDealt
+Team.All
+if (HeroOf(EventPlayer()) == Hero.Soldier76)
+if (HelixFiring == false)
+{
+    HelixFiring = true;
+
+    define direction ! = FacingDirectionOf(EventPlayer());
+    define start ! = EyePosition(EventPlayer());
+    define impact ! = RayCastHitPosition(
+        start,
+        start + direction * 100,
+        AllPlayers(OppositeTeamOf(TeamOf(EventPlayer()))),
+        EventPlayer(),
+        true
+    );
+
+    Wait(
+        Max(DistanceBetween(start, impact) / 35, 0.25),
+        WaitBehavior.IgnoreCondition
+    );
+
+    define forward ! = Normalize(Vector(direction.X, 0, direction.Z));
+    define right ! = CrossProduct(forward, Vector(0, 1, 0));
+    define offsets ! = [
+        forward * 3,
+        right * 3,
+        -right * 3,
+        -forward * 3
+    ];
+    for (define i = 0; 4; 1)
+    {
+        define launchDirection = Normalize(
+            offsets[i] + Vector(0, 1, 0) * 2.4
+        );
+        CreateProjectile(
+            ProjectileType.OrbProjectile,
+            EventPlayer(),
+            impact + Vector(0, 2, 0),
+            launchDirection,
+            Relative.ToWorld,
+            ModifyHealthType.Damage,
+            Team.All,
+            75,
+            1,
+            4,
+            PlayEffect.GoodExplosion,
+            PlayEffect.ExplosionSound,
+            0.08,
+            5,
+            5,
+            0,
+            0,
+            20
+        );
+    }
+}
+
+rule: "Soldier 76 - Reset Helix Trigger"
+Event.OngoingPlayer
+Team.All
+if (IsFiringSecondary(EventPlayer()) == false)
+if (HelixFiring == true)
+{
+    Wait(6, WaitBehavior.IgnoreCondition);
+    HelixFiring = false;
+}

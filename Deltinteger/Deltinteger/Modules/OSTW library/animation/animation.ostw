@@ -1,0 +1,95 @@
+import "../math/math.ostw";
+import "../vectors/vectors.ostw";
+
+// ============================================================================
+//  Animation: procedural motion for things built from effects and for cameras.
+//  Springs that follow a target smoothly (or with a bouncy wobble), two-part limbs that reach for a spot (inverse
+//  kinematics), feet that find the ground and step in a walk cycle, smooth curves through a list of points, and
+//  bounce and elastic easing. Spring state is a variable of yours holding [value, velocity]; start it as [start, 0]
+//  (for positions [start, Vector(0, 0, 0)]).
+// ============================================================================
+
+// ---------- Springs ----------
+
+// Moves state's value smoothly toward target, slowing as it arrives without overshooting (smooth cameras and HUD numbers).
+// smoothTime is about how long it takes; stepSeconds is the time between calls. Works for numbers and vectors.
+void StepSpring(ref Any[] state, in Any target, in Number smoothTime = 0.3, in Number stepSeconds = 0.016)
+{
+    state = [target + (state[0] - target + (state[1] + (state[0] - target) * (2 / smoothTime)) * stepSeconds) / (1 + 2 / smoothTime * stepSeconds +
+        0.48 * (2 / smoothTime * stepSeconds) * (2 / smoothTime * stepSeconds) + 0.235 * (2 / smoothTime * stepSeconds) * (2 / smoothTime * stepSeconds) *
+        (2 / smoothTime * stepSeconds)), (state[1] - (state[1] + (state[0] - target) * (2 / smoothTime)) * stepSeconds * (2 / smoothTime)) / (1 + 2 /
+        smoothTime * stepSeconds + 0.48 * (2 / smoothTime * stepSeconds) * (2 / smoothTime * stepSeconds) + 0.235 * (2 / smoothTime * stepSeconds) *
+        (2 / smoothTime * stepSeconds) * (2 / smoothTime * stepSeconds))];
+}
+// A bouncy spring that overshoots and wobbles before it settles (jelly, antennas, recoil): stiffness 100 to 400, damping 5 to 20.
+void StepWobble(ref Any[] state, in Any target, in Number stiffness = 200, in Number damping = 10, in Number stepSeconds = 0.016)
+{
+    state = [state[0] + (state[1] + ((target - state[0]) * stiffness - state[1] * damping) * stepSeconds) * stepSeconds, state[1] + ((target - state[0]) *
+        stiffness - state[1] * damping) * stepSeconds];
+}
+// A spring's current value.
+Any SpringValue(Any[] state): state[0];
+
+// ---------- Limbs and feet ----------
+
+// The joint (elbow or knee) of a two-part limb from origin that reaches for target, bending toward bendToward.
+// upperLength is origin to joint, lowerLength joint to tip. If target is out of reach the limb points straight at it.
+Vector LimbJoint(Vector origin, Vector target, Number upperLength, Number lowerLength, Vector bendToward): origin + DirectionTowards(origin, target) *
+    ((upperLength * upperLength - lowerLength * lowerLength + Min(DistanceBetween(origin, target), upperLength + lowerLength - 0.001) *
+    Min(DistanceBetween(origin, target), upperLength + lowerLength - 0.001)) / (2 * Max(0.001, Min(DistanceBetween(origin, target), upperLength + lowerLength -
+    0.001)))) + Normalize(bendToward - origin - DirectionTowards(origin, target) * DotProduct(bendToward - origin, DirectionTowards(origin, target))) *
+    SquareRoot(Max(0, upperLength * upperLength - ((upperLength * upperLength - lowerLength * lowerLength + Min(DistanceBetween(origin, target), upperLength +
+    lowerLength - 0.001) * Min(DistanceBetween(origin, target), upperLength + lowerLength - 0.001)) / (2 * Max(0.001, Min(DistanceBetween(origin, target),
+    upperLength + lowerLength - 0.001)))) * ((upperLength * upperLength - lowerLength * lowerLength + Min(DistanceBetween(origin, target), upperLength +
+    lowerLength - 0.001) * Min(DistanceBetween(origin, target), upperLength + lowerLength - 0.001)) / (2 * Max(0.001, Min(DistanceBetween(origin, target),
+    upperLength + lowerLength - 0.001))))));
+// Where a limb of totalLength from origin ends up when it reaches for target (target itself when it's in reach).
+Vector LimbTip(Vector origin, Vector target, Number totalLength): origin + DirectionTowards(origin, target) * Min(DistanceBetween(origin, target), totalLength);
+// Where a foot lands under a spot: a ray down onto the ground (the spot itself over a hole).
+Vector FootSpot(Vector spot, Number reach = 3): RayCastHitPosition(spot + Vector(0, reach / 2, 0), spot - Vector(0, reach, 0), null, AllPlayers(Team.All),
+    false);
+// How far through a repeating cycle it is now, 0 to 1 (give the other leg an offset of 0.5).
+Number CyclePhase(Number cyclesPerSecond = 1, Number offset = 0): PositiveModulo(TotalTimeElapsed() * cyclesPerSecond + offset, 1);
+// A foot in a walk cycle: during the first half of phase it lifts and swings forward along forward, during the second half
+// it stays down and slides back (the body moving over it). home is the foot's middle spot, stride the step length.
+Vector FootStepPosition(Vector home, Vector forward, Number stride, Number phase, Number height = 0.4): home + forward * (stride * (phase < 0.5 ?
+    phase * 2 - 0.5 : 1.5 - phase * 2)) + Vector(0, phase < 0.5 ? SineFromDegrees(phase * 360) * height : 0, 0);
+
+// ---------- Curves through points ----------
+
+// A smooth curve that passes through every point of points (Catmull-Rom); t from 0 at the first point to 1 at the last.
+Vector PointOnSmoothCurve(Vector[] points, Number t): 0.5 * (2 * points[Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2)] +
+    (points[Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2) + 1] - points[Max(0, Min(RoundDown(Clamp01(t) * (CountOf(points) -
+    1)), CountOf(points) - 2) - 1)]) * (Clamp01(t) * (CountOf(points) - 1) - Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2)) +
+    (2 * points[Max(0, Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2) - 1)] - 5 * points[Min(RoundDown(Clamp01(t) *
+    (CountOf(points) - 1)), CountOf(points) - 2)] + 4 * points[Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2) + 1] -
+    points[Min(CountOf(points) - 1, Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2) + 2)]) * Square(Clamp01(t) *
+    (CountOf(points) - 1) - Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2)) + (3 * points[Min(RoundDown(Clamp01(t) *
+    (CountOf(points) - 1)), CountOf(points) - 2)] - points[Max(0, Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2) - 1)] - 3 *
+    points[Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2) + 1] + points[Min(CountOf(points) - 1, Min(RoundDown(Clamp01(t) *
+    (CountOf(points) - 1)), CountOf(points) - 2) + 2)]) * Cube(Clamp01(t) * (CountOf(points) - 1) - Min(RoundDown(Clamp01(t) * (CountOf(points) -
+    1)), CountOf(points) - 2)));
+// The direction along that curve at t (to face where a ride or a camera rail is going).
+Vector SmoothCurveDirection(Vector[] points, Number t): Normalize(points[Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2) + 1] -
+    points[Max(0, Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2) - 1)] + 2 * (2 * points[Max(0, Min(RoundDown(Clamp01(t) *
+    (CountOf(points) - 1)), CountOf(points) - 2) - 1)] - 5 * points[Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2)] + 4 *
+    points[Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2) + 1] - points[Min(CountOf(points) - 1, Min(RoundDown(Clamp01(t) *
+    (CountOf(points) - 1)), CountOf(points) - 2) + 2)]) * (Clamp01(t) * (CountOf(points) - 1) - Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)),
+    CountOf(points) - 2)) + 3 * (3 * points[Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2)] - points[Max(0,
+    Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2) - 1)] - 3 * points[Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)),
+    CountOf(points) - 2) + 1] + points[Min(CountOf(points) - 1, Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2) + 2)]) *
+    (Clamp01(t) * (CountOf(points) - 1) - Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2)) * (Clamp01(t) *
+    (CountOf(points) - 1) - Min(RoundDown(Clamp01(t) * (CountOf(points) - 1)), CountOf(points) - 2)));
+
+// ---------- Easing ----------
+
+// Bounces into place like a dropped ball, 0 to 1 over t from 0 to 1.
+Number EaseBounce(Number t): Clamp01(t) < 0.3636 ? 7.5625 * Square(Clamp01(t)) : (Clamp01(t) < 0.7273 ? 7.5625 * Square(Clamp01(t) -
+    0.5455) + 0.75 : (Clamp01(t) < 0.9091 ? 7.5625 * Square(Clamp01(t) - 0.8182) + 0.9375 : 7.5625 * Square(Clamp01(t) - 0.9545) + 0.984375));
+// Snaps past 1 and wobbles back like a spring, 0 to 1 over t from 0 to 1.
+Number EaseElastic(Number t): t <= 0 ? 0 : (t >= 1 ? 1 : 2 ^ (-10 * t) * SineFromDegrees((t * 10 - 0.75) * 120) + 1);
+// One smooth bump: 0 at t = 0, 1 at t = 0.5, 0 again at t = 1 (pulses, hops, flashes).
+Number EasePulse(Number t): SineFromDegrees(Clamp01(t) * 180);
+// A direction turned toward target by at most maxDegrees (turrets, heads and eyes that turn at a limited speed).
+Vector DirectionTurnedToward(Vector current, Vector target, Number maxDegrees): AngleBetweenDirections(current, target) <= maxDegrees ? Normalize(target) :
+    Normalize(Normalize(current) * SineFromDegrees(AngleBetweenDirections(current, target) - maxDegrees) + Normalize(target) * SineFromDegrees(maxDegrees));

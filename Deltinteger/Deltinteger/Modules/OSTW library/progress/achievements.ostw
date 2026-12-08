@@ -1,0 +1,29 @@
+import "../effects/effects.ostw";
+
+// ============================================================================
+//  Achievements: goals with a counter and an unlocked flag of yours, announced once when reached.
+// ============================================================================
+
+// The goal has been reached.
+Boolean IsAchievementReached(Number value, Number goal): value >= goal;
+// "Sharpshooter  7/10" or "Sharpshooter  done".
+String AchievementProgressText(String name, Number value, Number goal): value >= goal ? <"<0>  done", name> : <"<0>  <1>/<2>", name, Min(value, goal), goal>;
+
+// Unlocks the achievement the first time value reaches goal: a big message for the player and a note for everyone.
+void CheckAchievement(ref Boolean unlocked, in Player player, in Number value, in Number goal, in String name)
+{
+    if (!unlocked && value >= goal)
+    {
+        unlocked = true;
+        BigMessage(player, <"Achievement: <0>", name>);
+        SmallMessage(RemoveFromArray(AllPlayers(Team.All), player), <"<0> unlocked <1>", player, name>);
+        PlayPickupFlash(EyePosition(player), Color.Yellow);
+    }
+}
+
+// A progress bar toward the achievement, hidden once it's done.
+void ShowAchievementProgress(in Player player, in String name, in Number value, in Number goal, in Number sortOrder = 0)
+{
+    CreateProgressBarHudText(value < goal ? player : null, Min(100, value / goal * 100), AchievementProgressText(name, value, goal), Location.Right, sortOrder,
+        Color.Yellow, Color.White, ProgressBarHudEvaluation.VisibleToValuesAndColor, Spectators.DefaultVisibility);
+}

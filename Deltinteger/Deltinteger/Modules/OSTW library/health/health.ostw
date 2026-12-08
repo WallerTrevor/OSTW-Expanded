@@ -1,0 +1,89 @@
+// ============================================================================
+//  Health: exact health setting, armor and shield pools, lifesteal, assists and environmental kill credit.
+// ============================================================================
+
+// Health missing from full.
+Number MissingHealth(Player player = EventPlayer()): MaxHealth(player) - Health(player);
+// Below fraction of full health.
+Boolean IsCriticalHealth(Player player = EventPlayer(), Number fraction = 0.25): NormalizedHealth(player) < fraction;
+// Armor left.
+Number ArmorOf(Player player = EventPlayer()): HealthOfType(player, HealthType.Armor);
+// Shields left.
+Number ShieldsOf(Player player = EventPlayer()): HealthOfType(player, HealthType.Shields);
+// Plain health left (not counting armor and shields).
+Number PlainHealthOf(Player player = EventPlayer()): HealthOfType(player, HealthType.Health);
+// "200 health  50 armor  25 shields".
+String HealthBreakdownText(Player player = EventPlayer()): <"<0> health  <1> armor  <2> shields", RoundToInteger(PlainHealthOf(player), Rounding.Up),
+    RoundToInteger(ArmorOf(player), Rounding.Up), RoundToInteger(ShieldsOf(player), Rounding.Up)>;
+// How much a lifesteal of percent heals for damage dealt.
+Number LifestealAmount(Number damage, Number percent = 20): damage * percent / 100;
+
+// Sets health to exactly amount.
+void SetHealth(in Player player, in Number amount)
+{
+    SetPlayerHealth(player, amount);
+}
+
+// Sets health to percent of maximum.
+void SetHealthPercent(in Player player, in Number percent)
+{
+    SetPlayerHealth(player, MaxHealth(player) * percent / 100);
+}
+
+// Fills health to maximum.
+void FillHealth(in Player player)
+{
+    SetPlayerHealth(player, MaxHealth(player));
+}
+
+// Gives the player extra armor (kept until removed). poolId is a variable of yours, for RemoveHealthPool.
+void AddArmor(ref Any poolId, in Player player, in Number amount = 100)
+{
+    AddHealthPoolToPlayer(player, HealthType.Armor, amount, true, false);
+    poolId = LastCreatedHealthPool();
+}
+
+// Gives the player extra shields that recharge.
+void AddShields(ref Any poolId, in Player player, in Number amount = 100)
+{
+    AddHealthPoolToPlayer(player, HealthType.Shields, amount, true, false);
+    poolId = LastCreatedHealthPool();
+}
+
+// Gives the player extra plain health.
+void AddExtraHealth(ref Any poolId, in Player player, in Number amount = 100)
+{
+    AddHealthPoolToPlayer(player, HealthType.Health, amount, true, false);
+    poolId = LastCreatedHealthPool();
+}
+
+// Removes a health pool made by AddArmor / Shields / Extra.
+void RemoveHealthPool(in Any poolId)
+{
+    RemoveHealthPoolFromPlayer(poolId);
+}
+
+// Removes every health pool the workshop gave the player.
+void RemoveAllHealthPools(in Player player)
+{
+    RemoveAllHealthPoolsFromPlayer(player);
+}
+
+// Heals the attacker for percent of damage dealt (call it in a Player Dealt Damage rule with EventDamage()).
+void ApplyLifesteal(in Player attacker, in Number damage, in Number percent = 20)
+{
+    Heal(attacker, attacker, LifestealAmount(damage, percent));
+}
+
+// Gives assisters assist credit when target dies. assistId is a variable of yours (stop it with StopAssist).
+void GiveAssist(ref Any assistId, in Any assisters, in Player target)
+{
+    StartAssist(assisters, target, Assist.AssistersAndTargets);
+    assistId = LastAssistID();
+}
+
+// Credits a player when victim dies to the environment (knocked off the map counts as their kill: sumo, knockback modes).
+void CreditEnvironmentKill(in Player victim, in Player credited)
+{
+    SetEnvironmentCreditPlayer(victim, credited);
+}

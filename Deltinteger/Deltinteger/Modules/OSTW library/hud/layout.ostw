@@ -1,0 +1,100 @@
+import "text.ostw";
+import "colors.ostw";
+import "../input/input.ostw";
+
+// ============================================================================
+//  Layout: ready-made HUD blocks built from several HUD texts: menus, scoreboards, stat bars, player cards,
+//  controls lists and spacers. Everything you pass stays live, so a menu follows your selected index variable.
+// ============================================================================
+
+// A menu of up to 6 options with the selected one marked and yellow (point selected at a variable you change with buttons). 7 texts.
+void CreateMenuHud(in Any viewer, in String title, in String[] options, in Number selected, Location location = Location.Right, in Number sortStart = 0)
+{
+    CreateHudText(viewer, title, null, null, location, sortStart, Color.White, Color.White, Color.White, HudTextRev.VisibleToSortOrderStringAndColor,
+        Spectators.DefaultVisibility);
+    CreateHudText(CountOf(options) > 0 ? viewer : null, null, null, <"<0><1>", selected == 0 ? "> " : "   ", options[0]>, location, sortStart + 1,
+        Color.White, Color.White, selected == 0 ? Color.Yellow : Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(options) > 1 ? viewer : null, null, null, <"<0><1>", selected == 1 ? "> " : "   ", options[1]>, location, sortStart + 2,
+        Color.White, Color.White, selected == 1 ? Color.Yellow : Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(options) > 2 ? viewer : null, null, null, <"<0><1>", selected == 2 ? "> " : "   ", options[2]>, location, sortStart + 3,
+        Color.White, Color.White, selected == 2 ? Color.Yellow : Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(options) > 3 ? viewer : null, null, null, <"<0><1>", selected == 3 ? "> " : "   ", options[3]>, location, sortStart + 4,
+        Color.White, Color.White, selected == 3 ? Color.Yellow : Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(options) > 4 ? viewer : null, null, null, <"<0><1>", selected == 4 ? "> " : "   ", options[4]>, location, sortStart + 5,
+        Color.White, Color.White, selected == 4 ? Color.Yellow : Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(options) > 5 ? viewer : null, null, null, <"<0><1>", selected == 5 ? "> " : "   ", options[5]>, location, sortStart + 6,
+        Color.White, Color.White, selected == 5 ? Color.Yellow : Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+}
+
+// A live top-5 scoreboard: a title and "1. Name  12" lines, best first. 6 texts.
+void CreateScoreboardHud(in Any viewer, in Player[] players = AllPlayers(Team.All), in String title = "Scores", Location location = Location.Right,
+    in Number sortStart = 20)
+{
+    CreateHudText(viewer, title, null, null, location, sortStart, Color.Yellow, Color.White, Color.White, HudTextRev.VisibleToSortOrderStringAndColor,
+        Spectators.DefaultVisibility);
+    CreateHudText(CountOf(players) > 0 ? viewer : null, null, null, RankLineText(1, SortedArray(players, -ScoreOf(ArrayElement()))[0],
+        ScoreOf(SortedArray(players, -ScoreOf(ArrayElement()))[0])), location, sortStart + 1, Color.White, Color.White, Color.Yellow,
+        HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(players) > 1 ? viewer : null, null, null, RankLineText(2, SortedArray(players, -ScoreOf(ArrayElement()))[1],
+        ScoreOf(SortedArray(players, -ScoreOf(ArrayElement()))[1])), location, sortStart + 2, Color.White, Color.White, Color.White,
+        HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(players) > 2 ? viewer : null, null, null, RankLineText(3, SortedArray(players, -ScoreOf(ArrayElement()))[2],
+        ScoreOf(SortedArray(players, -ScoreOf(ArrayElement()))[2])), location, sortStart + 3, Color.White, Color.White, Color.White,
+        HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(players) > 3 ? viewer : null, null, null, RankLineText(4, SortedArray(players, -ScoreOf(ArrayElement()))[3],
+        ScoreOf(SortedArray(players, -ScoreOf(ArrayElement()))[3])), location, sortStart + 4, Color.White, Color.White, Color.White,
+        HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+    CreateHudText(CountOf(players) > 4 ? viewer : null, null, null, RankLineText(5, SortedArray(players, -ScoreOf(ArrayElement()))[4],
+        ScoreOf(SortedArray(players, -ScoreOf(ArrayElement()))[4])), location, sortStart + 5, Color.White, Color.White, Color.White,
+        HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+}
+
+// "Team 1  3 - 2  Team 2" at the top, in team colors.
+void CreateTeamScoresHud(in Any viewer = AllPlayers(Team.All), Location location = Location.Top, in Number sortOrder = -20)
+{
+    CreateHudText(viewer, <"<0> - <1>", TeamScore(Team.Team1), TeamScore(Team.Team2)>, "Team 1  vs  Team 2", null, location, sortOrder, Color.White,
+        Color.White, Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+}
+
+// A labelled bar: "Shield  60/100".
+void CreateStatBarHud(in Any viewer, in String label, in Number value, in Number maximum, in Color color = Color.SkyBlue, Location location = Location.Left,
+    in Number sortOrder = 0)
+{
+    CreateProgressBarHudText(viewer, value / maximum * 100, <"<0>  <1>/<2>", label, RoundToNearest(value), maximum>, location, sortOrder, color, Color.White,
+        ProgressBarHudEvaluation.VisibleToValuesAndColor, Spectators.DefaultVisibility);
+}
+
+// A bar draining from full to empty until endTime (a TotalTimeElapsed() timestamp), with the time left.
+void CreateTimerBarHud(in Any viewer, in Number endTime, in Number totalSeconds, in String label = "Time", Location location = Location.Top,
+    in Number sortOrder = -15)
+{
+    CreateProgressBarHudText(viewer, Max(0, endTime - TotalTimeElapsed()) / totalSeconds * 100, <"<0>  <1>", label, TimeLeftText(endTime)>, location,
+        sortOrder, TimeLeftColor(endTime - TotalTimeElapsed(), totalSeconds * 0.3, totalSeconds * 0.1), Color.White,
+        ProgressBarHudEvaluation.VisibleToValuesAndColor, Spectators.DefaultVisibility);
+}
+
+// A player card: hero icon and name, health under it, in their team's color.
+void CreatePlayerCardHud(in Any viewer, in Player player, Location location = Location.Left, in Number sortOrder = 0)
+{
+    CreateHudText(viewer, <"<0> <1>", HeroIconString(HeroOf(player)), player>, HealthText(player), null, location, sortOrder, PlayerTeamColor(player),
+        PlayerHealthColor(player), Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+}
+
+// Up to three control hints in a block: "Interact  open the door".
+void CreateControlsHud(in Any viewer, in Button button1, in String action1, in Button button2, in String action2, in Button button3, in String action3,
+    Location location = Location.Right, in Number sortStart = 40)
+{
+    CreateHudText(viewer, null, null, ButtonPrompt(button1, action1), location, sortStart, Color.White, Color.White, Color.White,
+        HudTextRev.VisibleToSortOrderAndString, Spectators.DefaultVisibility);
+    CreateHudText(viewer, null, null, ButtonPrompt(button2, action2), location, sortStart + 1, Color.White, Color.White, Color.White,
+        HudTextRev.VisibleToSortOrderAndString, Spectators.DefaultVisibility);
+    CreateHudText(viewer, null, null, ButtonPrompt(button3, action3), location, sortStart + 2, Color.White, Color.White, Color.White,
+        HudTextRev.VisibleToSortOrderAndString, Spectators.DefaultVisibility);
+}
+
+// Empty lines that push the HUD texts after it down.
+void CreateSpacerHud(in Any viewer, in Number lines = 3, Location location = Location.Top, in Number sortOrder = 0)
+{
+    CreateHudText(viewer, null, null, NewLinesText(lines), location, sortOrder, Color.White, Color.White, Color.White, HudTextRev.VisibleToSortOrderAndString,
+        Spectators.DefaultVisibility);
+}

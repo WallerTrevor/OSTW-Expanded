@@ -1,0 +1,39 @@
+// ============================================================================
+//  Streaks: kill streaks and multikills. Keep a streak count, a multikill count and the last kill time in
+//  player variables of yours; call CountStreakKill in a Player Earned Elimination rule and EndStreak when they die.
+// ============================================================================
+
+// "Killing spree" at 3, "Rampage" at 5, "Unstoppable" at 7, "Legendary" at 10 ("" between).
+String StreakName(Number streak): streak == 3 ? "Killing spree" : (streak == 5 ? "Rampage" : (streak == 7 ? "Unstoppable" : (streak == 10 ?
+    "Legendary" : "")));
+// "Double kill", "Triple kill", "Quad kill", "Team wipe" for 2, 3, 4, 5+ kills in quick succession ("" for 1).
+String MultikillName(Number kills): kills >= 5 ? "Team wipe" : (kills == 4 ? "Quad kill" : (kills == 3 ? "Triple kill" : (kills == 2 ?
+    "Double kill" : "")));
+// The last kill was within window seconds (the next one counts toward a multikill).
+Boolean IsInMultikillWindow(Number lastKillTime, Number window = 3): TotalTimeElapsed() - lastKillTime <= window;
+
+// Counts a kill: streak up, multikill up if quick enough, and announces streaks and multikills.
+void CountStreakKill(ref Number streak, ref Number multikill, ref Number lastKillTime, in Player killer, in Number window = 3)
+{
+    streak += 1;
+    multikill = IsInMultikillWindow(lastKillTime, window) ? multikill + 1 : 1;
+    lastKillTime = TotalTimeElapsed();
+    if (MultikillName(multikill) != "")
+    {
+        BigMessage(killer, MultikillName(multikill));
+    }
+    if (StreakName(streak) != "")
+    {
+        SmallMessage(AllPlayers(Team.All), <"<0> is on a <1>!", killer, StreakName(streak)>);
+    }
+}
+
+// Ends a streak (call when the player dies), announcing who ended a big one.
+void EndStreak(ref Number streak, in Player victim, in Player killer)
+{
+    if (streak >= 3 && EntityExists(killer) && killer != victim)
+    {
+        SmallMessage(AllPlayers(Team.All), <"<0> ended <1>'s streak of <2>", killer, victim, streak>);
+    }
+    streak = 0;
+}

@@ -1,0 +1,41 @@
+{
+  "name": "ostw-expanded-ui",
+  "displayName": "OSTW-Expanded UI button",
+  "description": "A UI button in the editor's title bar that opens the game mode of the .ostw file you are editing in the OSTW-Expanded editor, in a VS Code tab.",
+  "version": "0.2.0",
+  "publisher": "ostw-expanded",
+  "engines": {
+    "vscode": "^1.72.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onCommand:ostwExpanded.openUi"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "ostwExpanded.openUi",
+        "title": "UI",
+        "category": "OSTW-Expanded"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "ostwExpanded.openUi",
+          "group": "navigation",
+          "when": "resourceExtname =~ /^\\.(ostw|del|workshop)$/i"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "ostwExpanded.openUi",
+          "when": "resourceExtname =~ /^\\.(ostw|del|workshop)$/i"
+        }
+      ]
+    }
+  }
+}

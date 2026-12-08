@@ -1,7 +1,6 @@
 #nullable enable
 
 using System.Linq;
-using System.Text;
 
 namespace Deltin.Deltinteger.Compiler.Parse.Lexing;
 
@@ -14,7 +13,6 @@ public class LexScanner
 
     private LexPosition _position;
     private readonly string _content;
-    private readonly StringBuilder _captured = new StringBuilder();
 
     public LexScanner(LexPosition position, string content)
     {
@@ -27,7 +25,6 @@ public class LexScanner
     {
         if (ReachedEnd) return;
 
-        _captured.Append(_content[_position.Index]);
         WasAdvanced = true;
         if (_content[_position.Index] == '\n')
         {
@@ -62,5 +59,6 @@ public class LexScanner
     public bool AtIdentifierChar() => !ReachedEnd && CharData.IdentifierCharacters.Contains(_content[_position.Index]);
     public bool AtWhitespace() => !ReachedEnd && CharData.WhitespaceCharacters.Contains(_content[_position.Index]);
     public bool AtNumeric() => !ReachedEnd && CharData.NumericalCharacters.Contains(_content[_position.Index]);
-    public Token AsToken(TokenType tokenType) => new Token(_captured.ToString(), new(StartPos, new(_position.Line, _position.Column)), tokenType);
+    // The scanner only moves forward one character at a time, so what it passed over is exactly this slice of the text.
+    public Token AsToken(TokenType tokenType) => new Token(_content.Substring(StartPos.Index, _position.Index - StartPos.Index), new(StartPos, new(_position.Line, _position.Column)), tokenType);
 }

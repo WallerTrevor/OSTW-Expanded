@@ -1,0 +1,42 @@
+import "../players/players.ostw";
+
+// ============================================================================
+//  Spawning: where to (re)spawn, spawn protection and respawn times.
+// ============================================================================
+
+// A random spawn point of team's spawn rooms.
+Vector RandomSpawnPoint(Team team = Team.All): RandomValueInArray(SpawnPoints(team));
+// The spawn point of team farthest from enemyTeam's nearest living player.
+Vector SafestSpawnPoint(Team team, Team enemyTeam): SafestSpot(SpawnPoints(team), enemyTeam);
+// A spot on a circle around center, different for each player slot (lining players up around an arena).
+Vector SpawnSpotOnCircle(Vector center, Number radius, Player player = EventPlayer()): center +
+    DirectionFromAngles(SlotOf(player) * 30 + (TeamOf(player) == Team.Team2 ? 15 : 0), 0) * radius;
+
+// Brings the player back (if dead) at a spot, facing lookAt.
+void RespawnAt(in Player player, in Vector position, in Vector lookAt)
+{
+    Resurrect(player);
+    Teleport(player, position);
+    SetFacing(player, DirectionTowards(position + Vector(0, 1.5, 0), lookAt), Relative.ToWorld);
+}
+
+// Waits seconds, then brings the player back at a spot. Waits.
+void RespawnAfter(in Player player, in Number seconds, in Vector position)
+{
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    Resurrect(player);
+    Teleport(player, position);
+}
+
+// Makes the player unkillable for a moment after spawning, with a glow while it lasts. Waits.
+void GiveSpawnProtection(in Player player, in Number seconds = 2)
+{
+    SetStatus(player, null, Status.Invincible, seconds);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.GoodPickupEffect, Color.SkyBlue, player, 1);
+}
+
+// Sets how long the player waits to respawn.
+void SetRespawnTime(in Player player, in Number seconds)
+{
+    SetRespawnMaxTime(player, seconds);
+}

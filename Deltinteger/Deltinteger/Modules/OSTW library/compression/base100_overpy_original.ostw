@@ -1,0 +1,54 @@
+
+
+class Decompressor
+{
+    Number[] Decode(String data)
+    {
+        return MappedArray(
+            MappedArray(
+                StringSplit(
+                    data,
+                    FirstOf(null)
+                ),
+                Append(
+                    ArrayElement(),
+                    "    \n\r !\"#$%&'()*+,-./2:;<=>?@Q[\\]^_`q|}~¡"
+                )
+            ),
+            (
+                0.001 * IndexOfStringChar(
+                    LastOf(ArrayElement()),
+                    CharInString(ArrayElement(), false)
+                )
+                +
+                0.1 * IndexOfStringChar(
+                    LastOf(ArrayElement()),
+                    CharInString(ArrayElement(), true)
+                )
+                +
+                10 * IndexOfStringChar(
+                    LastOf(ArrayElement()),
+                    CharInString(ArrayElement(), 2)
+                )
+                +
+                1000 * IndexOfStringChar(
+                    LastOf(ArrayElement()),
+                    CharInString(ArrayElement(), 3)
+                )
+                - 50000
+            )
+        );
+    }
+}
+    
+
+
+globalvar Decompressor decompressor = new Decompressor();
+
+globalvar Number[] decodedData;
+
+
+rule: "Load Compressed Data"
+{
+    decodedData = decompressor.Decode("%&'()*+,-./2:;<=>?@Q");
+}

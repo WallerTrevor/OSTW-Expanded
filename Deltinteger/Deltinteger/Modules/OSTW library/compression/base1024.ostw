@@ -1,0 +1,31 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  Base 1024: packs lots of numbers and vectors into short strings, 1 character = 1024 possible values.
+//  Uses the same 1024-character table as the pathfinding data. Encode with encode_base1024.py.
+//
+//  The table is 1024 characters, so store it in a variable ONCE and pass that variable in:
+//      globalvar define base1024Table;
+//      base1024Table = Base1024Table();
+//  Clear it afterwards (base1024Table = 0;) if you only decode at the start.
+//
+//  Encoded data is an array of strings (each 128 characters or less, Overwatch's string limit).
+//  The base1024-acc*.ostw files read numbers and vectors at different accuracies:
+//      acc0_25  quarters      vectors 4 characters, -1024 to 1023.75 per axis
+//      acc0_1   tenths        vectors 5 characters, -3276.8 to 3276.7 per axis
+//      acc0_01  hundredths    vectors 6 characters, -5242.88 to 5242.87 per axis (same as pathfinding nodes)
+//      acc0_001 thousandths   vectors 7 characters, -4194.304 to 4194.303 per axis
+//  Every decoded value is exact: the math never goes above 2^24, so nothing gets rounded.
+// ============================================================================
+
+// The 1024-character table. Store it in a variable once (see above), never pass this macro straight into the others.
+String Base1024Table(): <"<0><1>", <"<0><1><2>", <"<0><1><2>", <"<0><1><2>", " !#$%&'()*+,-./:;<=>?@[]^_`|~ ¡¢£¤¥¦§¨©«¬­®¯°±´¶·¸»¿×÷˂˃˄˅˒˓˔˕˖˗˘˙˚˛˜˝˞˟˥˦˧˨˩˪˫˭˯˰˱˲˳˴˵˶˷˸˹˺˻˼˽", "˾˿̴̵̶̷̸̡̢̧̨̛̖̗̘̙̜̝̞̟̠̣̤̥̦̩̪̫̬̭̮̯̰̱̲̳̹̺̻̼͇͈͉͍͎̀́̂̃̄̅̆̇̈̉̊̋̌̍̎̏̐̑̒̓̔̽̾̿̀́͂̓̈́͆͊͋͌̕̚ͅ͏͓͔͕͖͙͚͐͑͒͗͛ͣͤͥͦͧͨͩͪͫͬͭͮͯ͘͜͟͢͝͞͠͡͵͸͹;΀΁΂΃΄΅·΋΍΢", "϶҂҃҄҅҆҇҈҉԰՗՘՚՛՜՝՞՟։֊֋֌֍֎֏֐ְֱֲֳִֵֶַָֹֺֻּֽ֑֖֛֢֣֤֥֦֧֪֚֭֮֒֓֔֕֗֘֙֜֝֞֟֠֡֨֩֫֬֯־ֿ׀ׁׂ׃ׅׄ׆ׇ׈׉׊׋׌׍׎׏׫׬׭׮׳״׵׶׷׸׹׺׻׼׽׾׿؀؁؂؃؄؅؆؇؈؉؊؋،؍؎؏ؐؑؒؓؔؕ">, "ؘؙؚؖؗ؛؜؝؞؟ًٌٍَُِّْٕٖٜٟٓٔٗ٘ٙٚٛٝٞ٪٫٬٭ٰ۔ۖۗۘۙۚۛۜ۝۞ۣ۟۠ۡۢۤۧۨ۩۪ۭ۫۬۽۾܀܁܂܃܄܅܆܇܈܉܊܋܌܍܎܏ܑܱܴܷܸܹܻܼܾ݂݄݆݈ܰܲܳܵܶܺܽܿ݀݁݃݅݇݉݊݋݌ަާިީުޫެޭޮޯް޲޳޴޵޶޷޸޹޺޻", "޼޽޾޿߲߫߬߭߮߯߰߱߳߶߷߸߹߻߼߽߾߿ࠖࠗ࠘࠙ࠛࠜࠝࠞࠟࠠࠡࠢࠣࠥࠦࠧࠩࠪࠫࠬ࠭࠮࠯࠰࠱࠲࠳࠴࠵࠶࠷࠸࠹࠺࠻࠼࠽࠾࠿࡙࡚࡛࡜࡝࡞࡟࡫࡬࡭࡮࡯ࡰࡱࡲࡳࡴࡵࡶࡷࡸࡹࡺࡻࡼࡽࡾࡿࢀࢁࢂࢃࢄࢅࢆࢇ࢈ࢉࢊࢋࢌࢍࢎ࢏࢐࢑࢒࢓࢔࢕࢖࢙࢚࢛ࢗ࢘࢜࢝࢞࢟ࢵࣈࣉ࣊࣋࣌࣍">, "࣏࣐࣑࣒࣓࣎ࣔࣕࣖࣗࣘࣙࣚࣛࣜࣝࣞࣟ࣠࣡࣢ࣰࣱࣲࣣࣦࣩ࣭࣮࣯ࣶࣹࣺࣤࣥࣧࣨ࣪࣫࣬ࣳࣴࣵࣷࣸࣻࣼࣽࣾࣿऀँंःऺऻ़ािीुूृॄॅॆेैॉॊोौ्ॎॏ॒॑॓॔ॕॖॗॢॣ।॥॰ঁংঃ঄঍঎঑঒঩঱঳঴঵঺঻়ািীুূৃৄ৅৆েৈ৉৊োৌ্৏৐৑৒৓৔৕৖ৗ", "৘৙৚৛৞ৢৣ৤৥৲৳৺৻৽৾৿਀ਁਂਃ਄਋਌਍਎਑਒਩਱਴਷਺਻਼਽ਾਿੀੁੂ੃੄੅੆ੇੈ੉੊ੋੌ੍੎੏੐ੑ੒੓੔੕੖੗੘੝੟੠੡੢੣੤੥ੰੱੵ੶੷੸੹੺੻੼੽੾੿઀ઁંઃ઄઎઒઩઱઴઺઻઼ાિીુૂૃૄૅ૆ેૈૉ૊ોૌ્૎૏૑૒૓૔૕૖૗૘૙૚૛૜૝૞">, "૟ૢૣ૤૥૰૱૲૳૴૵૶૷૸ૺૻૼ૽૾૿଀ଁଂଃ଄଍଎଑଒଩଱଴଺଻଼ାିୀୁୂୃୄ୅୆େୈ୉୊ୋୌ୍୎୏୐୑୒୓୔୕ୖୗ୘୙୚୛୞ୢୣ୤୥୰୸୹୺୻୼୽୾୿஀஁ஂ஄஋஌஍஑஖஗஘஛஝஠஡஢஥஦஧஫஬஭஺஻஼஽ாிீுூ௃௄௅ெேை௉ொோௌ்௎௏௑௒௓௔௕">;
+
+// The value of one character, 0 to 1023.
+Number Base1024Digit(String table, String text, Number index): IndexOfStringChar(table, CharInString(text, index));
+// Two characters as one whole number, 0 to 1048575.
+Number Base1024Pair(String table, String text, Number index): Base1024Digit(table, text, index) * 1024 + Base1024Digit(table, text, index + 1);
+// Three characters as one whole number, 0 to 16777215 (the encoder keeps the first character under 16).
+Number Base1024Triple(String table, String text, Number index): Base1024Digit(table, text, index) * 1048576 + Base1024Pair(table, text, index + 1);
+// How many items of charactersEach are in the data (every string but the last is full, holding perString items).
+Number Base1024ItemCount(String[] data, Number perString, Number charactersEach): (CountOf(data) - 1) * perString + StringLength(LastOf(data)) / charactersEach;

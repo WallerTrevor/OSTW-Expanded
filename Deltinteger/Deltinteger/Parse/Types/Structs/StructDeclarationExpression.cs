@@ -46,6 +46,22 @@ namespace Deltin.Deltinteger.Parse
             GetValue();
         }
 
+        /// <summary>A struct literal whose last value is a spread of <paramref name="spread"/>, already worked out:
+        /// <c>source with { ... }</c> (Records.cs). <paramref name="spreadRange"/> is where errors about it go.</summary>
+        public StructDeclarationExpression(ParseInfo parseInfo, Scope scope, StructDeclarationContext context, IExpression spread, DocRange spreadRange)
+        {
+            _parseInfo = parseInfo;
+            _scope = scope;
+            _context = context;
+            _isExplicit = context.Values.Any(v => v.Type != null);
+            _providedSpread = spread;
+            _providedSpreadRange = spreadRange;
+            GetValue();
+        }
+
+        readonly IExpression _providedSpread;
+        readonly DocRange _providedSpreadRange;
+
         void GetValue()
         {
             var variables = new List<IVariable>();
@@ -59,26 +75,13 @@ namespace Deltin.Deltinteger.Parse
 
             bool printMissingVariables = true;
 
-            // Create the struct type from the values.
-            for (int i = 0; i < _context.Values.Count; i++)
+            // Adds the fields a spread value has and the values before it don't name: {X: 1, ..other}.
+            void AddSpread(DocRange valueRange, DocRange spreadRange)
             {
-                // Is the current value a spread?
-                if (_context.Values[i].SpreadToken)
-                {
-                    // Error if this is not the last element in the struct.
-                    if (i != _context.Values.Count - 1)
-                    {
-                        _parseInfo.Script.Diagnostics.Error("Spread operator must be final element in struct", _context.Values[i].SpreadToken);
-                    }
-                    else
-                    {
-                        // Get the spread value.
-                        _spreadValue = _parseInfo.ClearExpectations().GetExpression(_scope, _context.Values[i].SpreadValue);
-
                         // Make sure the spread value is a struct.
                         if (_spreadValue.Type() is not StructInstance structInstance)
                         {
-                            _parseInfo.Script.Diagnostics.Error("Spread value must be a struct", _context.Values[i].SpreadValue.Range);
+                            _parseInfo.Script.Diagnostics.Error("Spread value must be a struct", valueRange);
                         }
                         else
                         {
@@ -106,7 +109,7 @@ namespace Deltin.Deltinteger.Parse
                                         else if (!structVariableType.Implements(expectingType))
                                         {
                                             addVariable = false;
-                                            _parseInfo.Script.Diagnostics.Error($"Variable '{structVariable.Name}' in spread must be of type '{expectingType.GetName()}', got '{structVariableType.GetName()}'", _context.Values[i].SpreadToken);
+                                            _parseInfo.Script.Diagnostics.Error($"Variable '{structVariable.Name}' in spread must be of type '{expectingType.GetName()}', got '{structVariableType.GetName()}'", spreadRange);
                                             printMissingVariables = false;
                                         }
                                     }
@@ -122,6 +125,24 @@ namespace Deltin.Deltinteger.Parse
                                 }
                             }
                         }
+            }
+
+            // Create the struct type from the values.
+            for (int i = 0; i < _context.Values.Count; i++)
+            {
+                // Is the current value a spread?
+                if (_context.Values[i].SpreadToken)
+                {
+                    // Error if this is not the last element in the struct.
+                    if (i != _context.Values.Count - 1 || _providedSpread is not null)
+                    {
+                        _parseInfo.Script.Diagnostics.Error("Spread operator must be final element in struct", _context.Values[i].SpreadToken);
+                    }
+                    else
+                    {
+                        // Get the spread value.
+                        _spreadValue = _parseInfo.ClearExpectations().GetExpression(_scope, _context.Values[i].SpreadValue);
+                        AddSpread(_context.Values[i].SpreadValue.Range, _context.Values[i].SpreadToken.Range);
                     }
                 }
                 else
@@ -144,6 +165,8 @@ namespace Deltin.Deltinteger.Parse
                         // If the variable in the expected type exists, set expected type for the variable being declared.
                         if (expectingVariable != null)
                         {
+                            // The key names that struct variable: a use of it, so renaming the variable renames the key.
+                            IVariableInstance.Call(expectingVariable, _parseInfo, newVariableIdentifier.Range);
                             expectingType = expectingVariable.CodeType.GetCodeType(variableParseInfo.TranslateInfo);
                             variableParseInfo = variableParseInfo.SetExpectType(expectingType);
                         }
@@ -161,6 +184,13 @@ namespace Deltin.Deltinteger.Parse
 
                     variables.Add(newVariable);
                 }
+            }
+
+            // A spread worked out already: the source of 'with'.
+            if (_providedSpread is not null)
+            {
+                _spreadValue = _providedSpread;
+                AddSpread(_providedSpreadRange, _providedSpreadRange);
             }
 
             // If no struct is expected, add the empty struct error.

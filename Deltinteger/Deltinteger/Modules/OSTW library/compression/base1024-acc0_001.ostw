@@ -1,0 +1,52 @@
+import "base1024.ostw";
+
+// ============================================================================
+//  Thousandths: 0.001 accuracy.  Best for exact positions and directions, small precise numbers.
+//  Vectors: 7 characters each, 18 per string, -4194.304 to 4194.303 per axis.
+//  Numbers: 3 characters each, 42 per string, -8388.608 to 8388.607.
+//  Make the data with:  python3 encode_base1024.py 0.001 vectors "Vector(1, 2, 3), Vector(4, 5, 6)"
+//                  or:  python3 encode_base1024.py 0.001 numbers "1, 2.5, -3"
+//  table is your stored Base1024Table() variable (see base1024.ostw). index starts at 0.
+// ============================================================================
+
+// The vector at index.
+Vector ThousandthVectorAt(String table, String[] data, Number index): Vector(
+    (Base1024Digit(table, data[RoundDown(index / 18)], index % 18 * 7 + 0) * 8192 + Base1024Digit(table, data[RoundDown(index / 18)], index % 18 * 7 + 1) * 8 + RoundDown(Base1024Digit(table, data[RoundDown(index / 18)], index % 18 * 7 + 2) / 128) - 4194304) / 1000,
+    ((Base1024Digit(table, data[RoundDown(index / 18)], index % 18 * 7 + 2) % 128) * 65536 + Base1024Digit(table, data[RoundDown(index / 18)], index % 18 * 7 + 3) * 64 + RoundDown(Base1024Digit(table, data[RoundDown(index / 18)], index % 18 * 7 + 4) / 16) - 4194304) / 1000,
+    ((Base1024Digit(table, data[RoundDown(index / 18)], index % 18 * 7 + 4) % 16) * 524288 + Base1024Digit(table, data[RoundDown(index / 18)], index % 18 * 7 + 5) * 512 + RoundDown(Base1024Digit(table, data[RoundDown(index / 18)], index % 18 * 7 + 6) / 2) - 4194304) / 1000);
+// How many vectors the data holds.
+Number NumberOfThousandthVectors(String[] data): Base1024ItemCount(data, 18, 7);
+
+// The number at index.
+Number ThousandthNumberAt(String table, String[] data, Number index): (Base1024Triple(table, data[RoundDown(index / 42)], index % 42 * 3) - 8388608) / 1000;
+// How many numbers the data holds.
+Number NumberOfThousandthNumbers(String[] data): Base1024ItemCount(data, 42, 3);
+
+// Decodes every vector into output (a variable you own), using counter (another variable) for the loop.
+// Pauses a tick every 25 vectors so big data doesn't spike the server.
+void DecodeThousandthVectors(ref Vector[] output, ref Number counter, in String table, in String[] data)
+{
+    output = [];
+    for (counter = 0; NumberOfThousandthVectors(data); 1)
+    {
+        output[counter] = ThousandthVectorAt(table, data, counter);
+        if (counter % 25 == 24)
+        {
+            MinWait();
+        }
+    }
+}
+
+// Decodes every number into output, the same way.
+void DecodeThousandthNumbers(ref Number[] output, ref Number counter, in String table, in String[] data)
+{
+    output = [];
+    for (counter = 0; NumberOfThousandthNumbers(data); 1)
+    {
+        output[counter] = ThousandthNumberAt(table, data, counter);
+        if (counter % 25 == 24)
+        {
+            MinWait();
+        }
+    }
+}

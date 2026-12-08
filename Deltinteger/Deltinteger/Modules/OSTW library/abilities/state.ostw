@@ -1,0 +1,126 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  Abilities: what the player's abilities are doing, turning abilities and weapons on and off,
+//  and custom abilities with cooldowns of your own (store when each was last used in a variable).
+// ============================================================================
+
+// ---------- Hero abilities ----------
+
+// The ability on button is off cooldown.
+Boolean IsAbilityReady(Player player, Button button): AbilityCooldown(player, button) <= 0;
+// Seconds until the ability is ready.
+Number AbilityCooldownLeft(Player player, Button button): AbilityCooldown(player, button);
+// The player's ultimate is fully charged.
+Boolean IsUltimateReady(Player player = EventPlayer()): UltimateChargePercent(player) >= 100;
+// The player is using an ability or their ultimate right now.
+Boolean IsUsingAnyAbility(Player player = EventPlayer()): IsUsingAbility1(player) || IsUsingAbility2(player) || IsUsingUltimate(player);
+// The player is shooting or meleeing right now.
+Boolean IsAttacking(Player player = EventPlayer()): IsFiringPrimary(player) || IsFiringSecondary(player) || IsMeleeing(player);
+// The icon of one of the player's abilities, e.g. AbilityIconOf(EventPlayer(), Button.Ability1) for HUD hints.
+String AbilityIconOf(Player player, Button button): AbilityIconString(HeroOf(player), button);
+// "Ready" or seconds left, for a HUD next to an ability icon.
+String AbilityCooldownText(Player player, Button button): AbilityCooldown(player, button) <= 0 ? "Ready" : <"<0>", RoundUp(AbilityCooldown(player, button))>;
+// "[icon] Ready" / "[icon] 4".
+String AbilityStatusText(Player player, Button button): <"<0> <1>", AbilityIconOf(player, button), AbilityCooldownText(player, button)>;
+
+// ---------- Custom abilities (your own cooldowns) ----------
+
+// A custom ability last used at lastUsed (a TotalTimeElapsed() timestamp) is ready again.
+Boolean IsCustomAbilityReady(Number lastUsed, Number cooldown): TotalTimeElapsed() - lastUsed >= cooldown;
+// Seconds until it's ready.
+Number CustomAbilityCooldownLeft(Number lastUsed, Number cooldown): Max(0, cooldown - (TotalTimeElapsed() - lastUsed));
+// How charged it is, 0 to 100 (for progress bars).
+Number CustomAbilityChargePercent(Number lastUsed, Number cooldown): Min(100, (TotalTimeElapsed() - lastUsed) / cooldown * 100);
+// "Ready" or seconds left.
+String CustomAbilityCooldownText(Number lastUsed, Number cooldown): IsCustomAbilityReady(lastUsed, cooldown) ? "Ready" :
+    <"<0>", RoundUp(CustomAbilityCooldownLeft(lastUsed, cooldown))>;
+// The player is pressing button and the custom ability is ready (a rule condition for custom abilities).
+Boolean IsCustomAbilityPressed(Player player, Button button, Number lastUsed, Number cooldown): IsButtonHeld(player, button) &&
+    IsCustomAbilityReady(lastUsed, cooldown);
+
+// Starts a custom ability's cooldown (stores now in lastUsed).
+void UseCustomAbility(ref Number lastUsed)
+{
+    lastUsed = TotalTimeElapsed();
+}
+
+// Shows a custom ability as a progress bar that fills while it recharges: "F  Grapple  Ready".
+void ShowCustomAbilityHud(in Player player, in String name, in Button button, in Number lastUsed, in Number cooldown, in Number sortOrder = 0)
+{
+    CreateProgressBarHudText(player, CustomAbilityChargePercent(lastUsed, cooldown), <"<0>  <1>  <2>", InputBindingString(button), name,
+        CustomAbilityCooldownText(lastUsed, cooldown)>, Location.Right, sortOrder, IsCustomAbilityReady(lastUsed, cooldown) ? Color.Green : Color.White,
+        Color.White, ProgressBarHudEvaluation.VisibleToValuesAndColor, Spectators.DefaultVisibility);
+}
+
+// ---------- Turning things on and off ----------
+
+// Puts both abilities (and alt-fire cooldowns) off cooldown.
+void ResetAbilityCooldowns(in Player player)
+{
+    SetAbilityCooldown(player, Button.Ability1, 0);
+    SetAbilityCooldown(player, Button.Ability2, 0);
+    SetAbilityCooldown(player, Button.SecondaryFire, 0);
+}
+
+// Fills the player's ultimate.
+void FillUltimate(in Player player)
+{
+    SetUltimateCharge(player, 100);
+}
+
+// Turns off both abilities and the ultimate.
+void DisableAllAbilities(in Player player)
+{
+    SetAbility1Enabled(player, false);
+    SetAbility2Enabled(player, false);
+    SetUltimateAbilityEnabled(player, false);
+}
+
+// Turns both abilities and the ultimate back on.
+void EnableAllAbilities(in Player player)
+{
+    SetAbility1Enabled(player, true);
+    SetAbility2Enabled(player, true);
+    SetUltimateAbilityEnabled(player, true);
+}
+
+// Turns off shooting and melee.
+void DisableWeapons(in Player player)
+{
+    SetPrimaryFireEnabled(player, false);
+    SetSecondaryFireEnabled(player, false);
+    SetMeleeEnabled(player, false);
+}
+
+// Turns shooting and melee back on.
+void EnableWeapons(in Player player)
+{
+    SetPrimaryFireEnabled(player, true);
+    SetSecondaryFireEnabled(player, true);
+    SetMeleeEnabled(player, true);
+}
+
+// Turns off every ability, weapon, jump and crouch (for minigames where only movement counts).
+void LockEverything(in Player player)
+{
+    DisableAllAbilities(player);
+    DisableWeapons(player);
+    SetJumpEnabled(player, false);
+    SetCrouchEnabled(player, false);
+}
+
+// Turns everything back on.
+void UnlockEverything(in Player player)
+{
+    EnableAllAbilities(player);
+    EnableWeapons(player);
+    SetJumpEnabled(player, true);
+    SetCrouchEnabled(player, true);
+}
+
+// Refills the player's ammo (call it in a loop for infinite ammo).
+void RefillAmmo(in Player player)
+{
+    SetAmmo(player, 0, MaxAmmo(player, 0));
+}

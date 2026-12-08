@@ -1,0 +1,82 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  Vectors: flat (top-down) math, directions, turning, blending.
+//  Macros only. Overwatch axes: Left() = +X, Up() = +Y, Forward() = +Z.
+// ============================================================================
+
+// ---------- Flat (ignore height) ----------
+
+// The vector with its height (Y) set to 0.
+Vector FlatVector(Vector v): v * Vector(1, 0, 1);
+// Distance between two spots, ignoring height (good for "is close enough" on stairs and slopes).
+Number FlatDistanceBetween(Vector a, Vector b): DistanceBetween(FlatVector(a), FlatVector(b));
+// Direction from -> to, ignoring height (walking and throttle directions).
+Vector FlatDirectionTowards(Vector from, Vector to): DirectionTowards(FlatVector(from), FlatVector(to));
+// How much higher to is than from (negative = lower).
+Number HeightDifferenceBetween(Vector from, Vector to): YOf(to) - YOf(from);
+
+// ---------- Swapping one axis ----------
+
+// The vector with its X replaced.
+Vector VectorWithX(Vector v, Number x): Vector(x, YOf(v), ZOf(v));
+// The vector with its Y (height) replaced.
+Vector VectorWithY(Vector v, Number y): Vector(XOf(v), y, ZOf(v));
+// The vector with its Z replaced.
+Vector VectorWithZ(Vector v, Number z): Vector(XOf(v), YOf(v), z);
+
+// ---------- Blending and lengths ----------
+
+// Halfway between two spots.
+Vector MidpointBetween(Vector a, Vector b): (a + b) / 2;
+// Blend from -> to. t = 0 gives from, t = 1 gives to.
+Vector LerpVector(Vector from, Vector to, Number t): from + (to - from) * t;
+// from moved toward to by at most maxDistance (never overshoots).
+Vector VectorMovedTowards(Vector from, Vector to, Number maxDistance): from + DirectionTowards(from, to) * Min(maxDistance, DistanceBetween(from, to));
+// v pointing the same way with the given length.
+Vector VectorWithLength(Vector v, Number length): Normalize(v) * length;
+// v shortened to maxLength if it's longer (speed caps).
+Vector VectorWithMaxLength(Vector v, Number maxLength): Normalize(v) * Min(MagnitudeOf(v), maxLength);
+// Each part rounded to the nearest multiple of step (build grids).
+Vector VectorSnappedToGrid(Vector v, Number step): Vector(RoundToMultiple(XOf(v), step), RoundToMultiple(YOf(v), step), RoundToMultiple(ZOf(v), step));
+
+// ---------- Angles and turning ----------
+
+// Compass angle of a direction (the same angle DirectionFromAngles takes).
+Number YawOf(Vector direction): HorizontalAngleFromDirection(direction);
+// Up/down angle of a direction (negative = looking up).
+Number PitchOf(Vector direction): VerticalAngleFromDirection(direction);
+// A flat direction from a compass angle.
+Vector DirectionFromYaw(Number yaw): DirectionFromAngles(yaw, 0);
+// A flat direction turned by degrees (keeps it flat).
+Vector TurnedFlatDirection(Vector direction, Number degrees): DirectionFromAngles(HorizontalAngleFromDirection(direction) + degrees, 0);
+// Any vector turned around the up axis by degrees, keeping its length and tilt.
+Vector VectorRotatedAroundUp(Vector v, Number degrees): DirectionFromAngles(HorizontalAngleFromDirection(v) + degrees, VerticalAngleFromDirection(v)) * MagnitudeOf(v);
+// Flat direction to the right / left of a direction (strafing, side offsets).
+Vector RightOf(Vector direction): Normalize(CrossProduct(FlatVector(direction), Up()));
+// The flat direction 90 degrees to the left of direction.
+Vector LeftOf(Vector direction): Normalize(CrossProduct(Up(), FlatVector(direction)));
+// Angle between two directions, 0 to 180 degrees.
+Number AngleBetweenDirections(Vector a, Vector b): ArccosineInDegrees(Clamp(DotProduct(Normalize(a), Normalize(b)), -1, 1));
+
+// ---------- Surfaces ----------
+
+// v bounced off a surface with this normal (ricochets, bouncing balls).
+Vector ReflectedVector(Vector v, Vector normal): v - Normalize(normal) * 2 * DotProduct(v, Normalize(normal));
+// The part of v that goes along onto.
+Vector VectorProjectedOnto(Vector v, Vector onto): Normalize(onto) * DotProduct(v, Normalize(onto));
+// v with the part going into a surface removed (sliding along walls and slopes).
+Vector VectorProjectedOnPlane(Vector v, Vector normal): v - Normalize(normal) * DotProduct(v, Normalize(normal));
+
+// ---------- Around a player ----------
+
+// The spot distance meters in front of the player's eyes.
+Vector SpotInFrontOf(Player player = EventPlayer(), Number distance = 3): EyePosition(player) + FacingDirectionOf(player) * distance;
+// The spot distance meters behind the player (flat).
+Vector SpotBehind(Player player = EventPlayer(), Number distance = 3): PositionOf(player) - FlatVector(FacingDirectionOf(player)) * distance;
+// The player's flat forward direction (where they look, without up/down).
+Vector FlatFacingDirectionOf(Player player = EventPlayer()): Normalize(FlatVector(FacingDirectionOf(player)));
+// True if position is in front of the player (within 90 degrees of where they look).
+Boolean IsInFrontOf(Player player, Vector position): DotProduct(FacingDirectionOf(player), DirectionTowards(EyePosition(player), position)) > 0;
+// True if position is behind the player.
+Boolean IsBehind(Player player, Vector position): DotProduct(FacingDirectionOf(player), DirectionTowards(EyePosition(player), position)) < 0;

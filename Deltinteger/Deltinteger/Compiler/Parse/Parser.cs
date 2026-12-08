@@ -465,7 +465,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
             }
 
             // Done.
-            return EndNode(new NumberExpression(value));
+            return EndNode(new NumberExpression(value) { HasDecimalPoint = numberToken && numberToken.Text.Contains('.') });
         }
 
         bool IsNumber() => Is(TokenType.Number) || (Is(TokenType.Subtract) && Is(TokenType.Number, 1));
@@ -521,6 +521,25 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     // Push operator
                     PushOperator(new IndexerStackOperator<IParseExpression>(open, index, close));
                 }
+                // A changed copy: value with { Field = new value, ... }
+                else if (IsWord("with") && Is(TokenType.CurlyBracket_Open, 1))
+                {
+                    var with = Consume();
+                    PushOperator(new WithStackOperator(this, with, ParseWithChanges()));
+                }
+                // A value said not to be null: target!, before '.', ')', ',', ';', ']' or '}'.
+                else if (Is(TokenType.Exclamation) && (Is(TokenType.Dot, 1) || Is(TokenType.Parentheses_Close, 1) || Is(TokenType.Comma, 1)
+                    || Is(TokenType.Semicolon, 1) || Is(TokenType.SquareBracket_Close, 1) || Is(TokenType.CurlyBracket_Close, 1)))
+                {
+                    PushOperator(new NonNullStackOperator(this, Consume()));
+                }
+                // A switch expression: value switch { Pattern => result, ... }
+                else if (Is(TokenType.Switch) && Is(TokenType.CurlyBracket_Open, 1))
+                {
+                    var switchToken = Consume();
+                    var (arms, closeBrace) = ParseSwitchArms();
+                    PushOperator(new SwitchStackOperator(this, switchToken, arms, closeBrace));
+                }
                 // Invoke
                 else if (ParseOptional(TokenType.Parentheses_Open, out Token leftParentheses))
                 {
@@ -534,6 +553,61 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 // No more array indices or invocations.
                 else break;
             }
+        }
+
+        /// <summary>
+        /// The arms of a switch expression: <c>{ A => x, B or C => y, _ => z }</c>, with an optional comma after the last.
+        /// A pattern that is a name alone before '=>' is read as that name, not as a lambda's parameter.
+        /// </summary>
+        (List<SwitchArm> Arms, Token CloseBrace) ParseSwitchArms()
+        {
+            ParseExpected(TokenType.CurlyBracket_Open);
+            var arms = new List<SwitchArm>();
+            while (!Is(TokenType.CurlyBracket_Close) && !IsFinished)
+            {
+                StartNode();
+                var patterns = new List<IParseExpression>();
+                Token discard = null;
+                if (IsWord("_") && Is(TokenType.Arrow, 1))
+                    discard = Consume();
+                else
+                    do patterns.Add(Is(TokenType.Identifier) && Is(TokenType.Arrow, 1) ? Identifier() : GetContainExpression());
+                    while (ParseOptionalWord("or"));
+                var arrow = ParseExpected(TokenType.Arrow);
+                var result = GetContainExpression();
+                arms.Add(EndNode(new SwitchArm(patterns, discard, arrow, result)));
+                if (!ParseOptional(TokenType.Comma))
+                    break;
+            }
+            var closeBrace = ParseExpected(TokenType.CurlyBracket_Close);
+            return (arms, closeBrace);
+        }
+
+        /// <summary>Consumes a word (an identifier with that text) when it is next.</summary>
+        bool ParseOptionalWord(string word)
+        {
+            if (!IsWord(word))
+                return false;
+            Consume();
+            return true;
+        }
+
+        /// <summary>The changes after 'with': <c>{ Hp = 50, Speed: 2 }</c>, as a struct literal's values ('=' or ':').</summary>
+        StructDeclarationContext ParseWithChanges()
+        {
+            StartTokenCapture();
+            ParseExpected(TokenType.CurlyBracket_Open);
+            var values = ParseDelimitedList(TokenType.CurlyBracket_Close, () => Is(TokenType.Identifier), () =>
+            {
+                StartNode();
+                var identifier = ParseExpected(TokenType.Identifier);
+                if (!ParseOptional(TokenType.Equal))
+                    ParseExpected(TokenType.Equal, TokenType.Colon);
+                var value = GetContainExpression();
+                return EndNode(new StructDeclarationVariableContext(null, identifier, value));
+            });
+            var closingBracket = ParseExpected(TokenType.CurlyBracket_Close);
+            return EndTokenCapture(new StructDeclarationContext(values, closingBracket, null));
         }
 
         IParseExpression GetSubExpression()
@@ -1177,10 +1251,13 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     ParseExpected(TokenType.GreaterThan);
                 }
 
+                // A type whose values may be null: Player?
+                var nullable = ParseOptional(TokenType.QuestionMark);
+
                 // Get the array indices
                 int arrayCount = ParseTypeArray();
 
-                IParseType result = EndNodeWithoutPopping(new ParseType(identifier, typeArgs, arrayCount));
+                IParseType result = EndNodeWithoutPopping(new ParseType(identifier, typeArgs, arrayCount) { Nullable = nullable });
 
                 // Get pipe
                 while (ParseOptional(TokenType.Pipe))
@@ -1260,6 +1337,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
         bool IsDeclaration(bool functionDeclaration) => Lookahead(() =>
         {
             ParseMetaComment();
+            SkipTags();
             ParseAttributes();
             var typeParse = ParseType();
             return typeParse.LookaheadValid && (ParseExpected(TokenType.Identifier) && (
@@ -1347,7 +1425,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
             return parsedAny && Is(TokenType.Equal);
         });
 
-        bool IsStartOfParameter() => Is(TokenType.Ref) || Is(TokenType.In) || Kind.IsStartOfType();
+        bool IsStartOfParameter() => Is(TokenType.Ref) || Is(TokenType.In) || Is(TokenType.At) || Kind.IsStartOfType();
 
         bool IsStartOfExpression() => Kind.IsStartOfExpression() || Kind.IsBinaryOperator();
 
@@ -1465,10 +1543,54 @@ namespace Deltin.Deltinteger.Compiler.Parse
             return parameters;
         }
 
+        /// <summary>Tags before a declaration: <c>@Name</c> or <c>@Name(values)</c>, any number.</summary>
+        List<TagSyntax> ParseTags()
+        {
+            var tags = new List<TagSyntax>();
+            while (Is(TokenType.At) && Is(TokenType.Identifier, 1))
+            {
+                StartNode();
+                var at = Consume();
+                var name = Consume();
+                List<ParameterValue> values = null;
+                if (ParseOptional(TokenType.Parentheses_Open))
+                {
+                    values = ParseParameterValues();
+                    ParseExpected(TokenType.Parentheses_Close);
+                }
+                tags.Add(EndNode(new TagSyntax(at, name, values)));
+            }
+            return tags;
+        }
+
+        /// <summary>Steps over tags in a lookahead. Their values are not parsed (nodes made in a lookahead have no
+        /// ranges, which a value such as Location.Top needs): only the parentheses are matched.</summary>
+        void SkipTags()
+        {
+            while (Is(TokenType.At) && Is(TokenType.Identifier, 1))
+            {
+                Consume();
+                Consume();
+                if (!Is(TokenType.Parentheses_Open))
+                    continue;
+                int depth = 0;
+                do
+                {
+                    if (Is(TokenType.Parentheses_Open))
+                        depth++;
+                    else if (Is(TokenType.Parentheses_Close))
+                        depth--;
+                    Consume();
+                }
+                while (depth > 0 && !IsFinished);
+            }
+        }
+
         IDeclaration ParseVariableOrFunctionDeclaration()
         {
             StartNode();
             var metaComment = ParseMetaComment();
+            var tags = ParseTags();
             var attributes = ParseAttributes();
             var type = ParseType();
 
@@ -1481,6 +1603,8 @@ namespace Deltin.Deltinteger.Compiler.Parse
             // Function
             if (hasGenerics || Is(TokenType.Parentheses_Open))
             {
+                foreach (var tag in tags)
+                    AddError(IParserError.New(tag.Name?.Range ?? tag.At.Range, $"Tags go on variables: @{tag.Name?.Text} can't be on a method"));
                 ParseExpected(TokenType.Parentheses_Open);
 
                 // Get the parameters.
@@ -1519,12 +1643,119 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     return EndNode(new FunctionContext(attributes, type, identifier, typeArgs, parameters, block, globalvar, playervar, subroutine, metaComment));
                 }
             }
+            // Property: Type Name { get: value; set { ... } }
+            else if (IsPropertyBody())
+            {
+                var property = ParseProperty(attributes, type, identifier);
+                // A macro of the get's value. Without a get (an error), a missing value keeps it one.
+                var getColon = property.GetColon ?? property.OpenBrace;
+                var getValue = property.GetValue ?? new MissingElement(property.OpenBrace.Range);
+                return EndNode(new VariableDeclaration(attributes, type, identifier, getValue, null, null, getColon, getColon, property.GetEnd ?? property.CloseBrace ?? CurrentOrLast, metaComment, null)
+                {
+                    Property = property,
+                    Tags = tags
+                });
+            }
             // Variable
             else
             {
                 var (InitialValue, Ext, Id, Macro, StartToken, EndToken, Target) = ParseVariableElements();
-                return EndNode(new VariableDeclaration(attributes, type, identifier, InitialValue, Ext, Id, Macro, StartToken, EndToken, metaComment, Target));
+                return EndNode(new VariableDeclaration(attributes, type, identifier, InitialValue, Ext, Id, Macro, StartToken, EndToken, metaComment, Target) { Tags = tags });
             }
+        }
+
+        /// <summary>After a declaration's name: '{' and then 'get' or 'set' (who can use the set may come before it). A
+        /// '{' with a string after it is a variable's target workshop variables instead.</summary>
+        bool IsPropertyBody() => Is(TokenType.CurlyBracket_Open) && (IsWord("get", 1) || IsWord("set", 1)
+            || ((Is(TokenType.Public, 1) || Is(TokenType.Protected, 1) || Is(TokenType.Private, 1)) && IsWord("set", 2)));
+
+        /// <summary>
+        /// Parses a property's body: <c>{ get: value; [public|protected|private] set [globalvar|playervar] ["Subroutine"] { ... } }</c>,
+        /// in either order. The set becomes a method, <c>void Name(Type value) { ... }</c>, whose access is the set's
+        /// own or else the property's, and which is static when the property is.
+        /// </summary>
+        PropertySyntax ParseProperty(AttributeTokens attributes, IParseType type, Token identifier)
+        {
+            var property = new PropertySyntax() { OpenBrace = ParseExpected(TokenType.CurlyBracket_Open) };
+            while (!Is(TokenType.CurlyBracket_Close) && !IsFinished)
+            {
+                if (IsWord("get"))
+                {
+                    var get = Consume();
+                    var colon = ParseExpected(TokenType.Colon);
+                    var value = colon ? GetContainExpression() : null;
+                    var end = CurrentOrLast;
+                    ParseSemicolon();
+                    if (property.Get)
+                        AddError(IParserError.New(get.Range, "A property has one get"));
+                    else
+                    {
+                        property.Get = get;
+                        property.GetColon = colon;
+                        property.GetValue = value;
+                        property.GetEnd = end;
+                    }
+                }
+                else if (IsWord("set") || ((Is(TokenType.Public) || Is(TokenType.Protected) || Is(TokenType.Private)) && IsWord("set", 1)))
+                {
+                    var setAttributes = ParseAttributes();
+                    var set = Consume();
+
+                    // An optional subroutine, as a method's.
+                    Token globalvar = null, playervar = null;
+                    FunctionSubroutineSyntax subroutine;
+                    if (ParseOptional(TokenType.GlobalVar, out globalvar) || ParseOptional(TokenType.PlayerVar, out playervar))
+                        subroutine = ParseSubroutineName(true);
+                    else
+                        subroutine = ParseSubroutineName(false);
+
+                    var block = ParseBlock();
+                    if (property.Set)
+                    {
+                        AddError(IParserError.New(set.Range, "A property has one set"));
+                        continue;
+                    }
+                    property.Set = set;
+                    property.SetAttributes = setAttributes;
+                    property.SetBlock = block;
+
+                    // The set as a method, void Name(Type value) { ... }: the property's name, so messages about it
+                    // name the property, and 'value' where the word 'set' is.
+                    var setterAttributes = new AttributeTokens();
+                    var access = setAttributes.Public ?? setAttributes.Protected ?? setAttributes.Private
+                        ?? attributes.Public ?? attributes.Protected ?? attributes.Private;
+                    if (access)
+                    {
+                        if (access.TokenType == TokenType.Public) setterAttributes.Public = access;
+                        else if (access.TokenType == TokenType.Protected) setterAttributes.Protected = access;
+                        else setterAttributes.Private = access;
+                        setterAttributes.AllAttributes.Add(access);
+                    }
+                    if (attributes.Static)
+                    {
+                        setterAttributes.Static = attributes.Static;
+                        setterAttributes.AllAttributes.Add(attributes.Static);
+                    }
+                    var valueParameter = new VariableDeclaration(new AttributeTokens(), type, new Token("value", set.Range, TokenType.Identifier),
+                        null, null, null, null, null, null, null, null) { Range = set.Range };
+                    property.Setter = new FunctionContext(setterAttributes, new ParseType(new Token("void", set.Range, TokenType.Void)) { Range = set.Range },
+                        identifier, new List<TypeArgContext>(), new List<VariableDeclaration>() { valueParameter }, block, globalvar, playervar, subroutine, null)
+                    {
+                        Range = new DocRange(set.Range.Start, block?.Range?.End ?? set.Range.End)
+                    };
+                }
+                else
+                {
+                    AddError(IParserError.New(CurrentOrLast.Range, "A property holds 'get: value;' and 'set { ... }'"));
+                    var before = Token;
+                    Unexpected(true);
+                    if (Token == before) break;
+                }
+            }
+            property.CloseBrace = ParseExpected(TokenType.CurlyBracket_Close);
+            if (!property.Get)
+                AddError(IParserError.New(identifier?.Range ?? property.OpenBrace.Range, "A property needs a get: the value it gives, such as 'get: health;'"));
+            return property;
         }
 
         TargetWorkshopVariable? ParseOptionalTargetWorkshopVariable() => CaptureRange<TargetWorkshopVariable?>(r =>
@@ -1598,12 +1829,13 @@ namespace Deltin.Deltinteger.Compiler.Parse
         {
             StartNode();
             var metaComment = ParseMetaComment();
+            var tags = ParseTags();
             var attributes = ParseAttributes();
             var type = ParseType();
             var identifier = ParseExpected(TokenType.Identifier);
 
             var (InitialValue, Ext, Id, Macro, StartToken, EndToken, Target) = ParseVariableElements(parseSemicolon);
-            return EndNode(new VariableDeclaration(attributes, type, identifier, InitialValue, Ext, Id, Macro, StartToken, EndToken, metaComment, Target));
+            return EndNode(new VariableDeclaration(attributes, type, identifier, InitialValue, Ext, Id, Macro, StartToken, EndToken, metaComment, Target) { Tags = tags });
         }
 
         (IParseExpression InitialValue, Token Ext, Token Id, Token Macro, Token StartToken, Token EndToken, TargetWorkshopVariable? Target) ParseVariableElements(bool parseSemicolon = true)
@@ -1998,8 +2230,26 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
                 // Others
                 default:
+                    // Event: event Name(parameters);
+                    if (IsEventDeclaration())
+                        context.RootItems.Add(new(ParseEventDeclaration()));
+                    // Listener: on Name { ... }
+                    else if (IsListener())
+                        context.RootItems.Add(new(ParseListener()));
+                    // Sequence: playervar sequence Name(parameters) { ... }
+                    else if (IsSequence())
+                        context.RootItems.Add(new(ParseSequence()));
+                    // Machine: playervar machine Name { state A { ... } ... }
+                    else if (IsMachine())
+                        context.RootItems.Add(new(ParseMachine()));
+                    // Interface: interface Name { void Method(); ... }
+                    else if (IsInterface())
+                        context.RootItems.Add(new(ParseInterface()));
+                    // Record: record Name(Type Value, ...);
+                    else if (IsRecord())
+                        context.RootItems.Add(new(ParseRecord()));
                     // Variable declaration
-                    if (IsDeclaration(true))
+                    else if (IsDeclaration(true))
                         context.RootItems.Add(new(ParseVariableOrFunctionDeclaration()));
                     // Hook
                     else if (IsHook())
@@ -2068,6 +2318,287 @@ namespace Deltin.Deltinteger.Compiler.Parse
             return EndTokenCapture(new RuleContext(ruleToken, name, disabled, order, settings, conditions, statement));
         }
 
+        // 'event' and 'on' are words, not keywords: they mean something only at the top of a file and before a name,
+        // so code that already uses them as names (a variable called 'on', a parameter called 'event') still parses.
+        bool IsWord(string word, int lookahead = 0)
+        {
+            var token = Lexer.ScanTokenAt(Token + lookahead);
+            return token is not null && token.TokenType == TokenType.Identifier && token.Text == word;
+        }
+
+        int MetaCommentLength()
+        {
+            int length = 0;
+            while (Is(TokenType.ActionComment, length)) length++;
+            return length;
+        }
+
+        /// <summary>'event' followed by a name: <c>event ZombieKilled(...)</c>.</summary>
+        bool IsEventDeclaration()
+        {
+            int start = MetaCommentLength();
+            return IsWord("event", start) && Is(TokenType.Identifier, start + 1);
+        }
+
+        /// <summary>'on' followed by a name or a block: <c>on ZombieKilled { ... }</c>. A listener still being typed
+        /// (<c>on {</c>, or 'on' at the end of the file) is read as one too, so the name can be completed.</summary>
+        bool IsListener()
+        {
+            int start = MetaCommentLength();
+            return IsWord("on", start) && (Is(TokenType.Identifier, start + 1) || Is(TokenType.CurlyBracket_Open, start + 1) || Is(TokenType.EOF, start + 1));
+        }
+
+        /// <summary>Parses an event: <c>event Name(parameters);</c>, optionally with a subroutine like a method's
+        /// (<c>"Name"</c>, <c>globalvar "Name"</c> or <c>playervar "Name"</c>).</summary>
+        EventContext ParseEventDeclaration()
+        {
+            StartTokenCapture();
+            if (GetIncrementalNode(out EventContext eventContext)) return EndTokenCapture(eventContext);
+
+            var metaComment = ParseMetaComment();
+            var eventToken = ParseExpected(TokenType.Identifier);
+            var identifier = ParseExpected(TokenType.Identifier);
+
+            // The parameters.
+            ParseExpected(TokenType.Parentheses_Open);
+            var parameters = ParseParameters();
+            ParseExpected(TokenType.Parentheses_Close);
+
+            // The optional subroutine.
+            Token globalvar = null, playervar = null;
+            FunctionSubroutineSyntax subroutine;
+            if (ParseOptional(TokenType.GlobalVar, out globalvar) || ParseOptional(TokenType.PlayerVar, out playervar))
+                subroutine = ParseSubroutineName(true);
+            else
+                subroutine = ParseSubroutineName(false);
+
+            ParseSemicolon();
+            return EndTokenCapture(new EventContext(metaComment, eventToken, identifier, parameters, globalvar, playervar, subroutine));
+        }
+
+        /// <summary>Parses a listener: <c>on Name { ... }</c>.</summary>
+        ListenerContext ParseListener()
+        {
+            StartTokenCapture();
+            if (GetIncrementalNode(out ListenerContext listener)) return EndTokenCapture(listener);
+
+            var metaComment = ParseMetaComment();
+            var onToken = ParseExpected(TokenType.Identifier);
+            var eventName = ParseExpected(TokenType.Identifier);
+            var block = ParseBlock();
+            return EndTokenCapture(new ListenerContext(metaComment, onToken, eventName, block));
+        }
+
+        /// <summary>'sequence' followed by a name, after an optional globalvar or playervar:
+        /// <c>playervar sequence Burn(...)</c>.</summary>
+        bool IsSequence()
+        {
+            int start = MetaCommentLength();
+            if (Is(TokenType.GlobalVar, start) || Is(TokenType.PlayerVar, start)) start++;
+            // The "(" tells it from a variable whose type is named sequence: "globalvar sequence x;".
+            return IsWord("sequence", start) && Is(TokenType.Identifier, start + 1) && Is(TokenType.Parentheses_Open, start + 2);
+        }
+
+        /// <summary>Parses a sequence: <c>[globalvar|playervar] sequence Name(parameters) { ... }</c>.</summary>
+        SequenceContext ParseSequence()
+        {
+            StartTokenCapture();
+            if (GetIncrementalNode(out SequenceContext sequence)) return EndTokenCapture(sequence);
+
+            var metaComment = ParseMetaComment();
+            Token globalvar = null, playervar = null;
+            if (!ParseOptional(TokenType.GlobalVar, out globalvar))
+                ParseOptional(TokenType.PlayerVar, out playervar);
+            var sequenceToken = ParseExpected(TokenType.Identifier);
+            var identifier = ParseExpected(TokenType.Identifier);
+
+            // The parameters.
+            ParseExpected(TokenType.Parentheses_Open);
+            var parameters = ParseParameters();
+            ParseExpected(TokenType.Parentheses_Close);
+
+            var block = ParseBlock();
+            return EndTokenCapture(new SequenceContext(metaComment, globalvar, playervar, sequenceToken, identifier, parameters, block));
+        }
+
+        /// <summary>'machine' followed by a name and '{', after an optional globalvar or playervar:
+        /// <c>playervar machine Brain { state Idle { ... } }</c>. A string after the '{' would make it a variable whose
+        /// type is named machine and that targets vanilla variables (<c>globalvar machine x {"target"};</c>).</summary>
+        bool IsMachine()
+        {
+            int start = MetaCommentLength();
+            if (Is(TokenType.GlobalVar, start) || Is(TokenType.PlayerVar, start)) start++;
+            return IsWord("machine", start) && Is(TokenType.Identifier, start + 1) && Is(TokenType.CurlyBracket_Open, start + 2)
+                && !Is(TokenType.String, start + 3);
+        }
+
+        /// <summary>Parses a machine: <c>[globalvar|playervar] machine Name { state A { ... } exit { ... } ... }</c>.</summary>
+        MachineContext ParseMachine()
+        {
+            StartTokenCapture();
+            if (GetIncrementalNode(out MachineContext machine)) return EndTokenCapture(machine);
+
+            var metaComment = ParseMetaComment();
+            Token globalvar = null, playervar = null;
+            if (!ParseOptional(TokenType.GlobalVar, out globalvar))
+                ParseOptional(TokenType.PlayerVar, out playervar);
+            var machineToken = ParseExpected(TokenType.Identifier);
+            var identifier = ParseExpected(TokenType.Identifier);
+
+            // The states.
+            var states = new List<MachineStateContext>();
+            ParseExpected(TokenType.CurlyBracket_Open);
+            while (!Is(TokenType.CurlyBracket_Close) && !IsFinished)
+            {
+                if (IsWord("state", MetaCommentLength()))
+                    states.Add(ParseMachineState());
+                // An exit belongs to the state right before it.
+                else if (IsWord("exit") && Is(TokenType.CurlyBracket_Open, 1))
+                {
+                    AddError(IParserError.New(CurrentOrLast.Range, "An exit goes right after the state it belongs to: state Name { ... } exit { ... }"));
+                    Consume();
+                    ParseBlock();
+                }
+                // A meta comment with nothing to describe.
+                else if (Is(TokenType.ActionComment))
+                    Consume();
+                else
+                    Unexpected(true);
+            }
+            ParseExpected(TokenType.CurlyBracket_Close);
+            return EndTokenCapture(new MachineContext(metaComment, globalvar, playervar, machineToken, identifier, states));
+        }
+
+        /// <summary>Parses a machine's state: <c>state Name { ... }</c>, then optionally <c>exit { ... }</c>.</summary>
+        MachineStateContext ParseMachineState()
+        {
+            StartTokenCapture();
+            if (GetIncrementalNode(out MachineStateContext state)) return EndTokenCapture(state);
+
+            var metaComment = ParseMetaComment();
+            var stateToken = ParseExpected(TokenType.Identifier);
+            var identifier = ParseExpected(TokenType.Identifier);
+            var block = ParseBlock();
+
+            Token exitToken = null;
+            Block exitBlock = null;
+            if (IsWord("exit") && Is(TokenType.CurlyBracket_Open, 1))
+            {
+                exitToken = Consume();
+                exitBlock = ParseBlock();
+            }
+            return EndTokenCapture(new MachineStateContext(metaComment, stateToken, identifier, block, exitToken, exitBlock));
+        }
+
+        /// <summary>'interface' followed by a name, then '{' or ':' and a name: <c>interface Damageable { ... }</c> or
+        /// <c>interface Boss : Damageable { ... }</c>.</summary>
+        bool IsInterface()
+        {
+            int start = MetaCommentLength();
+            return IsWord("interface", start) && Is(TokenType.Identifier, start + 1) &&
+                (Is(TokenType.CurlyBracket_Open, start + 2) || (Is(TokenType.Colon, start + 2) && Is(TokenType.Identifier, start + 3)));
+        }
+
+        /// <summary>Parses an interface: <c>interface Name [: Other, ...] { Type Method(parameters); ... }</c>.</summary>
+        InterfaceContext ParseInterface()
+        {
+            StartTokenCapture();
+            if (GetIncrementalNode(out InterfaceContext interfaceContext)) return EndTokenCapture(interfaceContext);
+
+            var metaComment = ParseMetaComment();
+            var interfaceToken = ParseExpected(TokenType.Identifier);
+            var identifier = ParseExpected(TokenType.Identifier);
+
+            // The interfaces it includes.
+            var inheriting = new List<IParseType>();
+            if (ParseOptional(TokenType.Colon, out Token inheritToken))
+                do inheriting.Add(ParseType());
+                while (ParseOptional(TokenType.Comma));
+
+            // The methods.
+            var methods = new List<InterfaceMethodContext>();
+            ParseExpected(TokenType.CurlyBracket_Open);
+            while (!Is(TokenType.CurlyBracket_Close) && !IsFinished)
+            {
+                if (IsConstructor())
+                {
+                    AddError(IParserError.New(CurrentOrLast.Range, "An interface has no constructor: the classes that implement it have theirs"));
+                    ParseConstructor();
+                }
+                else if (IsDeclaration(true))
+                {
+                    var method = ParseInterfaceMethod();
+                    if (method is not null)
+                        methods.Add(method);
+                }
+                // A meta comment with nothing to describe.
+                else if (Is(TokenType.ActionComment))
+                    Consume();
+                else
+                {
+                    var before = Token;
+                    Unexpected(true);
+                    if (Token == before) break;
+                }
+            }
+            ParseExpected(TokenType.CurlyBracket_Close);
+            return EndTokenCapture(new InterfaceContext(metaComment, interfaceToken, identifier, inheritToken, inheriting, methods));
+        }
+
+        /// <summary>Parses a method of an interface: <c>Type Name(parameters) [globalvar|playervar] ["Subroutine"];</c>.
+        /// A variable, a body, a macro's value or attributes are reported and read past; a variable gives null.</summary>
+        InterfaceMethodContext ParseInterfaceMethod()
+        {
+            StartNode();
+            var metaComment = ParseMetaComment();
+            var attributes = ParseAttributes();
+            foreach (var attribute in attributes.AllAttributes)
+                AddError(IParserError.New(attribute.Range, "An interface's methods are public and belong to objects: '" + attribute.Text + "' can't be used here"));
+            var type = ParseType();
+            var identifier = ParseExpected(TokenType.Identifier);
+
+            // Methods only.
+            var typeArgs = ParseOptionalTypeArguments(out bool hasGenerics);
+            if (!hasGenerics && !Is(TokenType.Parentheses_Open))
+            {
+                AddError(IParserError.New(identifier?.Range ?? CurrentOrLast.Range, "An interface holds methods only, such as void " + (identifier?.Text ?? "Name") + "(); the classes that implement it hold the variables"));
+                var (InitialValue, Ext, Id, Macro, StartToken, EndToken, Target) = ParseVariableElements();
+                EndNode(new VariableDeclaration(attributes, type, identifier, InitialValue, Ext, Id, Macro, StartToken, EndToken, metaComment, Target));
+                return null;
+            }
+            if (hasGenerics)
+                AddError(IParserError.New(identifier?.Range ?? CurrentOrLast.Range, "An interface's methods can't have type arguments"));
+
+            ParseExpected(TokenType.Parentheses_Open);
+            var parameters = ParseParameters();
+            ParseExpected(TokenType.Parentheses_Close);
+
+            // The optional subroutine.
+            Token globalvar = null, playervar = null;
+            FunctionSubroutineSyntax subroutine;
+            if (ParseOptional(TokenType.GlobalVar, out globalvar) || ParseOptional(TokenType.PlayerVar, out playervar))
+                subroutine = ParseSubroutineName(true);
+            else
+                subroutine = ParseSubroutineName(false);
+
+            // No body: the classes have it.
+            if (Is(TokenType.CurlyBracket_Open))
+            {
+                AddError(IParserError.New(CurrentOrLast.Range, "An interface's method has no body: write it in each class that implements the interface, and end this line with ';'"));
+                ParseBlock();
+            }
+            else if (ParseOptional(TokenType.Colon, out Token colon))
+            {
+                AddError(IParserError.New(colon.Range, "An interface's method has no value: write it in each class that implements the interface, and end this line with ';'"));
+                GetContainExpression();
+                ParseSemicolon();
+            }
+            else
+                ParseSemicolon();
+
+            return EndNode(new InterfaceMethodContext(metaComment, type, identifier, parameters, globalvar, playervar, subroutine));
+        }
+
         /// <summary>Parses a type alias. </summary>
         TypeAliasContext ParseTypeAlias()
         {
@@ -2114,7 +2645,30 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
             // Get the class elements.
             while (!Is(TokenType.CurlyBracket_Close) && !IsFinished)
-                if (IsDeclaration(true))
+                // Events, listeners, sequences, machines and interfaces belong to the file, not to a class: say so, and
+                // read past them.
+                if (IsInterface())
+                {
+                    AddError(IParserError.New(Lexer.ScanTokenAt(Token + MetaCommentLength()).Range, "Interfaces go at the top of a file, outside classes and structs"));
+                    ParseInterface();
+                }
+                else if (IsEventDeclaration() || IsListener() || IsSequence() || IsMachine())
+                {
+                    int start = MetaCommentLength();
+                    if ((IsSequence() || IsMachine()) && !IsWord("sequence", start) && !IsWord("machine", start)) start++;
+                    AddError(IParserError.New(Lexer.ScanTokenAt(Token + start).Range,
+                        (IsEventDeclaration() ? "Events" : IsListener() ? "Listeners" : IsSequence() ? "Sequences" : "Machines") + " go at the top of a file, outside classes and structs"));
+                    if (IsEventDeclaration()) ParseEventDeclaration();
+                    else if (IsListener()) ParseListener();
+                    else if (IsSequence()) ParseSequence();
+                    else ParseMachine();
+                }
+                else if (IsRecord())
+                {
+                    AddError(IParserError.New(Lexer.ScanTokenAt(Token + MetaCommentLength()).Range, "Records go at the top of a file, outside classes and structs"));
+                    ParseRecord();
+                }
+                else if (IsDeclaration(true))
                     context.Declarations.Add(ParseVariableOrFunctionDeclaration());
                 else if (IsConstructor())
                     context.Constructors.Add(ParseConstructor());
@@ -2126,6 +2680,72 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
             // End the class group.
             ParseExpected(TokenType.CurlyBracket_Close);
+
+            return EndTokenCapture(context);
+        }
+
+        /// <summary>'record' followed by a name and '(' or type arguments: <c>record Stats(Number Hp)</c>.</summary>
+        bool IsRecord()
+        {
+            int start = MetaCommentLength();
+            return IsWord("record", start) && Is(TokenType.Identifier, start + 1)
+                && (Is(TokenType.Parentheses_Open, start + 2) || Is(TokenType.LessThan, start + 2));
+        }
+
+        /// <summary>
+        /// Parses a record: <c>record Name[&lt;T&gt;](Type Value [= default], ...);</c>, or with members as a struct's
+        /// in braces instead of ';'. It is a struct whose first declarations are public fields made from its values.
+        /// </summary>
+        ClassContext ParseRecord()
+        {
+            StartTokenCapture();
+            var doc = ParseMetaComment();
+            var keyword = Consume();
+            var identifier = ParseExpected(TokenType.Identifier);
+            var generics = ParseOptionalTypeArguments(out _);
+            var record = new RecordSyntax() { Keyword = keyword, OpenParen = ParseExpected(TokenType.Parentheses_Open) };
+            record.Values = ParseParameters();
+            record.CloseParen = ParseExpected(TokenType.Parentheses_Close);
+
+            var context = new ClassContext(new Token("struct", keyword.Range, TokenType.Struct), identifier, generics, null, new List<IParseType>(), null, doc)
+            {
+                Record = record
+            };
+
+            // Each value is a public field, which the compiler keeps from being assigned.
+            foreach (var value in record.Values)
+            {
+                foreach (var attribute in value.Attributes.AllAttributes)
+                    AddError(IParserError.New(attribute.Range, $"A record's values are its fields: '{attribute.Text}' can't be used here"));
+                var attributes = new AttributeTokens();
+                var at = value.Identifier?.Range.Start ?? keyword.Range.Start;
+                attributes.Public = new Token("public", new DocRange(at, at), TokenType.Public);
+                attributes.AllAttributes.Add(attributes.Public);
+                var field = new VariableDeclaration(attributes, value.Type, value.Identifier, value.InitialValue, null, null, null, value.StartToken, value.EndToken, value.Comment, null)
+                {
+                    Range = value.Range,
+                    RecordField = true
+                };
+                record.FieldDeclarations.Add(field);
+                context.Declarations.Add(field);
+            }
+
+            // Members, as a struct's: macros, methods.
+            if (ParseOptional(TokenType.CurlyBracket_Open))
+            {
+                while (!Is(TokenType.CurlyBracket_Close) && !IsFinished)
+                    if (IsDeclaration(true))
+                        context.Declarations.Add(ParseVariableOrFunctionDeclaration());
+                    else
+                    {
+                        var before = Token;
+                        Unexpected(true);
+                        if (Token == before) break;
+                    }
+                ParseExpected(TokenType.CurlyBracket_Close);
+            }
+            else
+                ParseSemicolon();
 
             return EndTokenCapture(context);
         }

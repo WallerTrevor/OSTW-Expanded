@@ -54,6 +54,43 @@ record InvokeStackOperator(Token LeftParentheses, Token RightParentheses, List<P
     }
 }
 
+/// <summary>'value with { ... }': below '.', indexing and calls (zombie.stats with { ... } copies zombie.stats), above
+/// the other operators, as in C#.</summary>
+record WithStackOperator(Parser Parser, Token With, StructDeclarationContext Changes) : IStackOperator<IParseExpression>
+{
+    public OperatorType GetOperatorType() => OperatorType.Other;
+    public int GetPrecedence() => CStyleOperator.WithPrecedence;
+    public Result<IParseExpression, IParserError> ToExpression(IExpressionStackHelper<IParseExpression> stackHelper)
+    {
+        var source = stackHelper.PopOperand();
+        return Parser.EndNodeFrom(new WithExpression(source, With, Changes), source.Range?.Start ?? With.Range.Start);
+    }
+}
+
+/// <summary>'value switch { ... }': as 'with' (C# puts them together, below unary operators).</summary>
+record SwitchStackOperator(Parser Parser, Token SwitchToken, List<SwitchArm> Arms, Token CloseBrace) : IStackOperator<IParseExpression>
+{
+    public OperatorType GetOperatorType() => OperatorType.Other;
+    public int GetPrecedence() => CStyleOperator.WithPrecedence;
+    public Result<IParseExpression, IParserError> ToExpression(IExpressionStackHelper<IParseExpression> stackHelper)
+    {
+        var value = stackHelper.PopOperand();
+        return Parser.EndNodeFrom(new SwitchExpression(value, SwitchToken, Arms, CloseBrace), value.Range?.Start ?? SwitchToken.Range.Start);
+    }
+}
+
+/// <summary>'value!': as a call (target!.score is (target!).score).</summary>
+record NonNullStackOperator(Parser Parser, Token Bang) : IStackOperator<IParseExpression>
+{
+    public OperatorType GetOperatorType() => OperatorType.Other;
+    public int GetPrecedence() => CStyleOperator.InvokePrecedence;
+    public Result<IParseExpression, IParserError> ToExpression(IExpressionStackHelper<IParseExpression> stackHelper)
+    {
+        var value = stackHelper.PopOperand();
+        return Parser.EndNodeFrom(new NonNullExpression(value, Bang), value.Range?.Start ?? Bang.Range.Start);
+    }
+}
+
 record TypeCastStackOperator(Parser Parser, IParseType CastingTo, DocPos StartPosition) : IStackOperator<IParseExpression>
 {
     public OperatorType GetOperatorType() => OperatorType.Other;

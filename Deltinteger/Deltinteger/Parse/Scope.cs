@@ -19,6 +19,97 @@ namespace Deltin.Deltinteger.Parse
         readonly List<IMethod> _methods = new List<IMethod>();
         readonly List<ICodeTypeInitializer> _types = new List<ICodeTypeInitializer>();
 
+        // Large scopes (the global scope holds thousands of functions) also keep their variables and methods grouped by
+        // name, each group in the order it was added, so that looking up a name doesn't scan everything in scope.
+        // Small scopes, like blocks and the temporary scopes made for each part of a dotted expression, are scanned
+        // instead, because building the groups would cost more than it saves.
+        // Names never change after a variable or method is created, and the lists above are only ever appended to,
+        // so a group always holds exactly what a scan of its list would find, in the same order.
+        const int GroupByNameAt = 16;
+        Dictionary<string, List<IVariableInstance>> _variablesByName; // null while the scope is small
+        Dictionary<string, List<IMethod>> _methodsByName; // null while the scope is small
+        // Stands in for a null name, which a dictionary key can't be.
+        const string NullNameKey = "\0null";
+        static string NameKey(string name) => name ?? NullNameKey;
+
+        void AppendVariable(IVariableInstance variable) => Append(_variables, ref _variablesByName, variable);
+        void AppendMethod(IMethod method) => Append(_methods, ref _methodsByName, method);
+
+        static void Append<T>(List<T> list, ref Dictionary<string, List<T>> groups, T element) where T : IScopeable
+        {
+            list.Add(element);
+            if (groups != null)
+                AddToGroup(groups, element);
+            else if (list.Count >= GroupByNameAt)
+            {
+                groups = new Dictionary<string, List<T>>();
+                foreach (var existing in list)
+                    AddToGroup(groups, existing);
+            }
+        }
+
+        static void AddToGroup<T>(Dictionary<string, List<T>> groups, T element) where T : IScopeable
+        {
+            string key = NameKey(element.Name);
+            if (!groups.TryGetValue(key, out var group))
+                groups.Add(key, group = new List<T>());
+            group.Add(element);
+        }
+
+        /// <summary>Adds the elements of the list with the given name to the results, in the order they were added.</summary>
+        static void AddNamed<T>(List<T> list, Dictionary<string, List<T>> groups, string name, List<T> results) where T : IScopeable
+        {
+            if (groups != null)
+            {
+                if (groups.TryGetValue(NameKey(name), out var group))
+                    results.AddRange(group);
+            }
+            else
+                foreach (var element in list)
+                    if (element.Name == name)
+                        results.Add(element);
+        }
+
+        /// <summary>The first element of the list with the given name, or null.</summary>
+        static T FirstNamed<T>(List<T> list, Dictionary<string, List<T>> groups, string name) where T : class, IScopeable
+        {
+            if (groups != null)
+                return groups.TryGetValue(NameKey(name), out var group) ? group[0] : null;
+            foreach (var element in list)
+                if (element.Name == name)
+                    return element;
+            return null;
+        }
+
+        /// <summary>Whether a variable directly in this scope has the given name.</summary>
+        public bool HasVariableNamed(string name) => FirstNamed(_variables, _variablesByName, name) != null;
+
+        /// <summary>The methods directly in this scope with the given name, in the order they were added.</summary>
+        public IMethod[] MethodsNamed(string name)
+        {
+            var methods = new List<IMethod>();
+            AddNamed(_methods, _methodsByName, name, methods);
+            return methods.ToArray();
+        }
+
+        /// <summary>Whether a type directly in this scope has the given name.</summary>
+        public bool HasTypeNamed(string name)
+        {
+            // By index rather than foreach, in case reading a name adds a type to this scope.
+            for (int i = 0, count = _types.Count; i < count; i++)
+                if (_types[i].Name == name)
+                    return true;
+            return false;
+        }
+
+        /// <summary>Adds the types directly in this scope with the given name to the results, in the order they were added.</summary>
+        public void AddTypesNamed(string name, List<ICodeTypeInitializer> results)
+        {
+            for (int i = 0, count = _types.Count; i < count; i++)
+                if (_types[i].Name == name)
+                    results.Add(_types[i]);
+        }
+
         public Scope Parent { get; }
         public string ErrorName { get; set; } = "current scope";
         public bool PrivateCatch { get; set; }
@@ -50,18 +141,17 @@ namespace Deltin.Deltinteger.Parse
 
             while (current != null)
             {
-                List<IScopeable> checkScopeables = new List<IScopeable>();
-
-                // If variables are being iterated, add them to the list.
-                if (iterateVariables) checkScopeables.AddRange(current._variables);
-
-                // If functions are being iterated, add them to the list.
-                if (iterateMethods) checkScopeables.AddRange(current._methods);
+                // The variables, then the methods, as they were when this scope was reached. The lists are only
+                // appended to, so reading the first 'count' elements by index is the same as reading a copy.
+                int variableCount = iterateVariables ? current._variables.Count : 0;
+                int methodCount = iterateMethods ? current._methods.Count : 0;
 
                 bool stopAfterScope = false;
 
-                foreach (IScopeable check in checkScopeables)
+                for (int i = 0; i < variableCount + methodCount; i++)
                 {
+                    IScopeable check = i < variableCount ? current._variables[i] : current._methods[i - variableCount];
+
                     // Check if the accessor is valid.
                     bool accessorMatches = check.AccessLevel == AccessLevel.Public ||
                         (getPrivate && check.AccessLevel == AccessLevel.Private) ||
@@ -72,7 +162,7 @@ namespace Deltin.Deltinteger.Parse
                     if (action == ScopeIterateAction.StopAfterScope) stopAfterScope = true;
                 }
                 // If there are no scopeables and onEmpty is not null, invoke onEmpty. 
-                if (checkScopeables.Count == 0 && onEmpty != null)
+                if (variableCount + methodCount == 0 && onEmpty != null)
                 {
                     ScopeIterateAction action = onEmpty.Invoke(current);
                     if (action != ScopeIterateAction.Continue) return;
@@ -99,7 +189,8 @@ namespace Deltin.Deltinteger.Parse
         {
             other.IterateParents(scope =>
             {
-                _methods.AddRange(scope._methods);
+                foreach (var method in scope._methods.ToArray())
+                    AppendMethod(method);
                 return true;
             });
 
@@ -107,7 +198,7 @@ namespace Deltin.Deltinteger.Parse
             {
                 // Add the element.
                 if (iterate.Element is IVariableInstance variable && !_variables.Contains(variable))
-                    _variables.Add(variable);
+                    AppendVariable(variable);
 
                 if (iterate.Container.PrivateCatch || iterate.Container.CompletionCatch) return ScopeIterateAction.StopAfterScope;
                 return ScopeIterateAction.Continue;
@@ -135,14 +226,14 @@ namespace Deltin.Deltinteger.Parse
             if (Conflicts(variable))
                 diagnostics.Error(string.Format("A variable of the name {0} was already defined in this scope.", variable.Name), range);
             else
-                _variables.Add(variable);
+                AppendVariable(variable);
         }
 
         public void AddNativeVariable(IVariableInstance variable)
         {
             if (variable == null) throw new ArgumentNullException(nameof(variable));
             if (_variables.Contains(variable)) throw new Exception("variable reference is already in scope.");
-            _variables.Add(variable);
+            AppendVariable(variable);
         }
 
         /// <summary>Adds a variable to the scope that already belongs to another scope.</summary>
@@ -150,7 +241,7 @@ namespace Deltin.Deltinteger.Parse
         {
             if (variable == null) throw new ArgumentNullException(nameof(variable));
             if (!_variables.Contains(variable))
-                _variables.Add(variable);
+                AppendVariable(variable);
         }
 
         public IEnumerable<IVariableInstance> GetAllVariables(string name, bool methodGroupsOnly)
@@ -162,13 +253,20 @@ namespace Deltin.Deltinteger.Parse
             while (current != null)
             {
                 // Add functions with the same name.
-                functions.AddRange(current._methods.Where(f => f.Name == name));
+                AddNamed(current._methods, current._methodsByName, name, functions);
 
                 // Set the variable if it was not set yet.
-                variables.AddRange(current._variables.Where(
-                    v => v.Name == name && (!methodGroupsOnly ||
-                    v is MethodGroup ||
-                    v.CodeType is Lambda.PortableLambdaType)));
+                int firstNew = variables.Count;
+                AddNamed(current._variables, current._variablesByName, name, variables);
+                if (methodGroupsOnly)
+                {
+                    // Keep only method groups and lambdas, checking them in order.
+                    int kept = firstNew;
+                    for (int i = firstNew; i < variables.Count; i++)
+                        if (variables[i] is MethodGroup || variables[i].CodeType is Lambda.PortableLambdaType)
+                            variables[kept++] = variables[i];
+                    variables.RemoveRange(kept, variables.Count - kept);
+                }
 
                 // Go to the parent scope.
                 current = current.Parent;
@@ -183,26 +281,26 @@ namespace Deltin.Deltinteger.Parse
 
         public bool Conflicts(IScopeable scopeable, bool variables = true, bool functions = true)
         {
-            bool conflicts = false;
-            IterateElements(variables, functions, action =>
+            // The first element with the same name decides, looking through each scope's variables and then its
+            // methods (the order IterateElements visits them), and stopping after a scope that catches conflicts.
+            string name = scopeable.Name;
+            for (Scope current = this; current != null; current = current.Parent)
             {
-                // If the element name matches, set conflicts to true then stop iterating.
-                if (scopeable.Name == action.Element.Name)
-                {
-                    if (functions || action.Element is MethodGroup == false)
-                        conflicts = true;
-                    return ScopeIterateAction.Stop;
-                }
+                var firstVariable = variables ? FirstNamed(current._variables, current._variablesByName, name) : null;
+                if (firstVariable != null)
+                    return functions || firstVariable is MethodGroup == false;
 
-                return action.Container.CatchConflict ? ScopeIterateAction.StopAfterScope : ScopeIterateAction.Continue;
-            }, scope =>
-            {
-                return scope.CatchConflict ? ScopeIterateAction.StopAfterScope : ScopeIterateAction.Continue;
-            });
-            return conflicts;
+                // Methods are only looked at when functions is true, so a method with the same name always conflicts.
+                if (functions && FirstNamed(current._methods, current._methodsByName, name) != null)
+                    return true;
+
+                if (current.CatchConflict)
+                    return false;
+            }
+            return false;
         }
 
-        public void AddNativeMethod(IMethod method) => _methods.Add(method);
+        public void AddNativeMethod(IMethod method) => AppendMethod(method);
 
         public void AddType(ICodeTypeInitializer initializer) => _types.Add(initializer);
 
@@ -337,7 +435,8 @@ namespace Deltin.Deltinteger.Parse
             this);
     }
 
-    class ScopeIterate
+    // A struct: one is made for every element visited.
+    readonly struct ScopeIterate
     {
         public Scope Container { get; }
         public IScopeable Element { get; }

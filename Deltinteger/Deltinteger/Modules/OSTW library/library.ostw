@@ -1,0 +1,127 @@
+// ============================================================================
+//  OSTW library: import this one file to get every macro and method below.
+//      import "OSTW library/library.ostw";      (path from your .ostw/.del file, or an absolute path)
+//  Nothing here adds rules, and nothing adds variables unless you pass your own in (ref parameters).
+//  Unused macros and methods add nothing to the workshop output, so importing everything is free.
+//  Names read like the workshop's own: values like values (FlatDistanceBetween, ClosestEnemyTo, IsLowHealth), actions
+//  starting with a verb (SetVelocity, CreateHeaderHudText, FightAsReinhardt). No name is a built-in's. See README.md for the full list.
+//
+//  Not included (import them yourself when you want them):
+//      OSTW game kits/library.ostw   the game kits, a separate repository of pieces for specific kinds of games
+//                                    (tic-tac-toe and other board puzzles, cards, dice, turns, tag, capture the flag,
+//                                    minigames, racing, a sports ball, platformer moves, music). Put its "OSTW game kits"
+//                                    folder next to this one; it brings this library with it.
+//      pathfinding/maps/<map>.ostw   dummy bot pathfinding (adds the core's rules and variables)
+//      compression/base100_overpy_original.ostw, compression/mappedarray.ostw, projectiles/projectiles.ostw
+//                                    your own example files (they contain rules and variables)
+// ============================================================================
+
+// ---------- Basics ----------
+import "core/core.ostw";
+import "math/math.ostw";
+import "math/random.ostw";
+import "time/time.ostw";
+import "time/timers.ostw";
+import "arrays/arrays.ostw";
+import "collections/collections.ostw";
+import "state/state.ostw";
+import "vectors/vectors.ostw";
+
+// ---------- Space ----------
+import "geometry/zones.ostw";
+import "geometry/paths.ostw";
+import "grid/grid.ostw";
+import "maps/mapdata.ostw";
+import "pads/pads.ostw";
+import "interact/interact.ostw";
+import "pickups/pickups.ostw";
+import "weather/weather.ostw";
+
+// ---------- Players and heroes ----------
+import "players/players.ostw";
+import "players/heroes.ostw";
+import "abilities/state.ostw";
+import "abilities/powers.ostw";
+import "buffs/buffs.ostw";
+import "health/health.ostw";
+import "health/streaks.ostw";
+import "input/input.ostw";
+
+// ---------- Physics and combat ----------
+import "physics/movement.ostw";
+import "physics/collisions.ostw";
+import "projectiles/ballistics.ostw";
+import "combat/combat.ostw";
+import "combat/turrets.ostw";
+import "bullets/bullets.ostw";
+import "projectiles/custom.ostw";
+import "projectiles/bmpw.ostw";
+import "weapons/weapons.ostw";
+
+// ---------- Game flow ----------
+import "game/match.ostw";
+import "game/rounds.ostw";
+import "game/scores.ostw";
+import "game/teams.ostw";
+import "game/lobby.ostw";
+import "game/spawn.ostw";
+import "game/waves.ostw";
+import "game/objectives.ostw";
+import "items/inventory.ostw";
+import "items/shop.ostw";
+import "items/loot.ostw";
+import "progress/levels.ostw";
+import "progress/upgrades.ostw";
+import "progress/achievements.ostw";
+import "progress/stats.ostw";
+import "progress/money.ostw";
+import "modes/vote.ostw";
+import "modes/queue.ostw";
+import "settings/settings.ostw";
+
+// ---------- Bots ----------
+import "bots/bots.ostw";
+import "bots/ai.ostw";
+import "bots/kits.ostw";
+import "squads/squads.ostw";
+
+// ---------- Camera, HUD and story ----------
+import "camera/camera.ostw";
+import "camera/cutscene.ostw";
+import "spectate/spectate.ostw";
+import "ui/ui.ostw";
+import "hud/text.ostw";
+import "hud/colors.ostw";
+import "hud/hud.ostw";
+import "hud/layout.ostw";
+import "hud/richtext.ostw";
+import "hud/feed.ostw";
+import "story/dialogue.ostw";
+
+// ---------- Effects ----------
+import "effects/effects.ostw";
+import "effects/shapes.ostw";
+import "effects/patterns.ostw";
+
+// ---------- Building and debugging ----------
+import "assets/barriers.ostw";
+import "dev tools/devtools.ostw";
+
+// ---------- Advanced: learning AI, simulation and procedural math ----------
+import "ai/neural.ostw";
+import "ai/learning.ostw";
+import "ai/steering.ostw";
+import "ai/flowfield.ostw";
+import "math/quaternions.ostw";
+import "math/noise.ostw";
+import "math/filters.ostw";
+import "math/bits.ostw";
+import "physics/rope.ostw";
+import "animation/animation.ostw";
+
+// ---------- Compression ----------
+import "compression/base1024.ostw";
+import "compression/base1024-acc0_25.ostw";
+import "compression/base1024-acc0_1.ostw";
+import "compression/base1024-acc0_01.ostw";
+import "compression/base1024-acc0_001.ostw";

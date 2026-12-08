@@ -1,0 +1,79 @@
+import "../math/math.ostw";
+import "../vectors/vectors.ostw";
+
+// ============================================================================
+//  Quaternions: 3D rotations you can combine, blend and apply to positions (structures of effects that spin and
+//  tumble, orbiting cameras, turrets that aim smoothly). A rotation is [w, Vector(x, y, z)]; keep rotations in
+//  variables, because each macro uses its rotation several times. Positive degrees turn the way the workshop's
+//  angles do: around Up() from Forward() toward Left(), and around Left() from Forward() toward down.
+// ============================================================================
+
+// No rotation.
+Any[] IdentityRotation(): [1, Vector(0, 0, 0)];
+// A turn of degrees around axis.
+Any[] RotationFromAxisAngle(Vector axis, Number degrees): [CosineFromDegrees(degrees / 2), Normalize(axis) * SineFromDegrees(degrees / 2)];
+// Yaw around Up(), then pitch (positive looks down, like VerticalFacingAngleOf), then roll around the facing direction.
+// RotationFromYawPitchRoll(HorizontalFacingAngleOf(p), VerticalFacingAngleOf(p), 0) turns Forward() into p's facing.
+Any[] RotationFromYawPitchRoll(Number yaw, Number pitch, Number roll = 0): [CosineFromDegrees(yaw / 2) * CosineFromDegrees(pitch / 2) * CosineFromDegrees(roll / 2) +
+    SineFromDegrees(yaw / 2) * SineFromDegrees(pitch / 2) * SineFromDegrees(roll / 2), Vector(CosineFromDegrees(yaw / 2) * SineFromDegrees(pitch / 2) *
+    CosineFromDegrees(roll / 2) + SineFromDegrees(yaw / 2) * CosineFromDegrees(pitch / 2) * SineFromDegrees(roll / 2), SineFromDegrees(yaw / 2) *
+    CosineFromDegrees(pitch / 2) * CosineFromDegrees(roll / 2) - CosineFromDegrees(yaw / 2) * SineFromDegrees(pitch / 2) * SineFromDegrees(roll / 2),
+    CosineFromDegrees(yaw / 2) * CosineFromDegrees(pitch / 2) * SineFromDegrees(roll / 2) - SineFromDegrees(yaw / 2) * SineFromDegrees(pitch / 2) *
+    CosineFromDegrees(roll / 2))];
+// Rotation b followed by rotation a.
+Any[] CombinedRotation(Any[] a, Any[] b): [a[0] * b[0] - DotProduct(a[1], b[1]), b[1] * a[0] + a[1] * b[0] + CrossProduct(a[1], b[1])];
+// A position (or direction) turned by the rotation, around the origin.
+Vector VectorRotatedBy(Any[] rotation, Vector v): v + CrossProduct(rotation[1], v) * (2 * rotation[0]) + CrossProduct(rotation[1], CrossProduct(rotation[1], v)) * 2;
+// The opposite rotation.
+Any[] InverseRotation(Any[] rotation): [rotation[0], rotation[1] * -1];
+// The rotation scaled back to length 1 (do it now and then when you keep multiplying rotations).
+Any[] NormalizedRotation(Any[] rotation): [rotation[0] / SquareRoot(rotation[0] * rotation[0] + DotProduct(rotation[1], rotation[1])),
+    rotation[1] / SquareRoot(rotation[0] * rotation[0] + DotProduct(rotation[1], rotation[1]))];
+// How alike two rotations are (1 or -1 = the same, 0 = 180 degrees apart).
+Number RotationDot(Any[] a, Any[] b): a[0] * b[0] + DotProduct(a[1], b[1]);
+// How far the rotation turns, 0 to 360 degrees.
+Number RotationAngle(Any[] rotation): 2 * ArccosineInDegrees(Clamp(rotation[0], -1, 1));
+// The axis it turns around.
+Vector RotationAxis(Any[] rotation): Normalize(rotation[1]);
+// The rotation turned a little more around a world axis (spinning: call it every tick with a small angle).
+Any[] TurnedRotation(Any[] rotation, Vector axis, Number degrees): CombinedRotation(RotationFromAxisAngle(axis, degrees), rotation);
+
+// ---------- Blending ----------
+
+// Partway from a to b (t from 0 to 1), the short way round. Quick; speed varies a little through the turn.
+Any[] BlendedRotation(Any[] a, Any[] b, Number t): NormalizedRotation([a[0] + (b[0] * (RotationDot(a, b) < 0 ? -1 : 1) - a[0]) * t, a[1] + (b[1] *
+    (RotationDot(a, b) < 0 ? -1 : 1) - a[1]) * t]);
+// Partway from a to b at an even speed (slerp), the short way round.
+Any[] SlerpedRotation(Any[] a, Any[] b, Number t): AbsoluteValue(RotationDot(a, b)) > 0.9995 ? BlendedRotation(a, b, t) : [(a[0] * SineFromRadians((1 - t) *
+    ArccosineInRadians(AbsoluteValue(RotationDot(a, b)))) + b[0] * (RotationDot(a, b) < 0 ? -1 : 1) * SineFromRadians(t * ArccosineInRadians(AbsoluteValue(RotationDot(a,
+    b))))) / SineFromRadians(ArccosineInRadians(AbsoluteValue(RotationDot(a, b)))), (a[1] * SineFromRadians((1 - t) * ArccosineInRadians(AbsoluteValue(RotationDot(a,
+    b)))) + b[1] * (RotationDot(a, b) < 0 ? -1 : 1) * SineFromRadians(t * ArccosineInRadians(AbsoluteValue(RotationDot(a, b))))) / SineFromRadians(
+    ArccosineInRadians(AbsoluteValue(RotationDot(a, b))))];
+
+// ---------- Aiming ----------
+
+// The shortest rotation that turns direction from into direction to.
+Any[] RotationFromTo(Vector from, Vector to): DotProduct(Normalize(from), Normalize(to)) < -0.9999 ? [0, Normalize(CrossProduct(Normalize(from),
+    AbsoluteValue(XOf(Normalize(from))) < 0.9 ? Left() : Up()))] : NormalizedRotation([1 + DotProduct(Normalize(from), Normalize(to)), CrossProduct(Normalize(from),
+    Normalize(to))]);
+// The rotation for a frame of three directions at right angles (left, up and forward, like a player's view).
+Any[] RotationFromAxes(Vector left, Vector up, Vector forward): [SquareRoot(Max(0, 1 + XOf(left) + YOf(up) + ZOf(forward))) / 2,
+    Vector(SquareRoot(Max(0, 1 + XOf(left) - YOf(up) - ZOf(forward))) / 2 * (ZOf(up) - YOf(forward) < 0 ? -1 : 1),
+    SquareRoot(Max(0, 1 - XOf(left) + YOf(up) - ZOf(forward))) / 2 * (XOf(forward) - ZOf(left) < 0 ? -1 : 1),
+    SquareRoot(Max(0, 1 - XOf(left) - YOf(up) + ZOf(forward))) / 2 * (YOf(left) - XOf(up) < 0 ? -1 : 1))];
+// The rotation that points Forward() along forward, keeping Up() as close to up as it can (aiming objects and camera rigs).
+Any[] LookAtRotation(Vector forward, Vector up = Up()): RotationFromAxes(Normalize(CrossProduct(up, Normalize(forward))), CrossProduct(Normalize(forward),
+    Normalize(CrossProduct(up, Normalize(forward)))), Normalize(forward));
+// A player's view as a rotation (Forward() becomes where they look).
+Any[] ViewRotationOf(Player player): RotationFromYawPitchRoll(HorizontalFacingAngleOf(player), VerticalFacingAngleOf(player), 0);
+// Where the rotation points Forward(), Up() and Left().
+Vector RotationForward(Any[] rotation): VectorRotatedBy(rotation, Forward());
+Vector RotationUp(Any[] rotation): VectorRotatedBy(rotation, Up());
+Vector RotationLeft(Any[] rotation): VectorRotatedBy(rotation, Left());
+
+// ---------- Local and world positions ----------
+
+// A local offset (x left, y up, z forward) placed around origin with the rotation: build a shape once in local offsets, then turn it.
+Vector LocalToWorldSpot(Vector origin, Any[] rotation, Vector local): origin + VectorRotatedBy(rotation, local);
+// A world spot as a local offset from origin with the rotation (the opposite of LocalToWorldSpot).
+Vector WorldToLocalSpot(Vector origin, Any[] rotation, Vector world): VectorRotatedBy(InverseRotation(rotation), world - origin);

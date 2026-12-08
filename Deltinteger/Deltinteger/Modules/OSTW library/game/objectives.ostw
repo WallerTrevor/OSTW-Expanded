@@ -1,0 +1,49 @@
+import "../hud/text.ostw";
+
+// ============================================================================
+//  Objectives: capture points, generators, anything filled by standing on it.
+//  Keep each objective's progress (0 to 100) in a variable of yours.
+// ============================================================================
+
+// Living players of team standing within radius of center.
+Player[] PlayersOnPoint(Vector center, Number radius, Team team = Team.All): FilteredArray(AllLivingPlayers(team),
+    DistanceBetween(PositionOf(ArrayElement()), center) <= radius);
+// How many of team are on the point.
+Number NumberOnPoint(Vector center, Number radius, Team team = Team.All): CountOf(PlayersOnPoint(center, radius, team));
+// Both teams are on the point.
+Boolean IsPointContested(Vector center, Number radius): NumberOnPoint(center, radius, Team.Team1) > 0 &&
+    NumberOnPoint(center, radius, Team.Team2) > 0;
+// The only team on the point (Team.All if nobody or both).
+Team TeamOnPoint(Vector center, Number radius): IsPointContested(center, radius) ? Team.All :
+    (NumberOnPoint(center, radius, Team.Team1) > 0 ? Team.Team1 : (NumberOnPoint(center, radius, Team.Team2) > 0 ? Team.Team2 : Team.All));
+// Progress after one step: secondsToCapture with one player, faster with more (up to maxSpeedUp players).
+Number ProgressAfterCaptureStep(Number progress, Number playersOnPoint, Number secondsToCapture, Number stepSeconds = 0.1, Number maxSpeedUp = 3): Min(100,
+    progress + 100 / secondsToCapture * stepSeconds * Min(playersOnPoint, maxSpeedUp));
+// Progress after draining for one step.
+Number ProgressAfterDrainStep(Number progress, Number secondsToEmpty, Number stepSeconds = 0.1): Max(0, progress - 100 / secondsToEmpty * stepSeconds);
+// "64%".
+String ProgressText(Number progress): <"<0>%", RoundToInteger(progress, Rounding.Down)>;
+
+// One step of capturing (call it every stepSeconds): fills while capturingTeam stands on the point alone, drains while nobody does.
+void CaptureStep(ref Number progress, in Vector center, in Number radius, in Team capturingTeam, in Number secondsToCapture = 20,
+    in Number stepSeconds = 0.1)
+{
+    if (!IsPointContested(center, radius) && NumberOnPoint(center, radius, capturingTeam) > 0)
+    {
+        progress = ProgressAfterCaptureStep(progress, NumberOnPoint(center, radius, capturingTeam), secondsToCapture, stepSeconds);
+    }
+    else if (NumberOnPoint(center, radius, capturingTeam) == 0)
+    {
+        progress = ProgressAfterDrainStep(progress, secondsToCapture * 2, stepSeconds);
+    }
+}
+
+// Shows a point: a ring, an icon over it and a progress bar at the top of the screen.
+void ShowObjective(in Vector center, in Number radius, in Number progress, in String name = "Capture the point", in Color color = Color.White,
+    in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Ring, color, center, radius, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateIcon(visibleTo, center + Vector(0, 2.5, 0), Icon.Flag, IconRev.VisibleToPositionAndColor, color, true);
+    CreateProgressBarHudText(visibleTo, progress, <"<0>  <1>", name, ProgressText(progress)>, Location.Top, -5, color, Color.White,
+        ProgressBarHudEvaluation.VisibleToValuesAndColor, Spectators.DefaultVisibility);
+}

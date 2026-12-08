@@ -1,0 +1,66 @@
+import "../math/math.ostw";
+import "../effects/effects.ostw";
+
+// ============================================================================
+//  Shop: prices, buying and selling with money kept in a variable of yours, and shop counters in the world.
+// ============================================================================
+
+// Has enough money.
+Boolean CanAfford(Number money, Number price): money >= price;
+// A price that grows each time it's bought (for example 50 * 1.3 ^ times bought).
+Number ScaledPrice(Number basePrice, Number timesBought, Number growth = 1.3): RoundToNearest(basePrice * growth ^ timesBought);
+// A price with percentOff taken off.
+Number DiscountedPrice(Number price, Number percentOff): RoundToNearest(price * (100 - percentOff) / 100);
+// What an item sells back for (percent of its price).
+Number SellPrice(Number price, Number percent = 50): RoundToNearest(price * percent / 100);
+// "150 gold".
+String PriceText(Number price, String currency = "gold"): <"<0> <1>", price, currency>;
+// "Sword  150 gold" plus "(can't afford)" when money is short.
+String ShopItemLine(String name, Number price, Number money, String currency = "gold"): <"<0>  <1><2>", name, PriceText(price, currency),
+    money >= price ? "" : "  (can't afford)">;
+// The player is close enough to a shop counter.
+Boolean IsAtShopCounter(Player player, Vector counter, Number radius = 3): DistanceBetween(player, counter) <= radius;
+
+// Buys item for price if money allows, with a sound and a message either way.
+void BuyItem(ref Number money, ref Any[] items, in Any item, in Number price, in Player buyer = EventPlayer())
+{
+    if (money >= price)
+    {
+        money -= price;
+        items = Append(items, item);
+        PlayDingSound(buyer);
+        SmallMessage(buyer, <"Bought for <0>", price>);
+    }
+    else
+    {
+        PlayHitSound(buyer);
+        SmallMessage(buyer, <"Not enough (<0> more needed)", price - money>);
+    }
+}
+
+// Sells one item for price if the player has it.
+void SellItem(ref Number money, ref Any[] items, in Any item, in Number price, in Player seller = EventPlayer())
+{
+    if (ArrayContains(items, item))
+    {
+        ModifyVariable(items, Operation.RemoveFromArrayByIndex, IndexOfArrayValue(items, item));
+        money += price;
+        PlayDingSound(seller);
+    }
+}
+
+// Marks a shop counter: a ring, a light beam and its name.
+void ShowShopCounter(in Vector position, in String name = "Shop", in Color color = Color.Yellow, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateEffect(visibleTo, Effect.Ring, color, position, 3, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateEffect(visibleTo, Effect.LightShaft, color, position, 1, EffectRev.VisibleToPositionRadiusAndColor);
+    CreateInWorldText(visibleTo, name, position + Vector(0, 2.5, 0), 2, Clipping.DoNotClip, InworldTextRev.VisibleToPositionAndString, color,
+        Spectators.DefaultVisibility);
+}
+
+// A floating price tag: "Sword" and "150 gold" under it.
+void ShowPriceTag(in Vector position, in String itemName, in Number price, in Any visibleTo = AllPlayers(Team.All))
+{
+    CreateInWorldText(visibleTo, <"<0>\n<1>", itemName, PriceText(price)>, position, 1.3, Clipping.ClipAgainstSurfaces,
+        InworldTextRev.VisibleToPositionAndString, Color.White, Spectators.DefaultVisibility);
+}

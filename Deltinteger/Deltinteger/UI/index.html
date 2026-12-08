@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OSTW-Expanded editor</title>
+<link rel="stylesheet" href="css/app.css">
+<script src="js/errors.js"></script>
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">OSTW<span>-Expanded</span></div>
+  <label class="field">File <select id="file-select" aria-label="File"></select></label>
+  <span id="dirty-flag" class="dirty-flag" hidden>Unsaved changes</span>
+  <button id="undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
+  <button id="redo" type="button" title="Redo (Ctrl+Y)">Redo</button>
+  <label class="field search">Search <input id="search" type="search" placeholder="Find a rule or action"></label>
+  <div class="spacer"></div>
+  <div class="mode-switch" role="group" aria-label="View">
+    <button id="mode-basic" type="button" class="on">Basic</button>
+    <button id="mode-code" type="button">Code</button>
+  </div>
+  <button id="save" type="button" title="Save all changed files (Ctrl+S)">Save</button>
+  <button id="paste-in" type="button" title="Turn workshop code copied from Overwatch into a new file">Paste in</button>
+  <button id="copy-overwatch" type="button" class="primary" title="Compile and copy workshop code for Overwatch">Copy to Overwatch</button>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" aria-label="Rules">
+    <div class="rule-tools">
+      <button id="highlight-all" type="button">Highlight all rules</button>
+      <button id="collapse-all" type="button">Collapse all</button>
+      <button id="copy-rules" type="button">Copy rules</button>
+      <button id="paste-rules" type="button">Paste rules</button>
+      <button id="disable-rule" type="button">Disable rule</button>
+      <button id="delete-rule" type="button" class="danger">Delete rule</button>
+      <button id="add-rule" type="button" class="primary wide">+ Add rule</button>
+    </div>
+    <nav id="outline"></nav>
+  </aside>
+
+  <main id="main" tabindex="-1"></main>
+
+  <div id="code-view" class="code-view" hidden>
+    <div class="code-scroll">
+      <pre id="code-gutter" class="code-gutter" aria-hidden="true"></pre>
+      <textarea id="code-text" spellcheck="false" autocomplete="off" aria-label="Code"></textarea>
+    </div>
+  </div>
+
+  <aside class="panel" aria-label="Status">
+    <section id="status" class="panel-section"></section>
+    <section id="problems" class="panel-section"></section>
+    <section id="help" class="panel-section"></section>
+  </aside>
+</div>
+
+<dialog id="picker" aria-label="Add">
+  <form method="dialog" class="picker-form">
+    <div class="picker-head">
+      <strong id="picker-title">Add action</strong>
+      <button value="cancel" type="submit" aria-label="Close">Close</button>
+    </div>
+    <input id="picker-search" type="search" placeholder="Search, e.g. wait, heal, closest" autocomplete="off">
+    <ul id="picker-list" class="picker-list"></ul>
+    <div id="picker-doc" class="picker-doc"></div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<div id="fatal" class="fatal" role="alert" hidden></div>
+</body>
+</html>

@@ -196,4 +196,21 @@ public class SemanticsTest
         }
         """).AssertOk();
     }
+
+    [TestMethod("Calling a private method from outside its class is an error, not a crash")]
+    public void PrivateMethodCall()
+    {
+        Compile("""
+        class Weapon
+        {
+            private void Fire() { }
+        }
+        globalvar Weapon rifle = new Weapon();
+
+        rule: ''
+        {
+            rifle.Fire();
+        }
+        """).AssertSearchError("inaccessable due to its access level");
+    }
 }

@@ -1,0 +1,33 @@
+import "../vectors/vectors.ostw";
+
+// ============================================================================
+//  Combat: damage falloff, vision cones and area effects (explosions, guards that spot you, stealth).
+// ============================================================================
+
+// Damage that falls from maxDamage at the center to minDamage at the edge of radius, and 0 past it.
+Number FalloffDamage(Number distance, Number radius, Number maxDamage, Number minDamage = 0): distance > radius ? 0 :
+    maxDamage - (maxDamage - minDamage) * (distance / radius);
+// The viewer can see the target inside a cone (guards, cameras, stealth): within range, inside coneDegrees, nothing in the way.
+Boolean IsInVisionCone(Player viewer, Player target, Number coneDegrees = 90, Number range = 30): DistanceBetween(EyePosition(viewer), EyePosition(target)) <= range &&
+    IsInViewAngle(viewer, EyePosition(target), coneDegrees / 2) && IsInLineOfSight(EyePosition(viewer), EyePosition(target), BarrierLOS.NoBarriersBlock);
+// Living players of team within radius of center that aren't behind walls.
+Player[] PlayersInBlast(Vector center, Number radius, Team team = Team.All): PlayersWithinRadius(center, radius, team, RadiusLOS.Surfaces);
+// Hit from behind (backstabs): the attacker is behind the victim's facing.
+Boolean IsHitFromBehind(Player victim, Player attacker): DotProduct(FacingDirectionOf(victim), DirectionTowards(EyePosition(victim), EyePosition(attacker))) < -0.3;
+// In a damage, healing or elimination rule: true when the workshop caused it (Damage(), Kill(), CreateProjectile()...) rather than a hero's ability.
+Boolean IsWorkshopEvent(): EventAbility() == null;
+
+// Damages everyone in the blast (not through walls) by the same amount, with an explosion effect.
+void DealBlastDamage(in Vector center, in Number radius, in Number damage, in Player attacker = null, in Team team = Team.All)
+{
+    Damage(PlayersInBlast(center, radius, team), attacker, damage);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.BadExplosion, Color.Orange, center, radius);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.ExplosionSound, Color.White, center, 100);
+}
+
+// Heals everyone of team in radius.
+void HealInRadius(in Vector center, in Number radius, in Number amount, in Team team = Team.All, in Player healer = null)
+{
+    Heal(PlayersInBlast(center, radius, team), healer, amount);
+    PlayEffect(AllPlayers(Team.All), PlayEffect.GoodPickupEffect, Color.Green, center, radius);
+}

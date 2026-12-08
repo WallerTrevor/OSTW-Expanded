@@ -86,6 +86,8 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public bool DefinitelyType => IsVoid || Identifier.TokenType == TokenType.Define || TypeArgs.Count > 0;
         Token IParseType.GenericToken => Identifier;
         public bool Valid => Identifier;
+        /// <summary>The '?' of a type whose values may be null: <c>Player?</c> (NullSafety.cs).</summary>
+        public Token Nullable { get; init; }
     }
 
     public class LambdaType : Node, IParseType
@@ -214,6 +216,9 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public List<IDeclaration> Declarations { get; } = new List<IDeclaration>();
         public List<ConstructorContext> Constructors { get; } = new List<ConstructorContext>();
         public MetaComment Doc { get; }
+        /// <summary>A record's own syntax (<c>record Stats(Number Hp, Number Speed);</c>), or null. A record is a
+        /// struct (DeclaringToken is a 'struct' token made for it) whose first declarations are its values' fields.</summary>
+        public RecordSyntax Record { get; init; }
 
         public ClassContext(Token declaringToken, Token identifier, List<TypeArgContext> generics, Token inheritToken, List<IParseType> inheriting, Token single, MetaComment doc)
         {
@@ -225,6 +230,22 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
             Single = single;
             Doc = doc;
         }
+    }
+
+    /// <summary>
+    /// A record: <c>record Name[&lt;T&gt;](Type Value [= default], ...) [{ members }]</c>. Each value is a public field
+    /// that can't be assigned (FieldDeclarations, which the parser makes), set in order by <c>new Name(...)</c>; a
+    /// changed copy is made with <c>value with { Field = ... }</c>.
+    /// </summary>
+    public class RecordSyntax
+    {
+        public Token Keyword { get; set; }
+        public Token OpenParen { get; set; }
+        public Token CloseParen { get; set; }
+        /// <summary>The values as written: their types, names and defaults.</summary>
+        public List<VariableDeclaration> Values { get; set; }
+        /// <summary>The fields made from the values, first among the record's declarations.</summary>
+        public List<VariableDeclaration> FieldDeclarations { get; } = new();
     }
 
     public class EnumContext : Node
@@ -312,6 +333,180 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
     }
 
     public record FunctionSubroutineSyntax(Token Name, Token Target);
+
+    /// <summary>
+    /// An event: <c>event ZombieKilled(Player killer, Vector position);</c>. Like a method, it may be compiled once as a
+    /// subroutine: <c>event ZombieKilled(...) "On Zombie Killed";</c> (<c>globalvar</c> or <c>playervar</c> before the
+    /// name says where its parameters are stored). 'event' is a word with this meaning only at the top of a file.
+    /// </summary>
+    public class EventContext : Node
+    {
+        public MetaComment MetaComment { get; }
+        public Token EventToken { get; }
+        public Token Identifier { get; }
+        public List<VariableDeclaration> Parameters { get; }
+        public Token GlobalVar { get; }
+        public Token PlayerVar { get; }
+        public FunctionSubroutineSyntax Subroutine { get; }
+
+        public EventContext(MetaComment metaComment, Token eventToken, Token identifier, List<VariableDeclaration> parameters, Token globalvar, Token playervar, FunctionSubroutineSyntax subroutine)
+        {
+            MetaComment = metaComment;
+            EventToken = eventToken;
+            Identifier = identifier;
+            Parameters = parameters;
+            GlobalVar = globalvar;
+            PlayerVar = playervar;
+            Subroutine = subroutine;
+        }
+    }
+
+    /// <summary>
+    /// A listener: <c>on ZombieKilled { ... }</c> runs its block every time the event is fired, with the event's
+    /// parameters in scope. 'on' is a word with this meaning only at the top of a file.
+    /// </summary>
+    public class ListenerContext : Node
+    {
+        public MetaComment MetaComment { get; }
+        public Token OnToken { get; }
+        public Token EventName { get; }
+        public Block Block { get; }
+
+        public ListenerContext(MetaComment metaComment, Token onToken, Token eventName, Block block)
+        {
+            MetaComment = metaComment;
+            OnToken = onToken;
+            EventName = eventName;
+            Block = block;
+        }
+    }
+
+    /// <summary>
+    /// A sequence: <c>playervar sequence Burn(Number damage) { ... }</c>, actions that run over time (with waits) once
+    /// started, one at a time for each player (playervar) or for the whole game. 'sequence' is a word with this meaning
+    /// only at the top of a file.
+    /// </summary>
+    public class SequenceContext : Node
+    {
+        public MetaComment MetaComment { get; }
+        public Token GlobalVar { get; }
+        public Token PlayerVar { get; }
+        public Token SequenceToken { get; }
+        public Token Identifier { get; }
+        public List<VariableDeclaration> Parameters { get; }
+        public Block Block { get; }
+
+        public SequenceContext(MetaComment metaComment, Token globalvar, Token playervar, Token sequenceToken, Token identifier, List<VariableDeclaration> parameters, Block block)
+        {
+            MetaComment = metaComment;
+            GlobalVar = globalvar;
+            PlayerVar = playervar;
+            SequenceToken = sequenceToken;
+            Identifier = identifier;
+            Parameters = parameters;
+            Block = block;
+        }
+    }
+
+    /// <summary>
+    /// A state machine: <c>playervar machine Brain { state Idle { ... } state Chase { ... } exit { ... } }</c>. It is
+    /// in one state at a time (for each player, with playervar), running that state's actions; going to another state
+    /// stops them, runs the exit actions of the state it leaves and starts the new state's. 'machine', 'state' and
+    /// 'exit' are words with this meaning only here.
+    /// </summary>
+    public class MachineContext : Node
+    {
+        public MetaComment MetaComment { get; }
+        public Token GlobalVar { get; }
+        public Token PlayerVar { get; }
+        public Token MachineToken { get; }
+        public Token Identifier { get; }
+        public List<MachineStateContext> States { get; }
+
+        public MachineContext(MetaComment metaComment, Token globalvar, Token playervar, Token machineToken, Token identifier, List<MachineStateContext> states)
+        {
+            MetaComment = metaComment;
+            GlobalVar = globalvar;
+            PlayerVar = playervar;
+            MachineToken = machineToken;
+            Identifier = identifier;
+            States = states;
+        }
+    }
+
+    /// <summary>A state of a machine: <c>state Chase { ... }</c>, its actions, then optionally <c>exit { ... }</c>, the
+    /// actions that run when the machine leaves it.</summary>
+    public class MachineStateContext : Node
+    {
+        public MetaComment MetaComment { get; }
+        public Token StateToken { get; }
+        public Token Identifier { get; }
+        public Block Block { get; }
+        public Token ExitToken { get; }
+        public Block ExitBlock { get; }
+
+        public MachineStateContext(MetaComment metaComment, Token stateToken, Token identifier, Block block, Token exitToken, Block exitBlock)
+        {
+            MetaComment = metaComment;
+            StateToken = stateToken;
+            Identifier = identifier;
+            Block = block;
+            ExitToken = exitToken;
+            ExitBlock = exitBlock;
+        }
+    }
+
+    /// <summary>
+    /// An interface: <c>interface Damageable : Living { void TakeDamage(Number amount); Number Health(); }</c>, methods
+    /// without bodies that classes promise to have (<c>class Zombie : Enemy, Damageable</c>). A variable of the
+    /// interface's type holds an object of any class that implements it, and calling one of its methods runs that
+    /// class's method. 'interface' is a word with this meaning only at the top of a file.
+    /// </summary>
+    public class InterfaceContext : Node
+    {
+        public MetaComment MetaComment { get; }
+        public Token InterfaceToken { get; }
+        public Token Identifier { get; }
+        public Token InheritToken { get; }
+        /// <summary>The interfaces this one includes: their methods are its methods too.</summary>
+        public List<IParseType> Inheriting { get; }
+        public List<InterfaceMethodContext> Methods { get; }
+
+        public InterfaceContext(MetaComment metaComment, Token interfaceToken, Token identifier, Token inheritToken, List<IParseType> inheriting, List<InterfaceMethodContext> methods)
+        {
+            MetaComment = metaComment;
+            InterfaceToken = interfaceToken;
+            Identifier = identifier;
+            InheritToken = inheritToken;
+            Inheriting = inheriting;
+            Methods = methods;
+        }
+    }
+
+    /// <summary>A method of an interface: <c>Number Health();</c>, a return type (or void), a name and parameters, and no
+    /// body. Like a method's, a subroutine name after it (<c>"Take Damage"</c>, with globalvar or playervar before it)
+    /// compiles calling it once, as a subroutine.</summary>
+    public class InterfaceMethodContext : Node
+    {
+        public MetaComment MetaComment { get; }
+        public IParseType Type { get; }
+        public Token Identifier { get; }
+        public List<VariableDeclaration> Parameters { get; }
+        public Token GlobalVar { get; }
+        public Token PlayerVar { get; }
+        public FunctionSubroutineSyntax Subroutine { get; }
+
+        public InterfaceMethodContext(MetaComment metaComment, IParseType type, Token identifier, List<VariableDeclaration> parameters, Token globalvar, Token playervar, FunctionSubroutineSyntax subroutine)
+        {
+            MetaComment = metaComment;
+            Type = type;
+            Identifier = identifier;
+            Parameters = parameters;
+            GlobalVar = globalvar;
+            PlayerVar = playervar;
+            Subroutine = subroutine;
+        }
+    }
 
     public class ConstructorContext
     {
@@ -468,6 +663,8 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
     public class NumberExpression : Node, IParseExpression, IVanillaExpression
     {
         public double Value { get; }
+        /// <summary>Written with a point, as 1.0 or 0.5 (Tags.cs: @Setting makes a real-number setting of those).</summary>
+        public bool HasDecimalPoint { get; init; }
 
         public NumberExpression(double value)
         {
@@ -971,6 +1168,13 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public Token EndToken { get; }
         public MetaComment Comment { get; set; }
         public TargetWorkshopVariable? Target { get; }
+        /// <summary>A property's get and set (<c>Type Name { get: value; set { ... } }</c>), or null for a variable or a
+        /// macro. A property is a macro of its get's value (InitialValue, after MacroSymbol), with a set.</summary>
+        public PropertySyntax Property { get; init; }
+        /// <summary>A record's value as a field: it can't be assigned (a changed copy is made with 'with').</summary>
+        public bool RecordField { get; init; }
+        /// <summary>The tags before the declaration: @Setting(...), @Hud, @Inspect (Tags.cs).</summary>
+        public List<TagSyntax> Tags { get; init; } = new();
 
         public VariableDeclaration(
             AttributeTokens attributes,
@@ -999,6 +1203,31 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         }
     }
 
+    /// <summary>
+    /// A property's body: <c>{ get: value; [public|protected|private] set [globalvar|playervar] ["Subroutine"] { ... } }</c>.
+    /// The get's value is read like a macro's. The set runs when the property is assigned (=, +=, ++...), with the new
+    /// value as <c>value</c>: the parser makes it a method, <c>void Name(Type value) { ... }</c> (Setter), that is not
+    /// in any scope, so code can't call it by name.
+    /// </summary>
+    public class PropertySyntax
+    {
+        public Token OpenBrace { get; set; }
+        public Token CloseBrace { get; set; }
+        /// <summary>The word 'get', or null when the property has none (an error).</summary>
+        public Token Get { get; set; }
+        public Token GetColon { get; set; }
+        public IParseExpression GetValue { get; set; }
+        /// <summary>The token after the get's value: where its completion stops.</summary>
+        public Token GetEnd { get; set; }
+        /// <summary>The word 'set', or null when the property has none: then it can't be assigned.</summary>
+        public Token Set { get; set; }
+        /// <summary>Who can assign the property, when the set says (<c>private set</c>); else the property's own access.</summary>
+        public AttributeTokens SetAttributes { get; set; }
+        public Block SetBlock { get; set; }
+        /// <summary>The set as a method: <c>void Name(Type value) { ... }</c>, with the set's subroutine if it has one.</summary>
+        public FunctionContext Setter { get; set; }
+    }
+
     public record struct TargetWorkshopVariable(DocRange Range, List<StackTarget> Targets);
 
     public record struct StackTarget(Token Target, List<SpreadOrExpression> Indexer);
@@ -1018,6 +1247,93 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
             Type = type;
             Identifier = identifier;
             Value = value;
+        }
+    }
+
+    /// <summary>
+    /// A changed copy of a struct or record: <c>stats with { Hp = 50, Speed: 2 }</c>. The changes are a struct
+    /// literal's values; the fields they don't name come from Source, as with <c>{Hp: 50, ..stats}</c>.
+    /// </summary>
+    public class WithExpression : Node, IParseExpression
+    {
+        public IParseExpression Source { get; }
+        public Token WithToken { get; }
+        public StructDeclarationContext Changes { get; }
+
+        public WithExpression(IParseExpression source, Token withToken, StructDeclarationContext changes)
+        {
+            Source = source;
+            WithToken = withToken;
+            Changes = changes;
+        }
+    }
+
+    /// <summary>
+    /// A switch expression: <c>part switch { BossPart.Cannon => 10, BossPart.Shield or BossPart.Core => 20, _ => 0 }</c>.
+    /// The first arm whose value matches gives its result; '_' matches anything.
+    /// </summary>
+    public class SwitchExpression : Node, IParseExpression
+    {
+        public IParseExpression Value { get; }
+        public Token SwitchToken { get; }
+        public List<SwitchArm> Arms { get; }
+        public Token CloseBrace { get; }
+
+        public SwitchExpression(IParseExpression value, Token switchToken, List<SwitchArm> arms, Token closeBrace)
+        {
+            Value = value;
+            SwitchToken = switchToken;
+            Arms = arms;
+            CloseBrace = closeBrace;
+        }
+    }
+
+    /// <summary>An arm of a switch expression: <c>A or B => result</c>, or <c>_ => result</c>.</summary>
+    public class SwitchArm : Node
+    {
+        /// <summary>The values it matches ('or' between them): none for '_', which matches anything.</summary>
+        public List<IParseExpression> Patterns { get; }
+        /// <summary>The '_', or null.</summary>
+        public Token Discard { get; }
+        public Token Arrow { get; }
+        public IParseExpression Result { get; }
+
+        public SwitchArm(List<IParseExpression> patterns, Token discard, Token arrow, IParseExpression result)
+        {
+            Patterns = patterns;
+            Discard = discard;
+            Arrow = arrow;
+            Result = result;
+        }
+    }
+
+    /// <summary>A tag before a declaration: <c>@Name</c> or <c>@Name(values)</c>, such as
+    /// <c>@Setting("Zombies", "Starting wave", min: 1, max: 50)</c> (Tags.cs).</summary>
+    public class TagSyntax : Node
+    {
+        public Token At { get; }
+        public Token Name { get; }
+        /// <summary>The values in its parentheses, or null without parentheses.</summary>
+        public List<ParameterValue> Values { get; }
+
+        public TagSyntax(Token at, Token name, List<ParameterValue> values)
+        {
+            At = at;
+            Name = name;
+            Values = values;
+        }
+    }
+
+    /// <summary>A value said not to be null: <c>target!</c>. Only the compiler's null checks see it.</summary>
+    public class NonNullExpression : Node, IParseExpression
+    {
+        public IParseExpression Value { get; }
+        public Token Bang { get; }
+
+        public NonNullExpression(IParseExpression value, Token bang)
+        {
+            Value = value;
+            Bang = bang;
         }
     }
 

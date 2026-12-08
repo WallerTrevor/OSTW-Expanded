@@ -28,6 +28,10 @@ namespace Deltin.Deltinteger.Parse
         public ReturnTracker ReturnTracker { get; private set; }
         public VanillaScope ScopedVanillaVariables { get; init; }
         public bool IsInRefFunction { get; init; }
+        /// <summary>What is known not to be null here (NullSafety.cs). Blocks make one when there is none.</summary>
+        public NullFlow NullFlow { get; private set; }
+        /// <summary>The method being parsed gives back a value that may be null ("Player? Find()").</summary>
+        public bool ReturnNullable { get; private set; }
 
         // Target
         public CodeType ExpectingType { get; private set; }
@@ -65,6 +69,8 @@ namespace Deltin.Deltinteger.Parse
             ReturnTracker = other.ReturnTracker;
             ScopedVanillaVariables = other.ScopedVanillaVariables;
             IsInRefFunction = other.IsInRefFunction;
+            NullFlow = other.NullFlow;
+            ReturnNullable = other.ReturnNullable;
             ExpectingType = other.ExpectingType;
             IsUsedAsValue = other.IsUsedAsValue;
             LocalVariableTracker = other.LocalVariableTracker;
@@ -100,6 +106,8 @@ namespace Deltin.Deltinteger.Parse
         };
         public ParseInfo SetExpectType(CodeType type) => new ParseInfo(this) { ExpectingType = type, IsUsedAsValue = true }.SetExpectingLambda(type);
         public ParseInfo SetReturnType(CodeType type) => new ParseInfo(this) { ReturnType = type };
+        public ParseInfo SetReturnNullable(bool nullable) => new ParseInfo(this) { ReturnNullable = nullable };
+        public ParseInfo SetNullFlow(NullFlow flow) => new ParseInfo(this) { NullFlow = flow };
         public ParseInfo SetThisType(IDefinedTypeInitializer typeInitializer) => new ParseInfo(this) { TypeInitializer = typeInitializer };
         public ParseInfo SetContextualModifierGroup(VariableModifierGroup modifierGroup) => new ParseInfo(this) { ContextualVariableModifiers = modifierGroup };
         public ParseInfo SetReturnTracker(ReturnTracker returnTracker) => new ParseInfo(this) { ReturnTracker = returnTracker };
@@ -134,6 +142,7 @@ namespace Deltin.Deltinteger.Parse
                 case VariableDeclaration declare:
                     {
                         var newVar = new ScopedVariable(true, scope, new DefineContextHandler(this, declare)).GetVar();
+                        NullSafety.OnDefine(this, newVar, declare);
                         return new DefineAction(newVar);
                     }
                 case Assignment assignment: return new SetVariableAction(this, scope, assignment);
@@ -189,11 +198,16 @@ namespace Deltin.Deltinteger.Parse
                 case Identifier identifier: return GetVariable(scope, getter, identifier);
                 case FunctionExpression method: return new CallMethodAction(this, scope, method, usedAsValue, getter);
                 case NewExpression newObject: return new CreateObjectAction(this, scope, newObject);
+                case WithExpression with: return new Records.WithAction(this, scope, with);
+                case NonNullExpression nonNull: return new NonNullAction(this, scope, nonNull);
+                case SwitchExpression switchExpression: return new SwitchExpressionAction(this, scope, switchExpression);
                 case BinaryOperatorExpression op:
                     if (op.IsDotExpression())
                         return new ExpressionTree(this, scope, op, usedAsValue);
                     else if (op.Operator.Text == "is")
                         return new IsExpression(this, scope, op);
+                    else if (op.Operator.Text == "??")
+                        return new NullCoalesceAction(this, scope, op);
                     else
                         return new OperatorAction(this, scope, op);
                 case UnaryOperatorExpression op: return new UnaryOperatorAction(this, scope, op);
@@ -273,10 +287,17 @@ namespace Deltin.Deltinteger.Parse
             IsUsedAsValue = true
         };
 
+        // Same as new ParseInfo(this) { SourceExpression = null }.ClearTail().ClearHead().ClearTargetted(), in one copy.
         public ParseInfo ClearContextual() => new ParseInfo(this)
         {
-            SourceExpression = null
-        }.ClearTail().ClearHead().ClearTargetted();
+            SourceExpression = null,
+            // ClearHead
+            ResolveInvokeInfo = null,
+            AsyncInfo = null,
+            // ClearTargetted
+            ExpectingType = null,
+            IsUsedAsValue = true
+        };
 
         public void CreateExpressionCompletion(Scope scope, DocRange range)
         {

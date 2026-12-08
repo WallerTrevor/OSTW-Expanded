@@ -1,0 +1,309 @@
+import "../arrays/arrays.ostw";
+import "../geometry/zones.ostw";
+
+// ============================================================================
+//  Arc projectiles: BMPW, Blockerman's Projectile Workshop (github.com/Blockerman101/blockermans-projectile-workshop,
+//  workshop.codes/projectile-workshop), rewritten as library functions with no rules or variables of their own.
+//  Each projectile flies a fixed arc from its start, velocity and gravity, so nothing has to move it: its drawing follows
+//  the arc by itself, every frame. Checking what it hits is the only work. StepArcProjectiles looks ahead along each arc
+//  for walls half a second at a time, and casts a ray for players only when a target is close, so many projectiles stay
+//  cheap. When one ends, its slot keeps the player and the spot it hit.
+//  The projectiles live in a pool: one variable of yours with a slot per projectile.
+//      shots = NewArcProjectilePool(16);                                                    (once)
+//      ShowArcProjectilePoolAsEffect(loop, shots, Effect.Sphere, Color.Red);                (once)
+//      StepArcProjectiles(shots, loop, work);  Wait(0.08);  Loop();                         (a rule of its own)
+//      FireArcProjectile(shots, EventPlayer(), 40);                                         (when a player fires)
+//  then, in a rule with the condition FirstEndedArcProjectile(shots) >= 0, handle that slot (PlayerHitByArcProjectile,
+//  ArcProjectileHitPosition) and RemoveArcProjectile it. Those are all variables of yours, and loop and work can be the
+//  same two for every Show... and Step... call in your mode, even across pools: none of them waits, so they never
+//  overlap. A projectile's look is a number
+//  (0 by default) and each Show... call draws one look, so one pool can hold models, effects and text.
+//  Each slot is an ArcProjectile (the struct below), or 0 when it's empty.
+// ============================================================================
+
+// ---------- A projectile ----------
+
+// One slot of a pool. Slots are plain arrays in this order, so read them by name, (<ArcProjectile>pool[slot]).EndTime,
+// build them with ArcProjectile.Slot(...), and change one field in place with the ...Field numbers (MappedArray on
+// CurrentArrayIndex()). Keep the fields, Slot and the ...Field numbers in the same order: python3 tools/libtools.py
+// structs checks them.
+single struct ArcProjectile
+{
+    public Vector Start;
+    public Vector Velocity;                 // at the start
+    public Vector Gravity;
+    public Number StartTime;                // the TotalTimeElapsed() it started at
+    public Number Radius;                   // for hits
+    public Number EndTime;                  // when it gets to the wall it saw ahead or to the player it hit, or its life runs out
+    public Number State;                    // 1 flying, 2 ended
+    public Player[] Targets;                // who it can hit
+    public Player HitPlayer;
+    public Vector HitPosition;
+    public Number WallsCheckedUntil;        // how far along its arc (a TotalTimeElapsed() moment) walls have been looked for
+    public Player Shooter;
+    public Number WallAhead;                // 1 when EndTime is a wall it saw ahead
+    public Number EndOfLife;                // when its life runs out
+    public Number Look;                     // which Show... call draws it
+
+    public static Any[] Slot(Vector start, Vector velocity, Vector gravity, Number startTime, Number radius, Number endTime, Number state, Any targets,
+        Player hitPlayer, Vector hitPosition, Number wallsCheckedUntil, Player shooter, Number wallAhead, Number endOfLife, Number look): [start, velocity,
+        gravity, startTime, radius, endTime, state, targets, hitPlayer, hitPosition, wallsCheckedUntil, shooter, wallAhead, endOfLife, look];
+
+    public static Number StartField: 0;
+    public static Number VelocityField: 1;
+    public static Number GravityField: 2;
+    public static Number StartTimeField: 3;
+    public static Number RadiusField: 4;
+    public static Number EndTimeField: 5;
+    public static Number StateField: 6;
+    public static Number TargetsField: 7;
+    public static Number HitPlayerField: 8;
+    public static Number HitPositionField: 9;
+    public static Number WallsCheckedUntilField: 10;
+    public static Number ShooterField: 11;
+    public static Number WallAheadField: 12;
+    public static Number EndOfLifeField: 13;
+    public static Number LookField: 14;
+}
+
+// ---------- The arc ----------
+
+// Where something is seconds after it left start with velocity, pulled by gravity (a vector, so it can pull any way).
+Vector ArcPosition(Vector start, Vector velocity, Vector gravity, Number seconds): start + seconds * (velocity + gravity * seconds / 2);
+
+// ---------- The pool ----------
+
+// A new pool with slots empty slots.
+Any[] NewArcProjectilePool(Number slots = 16): MappedArray(IndexArray(slots), 0);
+// The slot a new projectile gets: an empty one, or one whose projectile ended over a second ago. -1 when the pool is full.
+// Read it just before firing to know which slot is yours.
+Number FreeArcProjectileSlot(Any[] pool): IndexOfArrayValue(MappedArray(pool, (<ArcProjectile>ArrayElement()).State == 0 || ((<ArcProjectile>ArrayElement()).State == 2 &&
+    TotalTimeElapsed() > (<ArcProjectile>ArrayElement()).EndTime + 1)), true);
+// How many projectiles are flying.
+Number NumberOfFlyingArcProjectiles(Any[] pool): CountOf(FilteredArray(pool, (<ArcProjectile>ArrayElement()).State == 1));
+// The projectile in slot is flying.
+Boolean IsArcProjectileFlying(Any[] pool, Number slot): (<ArcProjectile>pool[slot]).State == 1;
+// The projectile in slot has ended: it hit a player or a wall, its life ran out, or EndArcProjectile ended it.
+Boolean HasArcProjectileEnded(Any[] pool, Number slot): (<ArcProjectile>pool[slot]).State == 2;
+// The first slot whose projectile has ended and waits to be handled, or -1.
+Number FirstEndedArcProjectile(Any[] pool): IndexOfArrayValue(MappedArray(pool, (<ArcProjectile>ArrayElement()).State == 2), true);
+// Where the projectile in slot is (or was, or will be) at time, a TotalTimeElapsed() moment: TotalTimeElapsed() + 0.5 is
+// half a second from now. It follows the arc through walls, so it's for projectiles that are flying.
+Vector ArcProjectilePositionAt(Any[] pool, Number slot, Number time): ArcPosition((<ArcProjectile>pool[slot]).Start, (<ArcProjectile>pool[slot]).Velocity, (<ArcProjectile>pool[slot]).Gravity, time - (<ArcProjectile>pool[slot]).StartTime);
+// Where the projectile in slot is now (where it ended, once it has).
+Vector PositionOfArcProjectile(Any[] pool, Number slot): ArcProjectilePositionAt(pool, slot, Min(TotalTimeElapsed(), (<ArcProjectile>pool[slot]).EndTime));
+// Its velocity now: gravity bends it over time.
+Vector VelocityOfArcProjectile(Any[] pool, Number slot): (<ArcProjectile>pool[slot]).Velocity + (<ArcProjectile>pool[slot]).Gravity * (Min(TotalTimeElapsed(), (<ArcProjectile>pool[slot]).EndTime) - (<ArcProjectile>pool[slot]).StartTime);
+// The player it hit, or null (it hit a wall, its life ran out or it was ended).
+Player PlayerHitByArcProjectile(Any[] pool, Number slot): (<ArcProjectile>pool[slot]).HitPlayer;
+// Where it ended: the spot where it hit a player or a wall, or where its life ran out.
+Vector ArcProjectileHitPosition(Any[] pool, Number slot): (<ArcProjectile>pool[slot]).HitPosition;
+// Who fired it.
+Player ShooterOfArcProjectile(Any[] pool, Number slot): (<ArcProjectile>pool[slot]).Shooter;
+
+// ---------- Firing ----------
+
+// Puts a projectile in the first free slot (nothing happens when the pool is full): it flies from start with velocity,
+// pulled by gravity, and can hit the players in targets. radius is for hits (0 = a thin ray); look picks the Show...
+// call that draws it.
+void LaunchArcProjectile(ref Any[] pool, in Vector start, in Vector velocity, in Any targets, in Player shooter = null, in Number look = 0,
+    in Vector gravity = Down() * 5, in Number radius = 0, in Number lifetime = 3)
+{
+    if (FreeArcProjectileSlot(pool) >= 0)
+    {
+        pool[FreeArcProjectileSlot(pool)] = ArcProjectile.Slot(start: start, velocity: velocity, gravity: gravity, startTime: TotalTimeElapsed(),
+            radius: radius, endTime: TotalTimeElapsed() + lifetime, state: 1, targets: targets, hitPlayer: null, hitPosition: start,
+            wallsCheckedUntil: TotalTimeElapsed(), shooter: shooter, wallAhead: 0, endOfLife: TotalTimeElapsed() + lifetime, look: look);
+    }
+}
+// Fires a projectile from the shooter's eyes the way they face, at speed, able to hit their enemies. Big ones start a
+// little out from the shooter.
+void FireArcProjectile(ref Any[] pool, in Player shooter, in Number speed = 20, in Number look = 0, in Vector gravity = Down() * 5, in Number radius = 0,
+    in Number lifetime = 3)
+{
+    LaunchArcProjectile(pool, EyePosition(shooter) + FacingDirectionOf(shooter) * radius * 0.5, FacingDirectionOf(shooter) * Max(0, speed),
+        RemoveFromArray(AllPlayers(OppositeTeamOf(TeamOf(shooter))), shooter), shooter, look, gravity, radius, lifetime);
+}
+// Ends the flying projectile in slot where it is now, with no player hit.
+void EndArcProjectile(ref Any[] pool, in Number slot)
+{
+    ArcProjectile shot: <ArcProjectile>pool[slot];
+    if (shot.State == 1)
+    {
+        pool[slot] = MappedArray(pool[slot], CurrentArrayIndex() == ArcProjectile.EndTimeField ? TotalTimeElapsed() : (CurrentArrayIndex() == ArcProjectile.StateField ? 2 : (CurrentArrayIndex() == ArcProjectile.HitPositionField ?
+            PositionOfArcProjectile(pool, slot) : ArrayElement())));
+    }
+}
+// Empties slot, once you've handled its ended projectile.
+void RemoveArcProjectile(ref Any[] pool, in Number slot)
+{
+    pool[slot] = 0;
+}
+
+// ---------- Checking for hits ----------
+
+// Checks the flying projectiles for what they hit, the way BMPW does. Walls: it looks ahead along each arc half a second
+// at a time (big projectiles, radius 1 or more, also along three rays at their edge), and when a small one gets to a wall
+// it saw, it looks again, since shields and barriers move. Players: when the nearest target is close, it casts a ray along
+// the arc from a step ago to a step ahead, moved across its path toward that target's body by up to the projectile's
+// radius. A hit ends the projectile (its drawing still flies on to the player). The rays are straight lines between points
+// of the arc, so a steeply falling shot can land a little short of where its arc meets the floor. Call it every
+// stepSeconds from a rule of its own; counter and work are variables of yours.
+void StepArcProjectiles(ref Any[] pool, ref Number counter, ref Any work, in Number stepSeconds = 0.08)
+{
+    for (counter = 0; counter < CountOf(pool); counter++)
+    {
+        ArcProjectile shot: <ArcProjectile>pool[counter];
+        if (shot.State == 1 && TotalTimeElapsed() >= shot.EndTime)
+        {
+            // It got to its end. A wall a small one saw ahead gets one more look: [ray start, ray end, what it hit].
+            work = [ArcProjectilePositionAt(pool, counter, shot.EndTime - 0.1), ArcProjectilePositionAt(pool, counter, shot.EndTime + 0.1)];
+            work[2] = shot.WallAhead == 1 && shot.Radius < 1 ? RayCastHitPosition(work[0], work[1], shot.Targets, null, true) :
+                ArcProjectilePositionAt(pool, counter, shot.EndTime);
+            if (shot.WallAhead == 1 && shot.Radius < 1 && work[2] == work[1])
+            {
+                // The wall is gone: it flies on to the end of its life, looking ahead again from there.
+                pool[counter] = MappedArray(pool[counter], CurrentArrayIndex() == ArcProjectile.EndTimeField ? shot.EndOfLife : (CurrentArrayIndex() == ArcProjectile.WallAheadField ? 0 : ArrayElement()));
+            }
+            else
+            {
+                pool[counter] = MappedArray(pool[counter], CurrentArrayIndex() == ArcProjectile.StateField ? 2 : (CurrentArrayIndex() == ArcProjectile.HitPositionField ? work[2] : ArrayElement()));
+            }
+        }
+        else if (shot.State == 1)
+        {
+            // Players: [where it is, the nearest target, the way to the closest point of that target's feet-to-eyes line].
+            work = [PositionOfArcProjectile(pool, counter)];
+            work[1] = FirstOf(SortedArray(shot.Targets, DistanceBetween(ArrayElement(), work[0])));
+            work[2] = ClosestPointOnSegment(work[0], PositionOf(work[1]), EyePosition(work[1])) - work[0];
+            if (work[1] != null && MagnitudeOf(work[2]) <= shot.Radius + MagnitudeOf(VelocityOfArcProjectile(pool, counter)) * stepSeconds * 2 + 1)
+            {
+                // A ray along the arc from a step ago to a step ahead, moved across its path toward the target by up to the
+                // radius (only the part across the path: moving it along the path brings it no closer):
+                // + [shift (in 2), from time, to time, ray start, ray end], then the player it hits (in 1).
+                work[3] = Normalize(VelocityOfArcProjectile(pool, counter));
+                work[2] = work[2] - work[3] * DotProduct(work[2], work[3]);
+                work[2] = Normalize(work[2]) * Min(MagnitudeOf(work[2]), shot.Radius);
+                work[3] = Max(shot.StartTime, TotalTimeElapsed() - stepSeconds);
+                work[4] = Min(shot.EndTime, TotalTimeElapsed() + stepSeconds);
+                work[5] = ArcProjectilePositionAt(pool, counter, work[3]) + work[2];
+                work[6] = ArcProjectilePositionAt(pool, counter, work[4]) + work[2];
+                work[1] = RayCastHitPlayer(work[5], work[6], shot.Targets, null, true);
+                if (work[1] != null)
+                {
+                    // A hit: it ends when its center gets to where the ray met them (in 0).
+                    work[0] = RayCastHitPosition(work[5], work[6], shot.Targets, null, true);
+                    pool[counter] = MappedArray(pool[counter], CurrentArrayIndex() == ArcProjectile.EndTimeField ? Max(TotalTimeElapsed(), work[3] + (work[4] - work[3]) *
+                        DistanceBetween(work[5], work[0]) / Max(0.001, DistanceBetween(work[5], work[6]))) : (CurrentArrayIndex() == ArcProjectile.StateField ? 2 :
+                        (CurrentArrayIndex() == ArcProjectile.HitPlayerField ? work[1] : (CurrentArrayIndex() == ArcProjectile.HitPositionField ? work[0] - work[2] : ArrayElement()))));
+                }
+            }
+            // Walls: look ahead along the arc, half a second at a time, before the projectile gets there.
+            if (shot.State == 1 && shot.WallsCheckedUntil < Min(shot.EndTime, TotalTimeElapsed() + stepSeconds * 2))
+            {
+                // [from time, to time, from spot, to spot, what the ray hit].
+                work = [shot.WallsCheckedUntil, Min(shot.EndTime, shot.WallsCheckedUntil + 0.5)];
+                work[2] = ArcProjectilePositionAt(pool, counter, work[0]);
+                work[3] = ArcProjectilePositionAt(pool, counter, work[1]);
+                work[4] = RayCastHitPosition(work[2], work[3], shot.Targets, null, true);
+                if (shot.Radius >= 1 && work[4] == work[3])
+                {
+                    // Big projectiles also look along three rays at their edge, twisting around the arc: + [right, up] (the edge's
+                    // two directions across the arc), then each ray's [start, end, what it hit]. A hit moves onto the center line.
+                    work[5] = Normalize(CrossProduct(Down(), DirectionTowards(work[2], work[3]) + Forward() * 0.0001)) * shot.Radius * 1.1547;
+                    work[6] = CrossProduct(DirectionTowards(work[2], work[3]), work[5]);
+                    // 0 to 60 degrees around the arc.
+                    work[7] = work[2] + work[5];
+                    work[8] = work[3] + work[5] * 0.5 + work[6] * 0.866;
+                    work[9] = RayCastHitPosition(work[7], work[8], shot.Targets, null, true);
+                    if (work[9] != work[8])
+                    {
+                        work[4] = work[2] + (work[3] - work[2]) * DistanceBetween(work[7], work[9]) / Max(0.001, DistanceBetween(work[7], work[8]));
+                    }
+                    // 120 to 180 degrees.
+                    if (work[4] == work[3])
+                    {
+                        work[7] = work[2] - work[5] * 0.5 + work[6] * 0.866;
+                        work[8] = work[3] - work[5];
+                        work[9] = RayCastHitPosition(work[7], work[8], shot.Targets, null, true);
+                        if (work[9] != work[8])
+                        {
+                            work[4] = work[2] + (work[3] - work[2]) * DistanceBetween(work[7], work[9]) / Max(0.001, DistanceBetween(work[7], work[8]));
+                        }
+                    }
+                    // 240 to 300 degrees.
+                    if (work[4] == work[3])
+                    {
+                        work[7] = work[2] - work[5] * 0.5 - work[6] * 0.866;
+                        work[8] = work[3] + work[5] * 0.5 - work[6] * 0.866;
+                        work[9] = RayCastHitPosition(work[7], work[8], shot.Targets, null, true);
+                        if (work[9] != work[8])
+                        {
+                            work[4] = work[2] + (work[3] - work[2]) * DistanceBetween(work[7], work[9]) / Max(0.001, DistanceBetween(work[7], work[8]));
+                        }
+                    }
+                }
+                if (work[4] != work[3])
+                {
+                    // Something's ahead: it ends there, if it's still there when the projectile arrives (that moment goes in 0).
+                    work[0] = work[0] + (work[1] - work[0]) * DistanceBetween(work[2], work[4]) / Max(0.001, DistanceBetween(work[2], work[3]));
+                    pool[counter] = MappedArray(pool[counter], CurrentArrayIndex() == ArcProjectile.EndTimeField || CurrentArrayIndex() == ArcProjectile.WallsCheckedUntilField ? work[0] : (CurrentArrayIndex() == ArcProjectile.WallAheadField ? 1 :
+                        ArrayElement()));
+                }
+                else
+                {
+                    pool[counter] = ArrayWithReplacedValue(pool[counter], ArcProjectile.WallsCheckedUntilField, work[1]);
+                }
+            }
+        }
+    }
+}
+
+// ---------- Drawing ----------
+
+// A clock of yours for the drawings: it counts seconds like TotalTimeElapsed() but runs smoothly on players' screens
+// (it's chased), so the projectiles fly smoothly every frame. Start it once; starting it again lines it back up.
+void StartArcProjectileClock(ref Number clock)
+{
+    clock = TotalTimeElapsed();
+    ChaseVariableAtRate(clock, 99999, 1, RateChaseReevaluation.None);
+}
+// Draws the pool once: a projectile model per slot that flies its arc smoothly, shown while a projectile of this look is
+// in the slot. size is the model's oversize. counter is a loop variable of yours; pass the pool (and the clock from
+// StartArcProjectileClock, for the smoothest flight) as variables so the models follow them.
+void ShowArcProjectilePool(ref Number counter, in Any[] pool, ProjectileType model = ProjectileType.PharahRocket, in Number size = 0, in Number look = 0,
+    in Number clock = TotalTimeElapsed(), in Any visibleTo = AllPlayers(Team.All), in Any friendlyTo = null)
+{
+    for (counter = 0; counter < CountOf(pool); counter++)
+    {
+        ArcProjectile shot: <ArcProjectile>pool[EvaluateOnce<Number>(counter)];
+        CreateProjectileEffect(shot.State != 0 && shot.Look == look && TotalTimeElapsed() <
+            shot.EndTime ? visibleTo : null, model, friendlyTo, UpdateEveryFrame(ArcProjectilePositionAt(pool, EvaluateOnce(counter), clock)),
+            Normalize(shot.Velocity + shot.Gravity * (TotalTimeElapsed() - shot.StartTime)), size,
+            ProjectileEffectReeval.VisibleToPositionDirectionAndSize);
+    }
+}
+// Draws the pool's projectiles of this look as effects (spheres, orbs, rings...) of radius size instead.
+void ShowArcProjectilePoolAsEffect(ref Number counter, in Any[] pool, Effect effect = Effect.Sphere, in Color color = Color.Red, in Number size = 0.5,
+    in Number look = 0, in Number clock = TotalTimeElapsed(), in Any visibleTo = AllPlayers(Team.All))
+{
+    for (counter = 0; counter < CountOf(pool); counter++)
+    {
+        ArcProjectile shot: <ArcProjectile>pool[EvaluateOnce<Number>(counter)];
+        CreateEffect(shot.State != 0 && shot.Look == look && TotalTimeElapsed() < shot.EndTime ?
+            visibleTo : null, effect, color, UpdateEveryFrame(ArcProjectilePositionAt(pool, EvaluateOnce(counter), clock)), size,
+            EffectRev.VisibleToPositionAndRadius);
+    }
+}
+// Draws the pool's projectiles of this look as flying text of scale size.
+void ShowArcProjectilePoolAsText(ref Number counter, in Any[] pool, in String text, in Color color = Color.White, in Number size = 2, in Number look = 0,
+    in Number clock = TotalTimeElapsed(), in Any visibleTo = AllPlayers(Team.All))
+{
+    for (counter = 0; counter < CountOf(pool); counter++)
+    {
+        ArcProjectile shot: <ArcProjectile>pool[EvaluateOnce<Number>(counter)];
+        CreateInWorldText(shot.State != 0 && shot.Look == look && TotalTimeElapsed() < shot.EndTime ?
+            visibleTo : null, text, UpdateEveryFrame(ArcProjectilePositionAt(pool, EvaluateOnce(counter), clock)), size, Clipping.ClipAgainstSurfaces,
+            InworldTextRev.VisibleToAndPosition, color, Spectators.DefaultVisibility);
+    }
+}

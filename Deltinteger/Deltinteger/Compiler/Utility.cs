@@ -258,6 +258,7 @@ namespace Deltin.Deltinteger.Compiler
                 case TokenType.LessThanOrEqual: return "<=";
                 case TokenType.GreaterThanOrEqual: return ">=";
                 case TokenType.QuestionMark: return "?";
+                case TokenType.NullCoalesce: return "??";
                 case TokenType.For: return "for";
                 case TokenType.If: return "if";
                 case TokenType.Break: return "break";
@@ -359,6 +360,7 @@ namespace Deltin.Deltinteger.Compiler
                 case TokenType.NotEqual:
                 case TokenType.Or:
                 case TokenType.QuestionMark:
+                case TokenType.NullCoalesce:
                 case TokenType.Squiggle:
                 case TokenType.Subtract:
                     return true;
@@ -427,6 +429,8 @@ namespace Deltin.Deltinteger.Compiler
                 case TokenType.Switch:
                 case TokenType.While:
                 case TokenType.ActionComment:
+                // A tag (@Hud): only variables outside rules take one, and the compiler says so.
+                case TokenType.At:
                     return true;
 
                 default:
@@ -606,6 +610,8 @@ namespace Deltin.Deltinteger.Compiler
         GreaterThanOrEqual,
         // Ternary
         QuestionMark,
+        // value ?? fallback
+        NullCoalesce,
         // Pattern matching
         Is,
         // Workshop

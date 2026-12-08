@@ -162,7 +162,8 @@ namespace Deltin.Deltinteger.Parse
                 // Bad struct
                 if (type.Attributes.IsStruct)
                 {
-                    parseInfo.Script.Diagnostics.Error("Struct types cannot be used with 'single' type args", errorRange);
+                    // Collections (List<T>...) are the usual place to meet this: say what fits instead.
+                    parseInfo.Script.Diagnostics.Error($"'{type.GetName()}' is a struct, and '{typeArg.Name}' here takes a type that is one workshop value (Number, Player, Vector, a class...), so it cannot be a struct or a collection. Struct types cannot be used with 'single' type args.", errorRange);
                     return;
                 }
 

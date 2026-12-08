@@ -1,0 +1,120 @@
+import "text.ostw";
+import "colors.ostw";
+import "../input/input.ostw";
+
+// ============================================================================
+//  HUD: one-line HUD text, titles, progress bars, timers, in-world text and icons.
+//  Methods with "in" parameters: no variables, and anything you pass stays live
+//  (the HUD re-evaluates it like normal workshop HUD text).
+//  To remove one later, save LastTextID() (or LastCreatedEntity() for icons) right after the call.
+// ============================================================================
+
+// ---------- HUD text ----------
+
+// Big header text.
+void CreateHeaderHudText(in Any visibleTo, in String text, Location location = Location.Top, in Number sortOrder = 0, in Color color = Color.White)
+{
+    CreateHudText(visibleTo, text, null, null, location, sortOrder, color, Color.White, Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+}
+
+// Normal-size text.
+void CreateLineHudText(in Any visibleTo, in String text, Location location = Location.Left, in Number sortOrder = 0, in Color color = Color.White)
+{
+    CreateHudText(visibleTo, null, null, text, location, sortOrder, Color.White, Color.White, color, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+}
+
+// Small text.
+void CreateSmallHudText(in Any visibleTo, in String text, Location location = Location.Left, in Number sortOrder = 0, in Color color = Color.White)
+{
+    CreateHudText(visibleTo, null, text, null, location, sortOrder, Color.White, color, Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+}
+
+// A big title with a small line under it.
+void CreateTitleHudText(in Any visibleTo, in String title, in String subtitle, Location location = Location.Top, in Number sortOrder = 0,
+    in Color titleColor = Color.White, in Color subtitleColor = Color.White)
+{
+    CreateHudText(visibleTo, title, subtitle, null, location, sortOrder, titleColor, subtitleColor, Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+}
+
+// "Press F to open the door", with the player's own keybind (each viewer sees their own key).
+void CreateButtonHintHudText(in Any visibleTo, in Button button, in String action, Location location = Location.Right, in Number sortOrder = 0)
+{
+    CreateHudText(visibleTo, null, null, PressPrompt(button, action), location, sortOrder, Color.White, Color.White, Color.White, HudTextRev.VisibleToSortOrderAndString, Spectators.DefaultVisibility);
+}
+
+// A progress bar. value is 0 to 100.
+void CreateProgressBarHud(in Any visibleTo, in Number value, in String text, Location location = Location.Top, in Number sortOrder = 0, in Color color = Color.White)
+{
+    CreateProgressBarHudText(visibleTo, value, text, location, sortOrder, color, Color.White, ProgressBarHudEvaluation.VisibleToValuesAndColor, Spectators.DefaultVisibility);
+}
+
+// "Time left: 1:05" counting down to a TotalTimeElapsed() timestamp; turns yellow at 30 seconds and red at 10.
+void CreateTimerHud(in Any visibleTo, in Number endTime, in String label = "Time left", Location location = Location.Top, in Number sortOrder = 0)
+{
+    CreateHudText(visibleTo, <"<0>: <1>", label, TimeLeftText(endTime)>, null, null, location, sortOrder, TimeLeftColor(endTime - TotalTimeElapsed()),
+        Color.White, Color.White, HudTextRev.VisibleToSortOrderStringAndColor, Spectators.DefaultVisibility);
+}
+
+// ---------- In the world ----------
+
+// Text floating at a spot.
+void CreateWorldText(in Any visibleTo, in String text, in Vector position, in Number scale = 1.5, in Color color = Color.White)
+{
+    CreateInWorldText(visibleTo, text, position, scale, Clipping.DoNotClip, InworldTextRev.VisibleToPositionStringAndColor, color, Spectators.DefaultVisibility);
+}
+
+// Text floating above a player's head, following them smoothly.
+void CreateTextOverHead(in Any visibleTo, in String text, in Player player, in Number scale = 1.5, in Color color = Color.White)
+{
+    CreateInWorldText(visibleTo, text, UpdateEveryFrame(EyePosition(player) + Vector(0, 0.6, 0)), scale, Clipping.DoNotClip,
+        InworldTextRev.VisibleToPositionStringAndColor, color, Spectators.DefaultVisibility);
+}
+
+// An icon at a spot, shown at the screen edge when it's off screen (objectives, pickups).
+void CreateWorldMarker(in Any visibleTo, in Vector position, Icon icon = Icon.ArrowDown, in Color color = Color.White, in Boolean showOffscreen = true)
+{
+    CreateIcon(visibleTo, position, icon, IconRev.VisibleToPositionAndColor, color, showOffscreen);
+}
+
+// Text that floats up from a spot and disappears after seconds (damage numbers, "+100", pickups).
+// textId is a variable of yours that holds the text while it shows. Waits, so call it in a rule that can wait (or async).
+void ShowFloatingText(ref Any textId, in Any visibleTo, in String text, in Vector position, in Number seconds = 1.5, in Color color = Color.White,
+    in Number riseSpeed = 1)
+{
+    CreateInWorldText(visibleTo, text, UpdateEveryFrame(position + Up() * (riseSpeed * (TotalTimeElapsed() - EvaluateOnce(TotalTimeElapsed())))), 1.5,
+        Clipping.DoNotClip, InworldTextRev.VisibleToPositionStringAndColor, color, Spectators.DefaultVisibility);
+    textId = LastTextID();
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    DestroyInWorldText(textId);
+}
+
+// ---------- Messages ----------
+
+// Big "3", "2", "1", "GO!" one second apart (waits 3 seconds, so call it in a rule that can wait).
+void ShowCountdown321(in Any visibleTo, in String finalText = "GO!")
+{
+    BigMessage(visibleTo, "3");
+    Wait(1, WaitBehavior.IgnoreCondition);
+    BigMessage(visibleTo, "2");
+    Wait(1, WaitBehavior.IgnoreCondition);
+    BigMessage(visibleTo, "1");
+    Wait(1, WaitBehavior.IgnoreCondition);
+    BigMessage(visibleTo, finalText);
+}
+
+// ---------- Navigation ----------
+
+// A compass at the top of the player's screen: the heading they face.
+void CreateCompassHud(in Player viewer, in Number sortOrder = -40)
+{
+    CreateHudText(viewer, CompassHeadingText(viewer), null, null, Location.Top, sortOrder, Color.White, Color.White, Color.White, HudTextRev.VisibleToAndString,
+        Spectators.DefaultVisibility);
+}
+
+// An objective marker: an icon on the spot and a label showing each viewer their own distance to it.
+void CreateObjectiveMarker(in Any viewers, in Vector position, in String label, in Color color = Color.Yellow, Icon icon = Icon.ArrowDown)
+{
+    CreateIcon(viewers, position + Vector(0, 2, 0), icon, IconRev.VisibleToPositionAndColor, color, true);
+    CreateInWorldText(viewers, <"<0>  <1>m", label, RoundToNearest(DistanceBetween(LocalPlayer(), position))>, position + Vector(0, 2.8, 0), 1.2, Clipping.DoNotClip,
+        InworldTextRev.VisibleToPositionStringAndColor, color, Spectators.DefaultVisibility);
+}

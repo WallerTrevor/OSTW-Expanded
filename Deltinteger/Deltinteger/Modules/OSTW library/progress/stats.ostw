@@ -1,0 +1,60 @@
+import "../hud/text.ostw";
+
+// ============================================================================
+//  Stats: the match stats Overwatch already tracks per player, with readable names, plus MVP picks.
+// ============================================================================
+
+// Eliminations.
+Number EliminationsOf(Player player = EventPlayer()): PlayerStat(player, PlayerStat.Eliminations);
+// Final blows.
+Number FinalBlowsOf(Player player = EventPlayer()): PlayerStat(player, PlayerStat.FinalBlows);
+// Deaths.
+Number DeathsOf(Player player = EventPlayer()): PlayerStat(player, PlayerStat.Deaths);
+// Damage dealt to heroes.
+Number DamageDealtBy(Player player = EventPlayer()): PlayerStat(player, PlayerStat.HeroDamageDealt);
+// Damage taken.
+Number DamageTakenBy(Player player = EventPlayer()): PlayerStat(player, PlayerStat.DamageTaken);
+// Damage blocked.
+Number DamageBlockedBy(Player player = EventPlayer()): PlayerStat(player, PlayerStat.DamageBlocked);
+// Healing dealt.
+Number HealingDealtBy(Player player = EventPlayer()): PlayerStat(player, PlayerStat.HealingDealt);
+// Weapon accuracy, 0 to 100.
+Number AccuracyOf(Player player = EventPlayer()): PlayerStat(player, PlayerStat.WeaponAccuracy);
+// Solo kills.
+Number SoloKillsOf(Player player = EventPlayer()): PlayerStat(player, PlayerStat.SoloKills);
+// Ultimates used.
+Number UltimatesUsedBy(Player player = EventPlayer()): PlayerStat(player, PlayerStat.UltimatesUsed);
+// Ultimates earned.
+Number UltimatesEarnedBy(Player player = EventPlayer()): PlayerStat(player, PlayerStat.UltimatesEarned);
+// All damage dealt (heroes, barriers, turrets...), where DamageDealtBy is hero damage only.
+Number AllDamageDealtBy(Player player = EventPlayer()): PlayerStat(player, PlayerStat.AllDamageDealt);
+// Environmental kills (knocked off ledges and into pits).
+Number EnvironmentalKillsOf(Player player = EventPlayer()): PlayerStat(player, PlayerStat.EnvironmentalKills);
+// The best multikill (kills in quick succession).
+Number BestMultikillOf(Player player = EventPlayer()): PlayerStat(player, PlayerStat.MultikillBest);
+// Eliminations per death (2 decimals).
+Number KillDeathRatioOf(Player player = EventPlayer()): RoundToDecimals(EliminationsOf(player) / Max(1, DeathsOf(player)), 2);
+// "12 elims  3 deaths  4,520 damage".
+String StatSummaryText(Player player = EventPlayer()): <"<0> elims  <1> deaths  <2> damage", EliminationsOf(player), DeathsOf(player),
+    ThousandsText(DamageDealtBy(player))>;
+// The player with the most damage dealt.
+Player TopDamageDealer(Player[] players = AllPlayers(Team.All)): LastOf(SortedArray(players, PlayerStat(ArrayElement(), PlayerStat.HeroDamageDealt)));
+// The player with the most healing dealt.
+Player TopHealer(Player[] players = AllPlayers(Team.All)): LastOf(SortedArray(players, PlayerStat(ArrayElement(), PlayerStat.HealingDealt)));
+// The player with the most eliminations.
+Player TopEliminator(Player[] players = AllPlayers(Team.All)): LastOf(SortedArray(players, PlayerStat(ArrayElement(), PlayerStat.Eliminations)));
+
+// ---------- On the current hero only (these stats aren't tracked for the whole match) ----------
+
+// Weapon accuracy on the hero they're playing now (AccuracyOf is the whole match).
+Number HeroAccuracyOf(Player player = EventPlayer()): PlayerHeroStat(player, HeroOf(player), PlayerHeroStat.WeaponAccuracy);
+// Healing received while on the hero they're playing now.
+Number HeroHealingReceivedBy(Player player = EventPlayer()): PlayerHeroStat(player, HeroOf(player), PlayerHeroStat.HealingReceived);
+// Healing done to themselves on the hero they're playing now.
+Number HeroSelfHealingOf(Player player = EventPlayer()): PlayerHeroStat(player, HeroOf(player), PlayerHeroStat.SelfHealing);
+// Critical hit accuracy on the hero they're playing now, the same scale as AccuracyOf.
+Number HeroCriticalHitAccuracyOf(Player player = EventPlayer()): PlayerHeroStat(player, HeroOf(player), PlayerHeroStat.CriticalHitAccuracy);
+// Scoped accuracy (snipers) on the hero they're playing now, the same scale as AccuracyOf.
+Number HeroScopedAccuracyOf(Player player = EventPlayer()): PlayerHeroStat(player, HeroOf(player), PlayerHeroStat.ScopedAccuracy);
+// Scoped critical hit accuracy on the hero they're playing now, the same scale as AccuracyOf.
+Number HeroScopedCriticalHitAccuracyOf(Player player = EventPlayer()): PlayerHeroStat(player, HeroOf(player), PlayerHeroStat.ScopedCriticalHitAccuracy);

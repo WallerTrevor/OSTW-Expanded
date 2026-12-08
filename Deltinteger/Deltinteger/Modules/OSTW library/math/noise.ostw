@@ -1,0 +1,66 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  Noise: repeatable randomness for procedural worlds. Hashes give the same "random" number for the same input
+//  every time (stable random spots, seeded levels); smooth noise changes gradually over space or time (landscapes,
+//  wandering, gentle sway); the seed methods give a repeatable random sequence from a starting number.
+// ============================================================================
+
+// ---------- Hashes: the same input always gives the same number from 0 to 1 ----------
+
+// For a number.
+Number HashNoise(Number n): AbsoluteValue(SineFromRadians(n * 12.9898) * 43758.5453) % 1;
+// For two numbers (grid cells, coordinates).
+Number HashNoise2D(Number x, Number y): AbsoluteValue(SineFromRadians(x * 12.9898 + y * 78.233) * 43758.5453) % 1;
+// For a position.
+Number HashNoise3D(Vector position): AbsoluteValue(SineFromRadians(DotProduct(position, Vector(12.9898, 78.233, 37.719))) * 43758.5453) % 1;
+
+// ---------- Smooth noise ----------
+
+// The ease curve smooth noise blends with: 0 to 1 for t from 0 to 1, flat at both ends.
+Number NoiseFadeCurve(Number t): t * t * (3 - 2 * t);
+
+// Noise from 0 to 1 along a line: whole numbers are random points, and it eases smoothly between them.
+Number SmoothNoise(Number x): HashNoise(RoundDown(x)) + (HashNoise(RoundDown(x) + 1) - HashNoise(RoundDown(x))) * NoiseFadeCurve(x - RoundDown(x));
+// The same from -1 to 1 (offsets that go both ways).
+Number SignedNoise(Number x): SmoothNoise(x) * 2 - 1;
+// Noise from 0 to 1 over a flat area (x and y are map coordinates divided by the size of the bumps).
+Number SmoothNoise2D(Number x, Number y): HashNoise2D(RoundDown(x), RoundDown(y)) + (HashNoise2D(RoundDown(x) + 1, RoundDown(y)) - HashNoise2D(RoundDown(x),
+    RoundDown(y))) * NoiseFadeCurve(x - RoundDown(x)) + (HashNoise2D(RoundDown(x), RoundDown(y) + 1) - HashNoise2D(RoundDown(x), RoundDown(y))) *
+    NoiseFadeCurve(y - RoundDown(y)) + (HashNoise2D(RoundDown(x), RoundDown(y)) - HashNoise2D(RoundDown(x) + 1, RoundDown(y)) - HashNoise2D(RoundDown(x),
+    RoundDown(y) + 1) + HashNoise2D(RoundDown(x) + 1, RoundDown(y) + 1)) * NoiseFadeCurve(x - RoundDown(x)) * NoiseFadeCurve(y - RoundDown(y));
+// Three layers of SmoothNoise2D, each half as strong and twice as detailed: big shapes with smaller bumps on them (0 to about 1).
+Number FractalNoise2D(Number x, Number y): (SmoothNoise2D(x, y) + SmoothNoise2D(x * 2 + 17.3, y * 2 + 9.1) * 0.5 + SmoothNoise2D(x * 4 + 41.7, y * 4 + 3.7) *
+    0.25) / 1.75;
+// A landscape height at a spot: bumps about scale meters across, up to height meters tall.
+Number TerrainNoiseHeight(Vector position, Number scale = 20, Number height = 5): FractalNoise2D(XOf(position) / scale, ZOf(position) / scale) * height;
+
+// ---------- Over time ----------
+
+// A flat direction that wanders smoothly (roaming bots, drifting effects); give each user its own seed.
+Vector WanderingNoiseDirection(Number seed, Number speed = 0.2): DirectionFromAngles(SmoothNoise(TotalTimeElapsed() * speed + seed * 37.1) * 720, 0);
+// A smooth random offset of up to amount on each axis (gentle camera sway, floating pickups, hovering drones).
+Vector NoiseDriftOffset(Number seed, Number amount = 1, Number speed = 0.5): Vector(SignedNoise(TotalTimeElapsed() * speed + seed * 13.7),
+    SignedNoise(TotalTimeElapsed() * speed + seed * 13.7 + 51.3), SignedNoise(TotalTimeElapsed() * speed + seed * 13.7 + 97.9)) * amount;
+// A flicker from 0 to 1 that never repeats exactly (torches, broken lights, power surges).
+Number FlickerNoise(Number seed, Number speed = 4): SmoothNoise(TotalTimeElapsed() * speed + seed * 23.9);
+
+// ---------- Seeded sequences: the same seed gives the same numbers every game ----------
+
+// Starts a sequence: seed is a variable of yours, value any whole number (a level number, a code players type in).
+void StartSeedSequence(ref Number seed, in Number value)
+{
+    seed = PositiveModulo(RoundDown(value), 65537);
+}
+// Moves the sequence on one step (call it before each number you take).
+void AdvanceSeed(ref Number seed)
+{
+    seed = (seed * 75 + 74) % 65537;
+}
+// The sequence's current number from 0 to 1.
+Number SeedValue(Number seed): seed / 65537;
+// The sequence's current whole number from low to high.
+Number SeedInteger(Number seed, Number low, Number high): low + RoundDown(seed / 65537 * (high - low + 1));
+// A spot in a circle picked by the sequence's current number.
+Vector SeedPointInCircle(Number seed, Vector center, Number radius): center + DirectionFromAngles(HashNoise(seed) * 360, 0) * radius *
+    SquareRoot(HashNoise(seed + 0.5));

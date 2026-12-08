@@ -94,6 +94,10 @@ class CreateEnum
                             ? EnumValueTypeInformation.FromContext(parseInfo, scope, currentItem.ValueType)
                             : null;
 
+                        // What links the member's declaration to its uses (calls, `is` patterns), for
+                        // find-references and rename. A member without inner values is linked by its variable.
+                        IDeclarationKey memberLink = new EnumMemberLink(valueName);
+
                         // Register the inner values of the enum member as a storage item.
                         if (valueTypeInformation is not null)
                             foreach (var item in valueTypeInformation.Items)
@@ -115,6 +119,11 @@ class CreateEnum
                                     {
                                         return CreateValueOfEnumMember(enumKind, enumMembers, variantValue.GetDefaultValue(actionSet), call.ParameterValues);
                                     },
+                                    OnCall = (callParseInfo, callRange) =>
+                                    {
+                                        callParseInfo.Script.Elements.AddDeclarationCall(memberLink, new DeclarationCall(callRange, false));
+                                        return null!;
+                                    },
                                     Documentation = memberDocumentation
                                 }.GetMethod());
                         }
@@ -125,13 +134,18 @@ class CreateEnum
 
                             // Create the enum member.
                             var enumMemberVariable = VariableMaker.NewPropertyWithOptions(valueName, defaultInstance, new(wrappedMemberValue, memberDocumentation));
+                            memberLink = enumMemberVariable;
                             metaInitialization.AddStaticVariable(enumMemberVariable);
                             staticVariableCollection.AddVariable(enumMemberVariable);
                         }
+                        // Link the declaration too, so find-references and rename work from it.
+                        parseInfo.Script.Elements.AddDeclarationCall(memberLink, new DeclarationCall(currentItem.Identifier.Range, true));
+
                         enumMembers[i] = new(
                             valueName,
                             valueTypeInformation?.Items ?? [],
-                            GetKey: variantValue.GetDefaultValue);
+                            GetKey: variantValue.GetDefaultValue,
+                            Link: memberLink);
                     }
 
                 // Add the 'key' member to instances of this enum if the enum contains inner values.
@@ -159,7 +173,8 @@ class CreateEnum
                             em => new EnumMember(
                                 em.Name,
                                 [.. em.Items.Select(item => item.GetRealType(typeLinker))],
-                                em.GetKey)
+                                em.GetKey,
+                                em.Link)
                         )];
 
                         // Return stack information about the enum.
@@ -328,4 +343,12 @@ enum EnumKind
     Parallel
 }
 
-readonly record struct EnumMember(string Name, CodeType[] Items, Func<ActionSet, IWorkshopTree> GetKey);
+/// <param name="Link">Links the member's declaration to its uses (find-references, rename).</param>
+readonly record struct EnumMember(string Name, CodeType[] Items, Func<ActionSet, IWorkshopTree> GetKey, IDeclarationKey? Link = null);
+
+/// <summary>Stands for an enum member that holds values (`B(Number)`) in find-references: such a member is a method
+/// made again for each generic instance, so the member needs one key of its own.</summary>
+sealed class EnumMemberLink(string name) : IDeclarationKey
+{
+    public string Name { get; } = name;
+}

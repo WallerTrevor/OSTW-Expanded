@@ -201,7 +201,7 @@ namespace Deltin.Deltinteger.Parse
                     },
                     OnCall = SourceVariableResolver.GetSourceVariableForArrayOperation,
                     ReturnType = _supplier.Number(),
-                    Action = (actionSet, methodCall) => Modify(actionSet, Operation.AppendToArray, maker.Cast(methodCall.ParameterValues[0]))
+                    Action = (actionSet, methodCall) => Modify(actionSet, Operation.AppendToArray, maker.Cast(methodCall.ParameterValues[0], actionSet))
                 });
                 // Append
                 Func(new FuncMethodBuilder()
@@ -212,7 +212,7 @@ namespace Deltin.Deltinteger.Parse
                     Parameters = new CodeParameter[] {
                         maker.CreateValidationParameter("The value added to the copied array.", APPENDED, APPENDING)
                     },
-                    Action = (actionSet, methodCall) => GetFunctionHandler(actionSet).Append(actionSet.CurrentObject, maker.Cast(methodCall.ParameterValues[0]))
+                    Action = (actionSet, methodCall) => GetFunctionHandler(actionSet).Append(actionSet.CurrentObject, maker.Cast(methodCall.ParameterValues[0], actionSet))
                 }.AddArrayCopyNotUsedWarning("ModAppend"));
                 // ModRemoveByValue
                 Func(new FuncMethodBuilder()
@@ -224,7 +224,7 @@ namespace Deltin.Deltinteger.Parse
                     },
                     OnCall = SourceVariableResolver.GetSourceVariableForArrayOperation,
                     ReturnType = _supplier.Number(),
-                    Action = (actionSet, methodCall) => Modify(actionSet, Operation.RemoveFromArrayByValue, maker.Cast(methodCall.ParameterValues[0]))
+                    Action = (actionSet, methodCall) => Modify(actionSet, Operation.RemoveFromArrayByValue, maker.Cast(methodCall.ParameterValues[0], actionSet))
                 });
                 // Remove
                 Func(new FuncMethodBuilder()
@@ -235,28 +235,28 @@ namespace Deltin.Deltinteger.Parse
                     Parameters = new CodeParameter[] {
                         maker.CreateValidationParameter("The value that is removed from the array.", REMOVED, REMOVING)
                     },
-                    Action = (actionSet, methodCall) => GetFunctionHandler(actionSet).Remove(actionSet.CurrentObject, maker.Cast(methodCall.ParameterValues[0]))
+                    Action = (actionSet, methodCall) => GetFunctionHandler(actionSet).Remove(actionSet.CurrentObject, maker.Cast(methodCall.ParameterValues[0], actionSet))
                 }.AddArrayCopyNotUsedWarning("ModRemove"));
                 // a += b
                 assignmentOperations = assignmentOperations.Append(new AssignmentOperation(
                     AssignmentOperator.AddEqual,
                     maker.T,
                     validateParams => maker.ValidateOperation(validateParams, APPENDED, APPENDING),
-                    info => info.ModifyWithValueCast(Operation.AppendToArray, maker.Cast)));
+                    info => info.ModifyWithValueCast(Operation.AppendToArray, value => maker.Cast(value, info.ActionSet))));
                 // a -= b
                 assignmentOperations = assignmentOperations.Append(new AssignmentOperation(
                     AssignmentOperator.SubtractEqual,
                     maker.T,
                     validateParams => maker.ValidateOperation(validateParams, REMOVED, REMOVING),
-                    info => info.ModifyWithValueCast(Operation.RemoveFromArrayByValue, maker.Cast)));
+                    info => info.ModifyWithValueCast(Operation.RemoveFromArrayByValue, value => maker.Cast(value, info.ActionSet))));
                 // a + b
                 expressionOperations = expressionOperations.Append(new TypeOperation(TypeOperator.Add, maker.T, this,
                     validateParams => maker.ValidateOperation(validateParams, APPENDED, APPENDING),
-                    compileParams => GetFunctionHandler(compileParams.ActionSet).Append(compileParams.Left, maker.Cast(compileParams.Right))));
+                    compileParams => GetFunctionHandler(compileParams.ActionSet).Append(compileParams.Left, maker.Cast(compileParams.Right, compileParams.ActionSet))));
                 // a - b
                 expressionOperations = expressionOperations.Append(new TypeOperation(TypeOperator.Subtract, maker.T, this,
                     validateParams => maker.ValidateOperation(validateParams, REMOVED, REMOVING),
-                    compileParams => GetFunctionHandler(compileParams.ActionSet).Remove(compileParams.Left, maker.Cast(compileParams.Right))));
+                    compileParams => GetFunctionHandler(compileParams.ActionSet).Remove(compileParams.Left, maker.Cast(compileParams.Right, compileParams.ActionSet))));
             });
 
             // Modify Remove By Index
@@ -298,9 +298,9 @@ namespace Deltin.Deltinteger.Parse
             /// <summary>The parent array type.</summary>
             private readonly ArrayType arrayType;
             /// <summary>If protection is required, this is called to wrap the value.</summary>
-            private readonly Func<IWorkshopTree, IWorkshopTree> cast;
+            private readonly Func<IWorkshopTree, ActionSet, IWorkshopTree> cast;
 
-            public FunctionCase(ArrayType arrayType, CodeType t, Func<IWorkshopTree, IWorkshopTree> cast)
+            public FunctionCase(ArrayType arrayType, CodeType t, Func<IWorkshopTree, ActionSet, IWorkshopTree> cast)
             {
                 this.arrayType = arrayType;
                 this.T = t;
@@ -351,16 +351,19 @@ namespace Deltin.Deltinteger.Parse
                 }
             }
 
-            /// <summary>Protects the right-hand value of an array operation.</summary>
-            public readonly IWorkshopTree Cast(IWorkshopTree value) => cast(value);
+            /// <summary>Protects the right-hand value of an array operation. The action set says what the array's
+            /// generic types are where it is compiled.</summary>
+            public readonly IWorkshopTree Cast(IWorkshopTree value, ActionSet actionSet) => cast(value, actionSet);
         }
 
         private void MakeFunctionsForCases(Action<FunctionCase> factory)
         {
             // T[]
-            factory(new(this, this, a => a));
-            // T
-            factory(new(this, ArrayOfType, a => ToWorkshopHelper.GuardArrayModifiedValue(a, ArrayOfType)));
+            factory(new(this, this, (a, actionSet) => a));
+            // T. In generic code (List<T>'s Items.ModAppend(value)) T is only known where the code is compiled: a T
+            // that is an array there is wrapped too, or Append To Array would add its values one by one.
+            factory(new(this, ArrayOfType, (a, actionSet) => ToWorkshopHelper.GuardArrayModifiedValue(a,
+                actionSet?.ThisTypeLinker == null ? ArrayOfType : ArrayOfType.GetRealType(actionSet.ThisTypeLinker))));
         }
 
         /// <summary>Creates a function and adds it to the scope.</summary>

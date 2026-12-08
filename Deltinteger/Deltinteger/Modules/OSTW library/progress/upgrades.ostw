@@ -1,0 +1,41 @@
+import "../math/math.ostw";
+import "../effects/effects.ostw";
+
+// ============================================================================
+//  Upgrades: buying stat levels with points kept in variables of yours (dungeon crawlers, roguelites, tower defense).
+// ============================================================================
+
+// The cost of the next level: base times growth for each level owned.
+Number UpgradeCost(Number level, Number base = 100, Number growth = 1.5): RoundToNearest(base * growth ^ level);
+// A stat value at level: base plus perLevel for each level.
+Number UpgradeValue(Number level, Number base, Number perLevel): base + level * perLevel;
+// No more levels to buy.
+Boolean IsUpgradeMaxed(Number level, Number maxLevel): level >= maxLevel;
+// "Damage  3/5  (150)" or "Damage  MAX".
+String UpgradeLine(String name, Number level, Number maxLevel, Number cost): level >= maxLevel ? <"<0>  MAX", name> :
+    <"<0>  <1>/<2>  (<3>)", name, level, maxLevel, cost>;
+
+// Buys a level if there are enough points and it isn't maxed, with a sound and a message either way.
+void BuyUpgrade(ref Number points, ref Number level, in Number maxLevel, in Number cost, in Player player = EventPlayer())
+{
+    if (level < maxLevel && points >= cost)
+    {
+        points -= cost;
+        level += 1;
+        PlayDingSound(player);
+        SmallMessage(player, "Upgraded!");
+    }
+    else
+    {
+        PlayHitSound(player);
+        SmallMessage(player, level >= maxLevel ? "Already maxed" : "Not enough points");
+    }
+}
+
+// Applies damage, health and speed levels as percent bonuses (percentPerLevel each).
+void ApplyUpgradeStats(in Player player, in Number damageLevel, in Number healthLevel, in Number speedLevel, in Number percentPerLevel = 10)
+{
+    SetDamageDealt(player, 100 + damageLevel * percentPerLevel);
+    SetMaxHealth(player, 100 + healthLevel * percentPerLevel);
+    SetMoveSpeed(player, 100 + speedLevel * percentPerLevel);
+}

@@ -119,33 +119,90 @@ readonly record struct CompileResult(string Code, Diagnostics Diagnostics, List<
         return this;
     }
 
+    /// <summary>No warnings: the messages of any there are.</summary>
+    public readonly CompileResult AssertNoWarnings()
+    {
+        var warnings = Diagnostics.Enumerate().Where(diagnostic => diagnostic.severity == Deltin.Deltinteger.LanguageServer.Diagnostic.Warning).Select(diagnostic => diagnostic.message).ToArray();
+        Assert.AreEqual(0, warnings.Length, "Unexpected warnings: " + string.Join(" | ", warnings));
+        return this;
+    }
+
+    /// <summary>The compiled code does not contain the text.</summary>
+    public readonly CompileResult AssertNoText(string text)
+    {
+        Assert.IsFalse(Code.Contains(text), $"Compiled code contains \"{text}\"");
+        return this;
+    }
+
     /// <summary>Begins an emulation session and executes a single tick.</summary>
     /// <returns>Self</returns>
     public readonly TickEmulationResult EmulateTick(EmulateTickSettings settings = default)
     {
+        var emulation = Emulate(players: settings.WithHostPlayer is true ? [TestUtils.HostName] : []);
+        return emulation.Tick();
+    }
+
+    /// <summary>Begins an emulation session without running a tick: run them with Tick or RunFor.</summary>
+    /// <param name="options">Choices for workshop behavior the emulator can't be sure of.</param>
+    /// <param name="players">Players in the game: one named "host" is the host.</param>
+    public readonly TickEmulationResult Emulate(EmulateOptions? options = null, params string[] players)
+    {
         AssertOk();
 
-        string output = string.Empty;
-        var emulation = new EmulateScript(Rules, IEmulateLogger.New(log =>
+        var log = new EmulationLog();
+        var emulation = new EmulateScript(Rules, IEmulateLogger.New(text =>
         {
-            Debug.WriteLine(log);
-            if (log.Contains("[BREAK]"))
+            Debug.WriteLine(text);
+            if (text.Contains("[BREAK]"))
                 Debugger.Break();
-            output += log;
-        }));
+            log.Text += text;
+        }), options);
 
-        if (settings.WithHostPlayer is true)
-            emulation.AddHostPlayer();
+        foreach (var player in players)
+            emulation.AddPlayer(player, player == TestUtils.HostName);
 
-        var result = emulation.TickOne();
-        return new(emulation, output, result);
+        return new(emulation, log, RuleTickResult.Ok);
     }
 }
 
 readonly record struct EmulateTickSettings(bool? WithHostPlayer);
 
-readonly record struct TickEmulationResult(EmulateScript Emulation, string Log, RuleTickResult Result)
+/// <summary>What the emulated rules logged.</summary>
+class EmulationLog
 {
+    public string Text { get; set; } = string.Empty;
+}
+
+readonly record struct TickEmulationResult(EmulateScript Emulation, EmulationLog EmulationLog, RuleTickResult Result)
+{
+    /// <summary>What the rules logged, so far.</summary>
+    public string Log => EmulationLog.Text;
+
+    /// <summary>Runs ticks, failing if one goes wrong (such as a loop that never waits).</summary>
+    public readonly TickEmulationResult Tick(int count = 1)
+    {
+        var result = Emulation.Tick(count);
+        Assert.AreEqual(RuleTickResult.Ok, result, $"The emulation went wrong after {Emulation.Ticks} ticks");
+        return this with { Result = result };
+    }
+
+    /// <summary>Runs the ticks that make up some time.</summary>
+    public readonly TickEmulationResult RunFor(double seconds) => Tick(EmulateScript.TicksIn(seconds));
+
+    /// <summary>Sets a global variable, as if a rule did between ticks.</summary>
+    public readonly TickEmulationResult SetVariable(string name, EmulateValue value)
+    {
+        Emulation.SetGlobalVariableValue(name, value);
+        return this;
+    }
+
+    /// <summary>A player joins.</summary>
+    public readonly TickEmulationResult AddPlayer(string name)
+    {
+        Emulation.AddPlayer(name, name == TestUtils.HostName);
+        return this;
+    }
+
     public readonly TickEmulationResult AssertVariable(string name, EmulateValue value)
     {
         var actual = Emulation.GetGlobalVariableValue(name);
@@ -159,6 +216,14 @@ readonly record struct TickEmulationResult(EmulateScript Emulation, string Log, 
         return AssertVariable(name, value);
     }
 
+    /// <summary>A number close to a value: for times, which ticks of 0.016 seconds round.</summary>
+    public readonly TickEmulationResult AssertVariableNear(string name, double value, double tolerance = 0.002)
+    {
+        var actual = Emulation.GetGlobalVariableValue(name);
+        Assert.IsTrue(Math.Abs(actual.AsNumber() - value) <= tolerance, $"'{name}' has incorrect value. Got {actual}, expected {value} (give or take {tolerance})");
+        return this;
+    }
+
     public readonly TickEmulationResult AssertPlayerVariable(string playerName, string variableName, EmulateValue value)
     {
         var actual = Emulation.GetPlayerVariableValue(playerName, variableName);
@@ -166,6 +231,14 @@ readonly record struct TickEmulationResult(EmulateScript Emulation, string Log, 
             Assert.Fail($"There is no player named '${playerName}' in the emulation.");
 
         Assert.IsTrue(EmulateValue.AreEqual(actual, value), $"'{playerName}.${variableName}' has incorrect value. Got {actual}, expected {value}");
+        return this;
+    }
+
+    /// <summary>Whether a subroutine started with Start Rule runs, for a player or (without one) for the game.</summary>
+    public readonly TickEmulationResult AssertSubroutineRunning(string subroutine, bool running, string? playerName = null)
+    {
+        Assert.AreEqual(running, Emulation.IsSubroutineRunning(subroutine, playerName),
+            $"The subroutine '{subroutine}'{(playerName is null ? "" : " for " + playerName)} should {(running ? "" : "not ")}be running after {Emulation.Ticks} ticks");
         return this;
     }
 

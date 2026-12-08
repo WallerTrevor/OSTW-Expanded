@@ -67,45 +67,44 @@ namespace Deltin.Deltinteger.Parse
                 }
         }
 
-        public static ScopeConflict Conflicts(Scope scope, CheckConflict identifier, DeltinScript deltinScript)
+        /// <summary>Whether a name (with parameter types, for a method) is taken in a scope, or with searchParents in the
+        /// scopes around it too (up to one that catches conflicts).</summary>
+        public static ScopeConflict Conflicts(Scope scope, CheckConflict identifier, DeltinScript deltinScript, bool searchParents = true)
         {
             while (scope != null)
             {
                 // Variables
-                foreach (var variable in scope.Variables)
-                    if (variable.Name == identifier.Name)
-                        return ScopeConflict.NameConflict;
+                if (scope.HasVariableNamed(identifier.Name))
+                    return ScopeConflict.NameConflict;
                 // Types
-                foreach (var type in scope.Types)
-                    if (type.Name == identifier.Name)
-                        return ScopeConflict.NameConflict;
+                if (scope.HasTypeNamed(identifier.Name))
+                    return ScopeConflict.NameConflict;
                 // Methods
-                foreach (var method in scope.Methods)
-                    if (method.Name == identifier.Name)
+                foreach (var method in scope.MethodsNamed(identifier.Name))
+                {
+                    // Not a method identifier.
+                    if (identifier.ParameterTypes == null)
+                        return ScopeConflict.NameConflict;
+
+                    // Make sure parameter lengths match.
+                    if (identifier.ParameterTypes.Length == method.Parameters.Length)
                     {
-                        // Not a method identifier.
-                        if (identifier.ParameterTypes == null)
-                            return ScopeConflict.NameConflict;
+                        bool conflicts = true;
 
-                        // Make sure parameter lengths match.
-                        if (identifier.ParameterTypes.Length == method.Parameters.Length)
-                        {
-                            bool conflicts = true;
+                        for (int i = 0; i < identifier.ParameterTypes.Length; i++)
+                            // If the parameter types do not match, there is no conflict.
+                            if (!CodeTypeHelpers.AreEqual(identifier.ParameterTypes[i], method.Parameters[i].GetCodeType(deltinScript)))
+                            {
+                                conflicts = false;
+                                break;
+                            }
 
-                            for (int i = 0; i < identifier.ParameterTypes.Length; i++)
-                                // If the parameter types do not match, there is no conflict.
-                                if (!CodeTypeHelpers.AreEqual(identifier.ParameterTypes[i], method.Parameters[i].GetCodeType(deltinScript)))
-                                {
-                                    conflicts = false;
-                                    break;
-                                }
-
-                            if (conflicts)
-                                return ScopeConflict.OverloadConflict;
-                        }
+                        if (conflicts)
+                            return ScopeConflict.OverloadConflict;
                     }
+                }
 
-                if (scope.CatchConflict) return ScopeConflict.NoConflict;
+                if (scope.CatchConflict || !searchParents) return ScopeConflict.NoConflict;
                 scope = scope.Parent;
             }
             return ScopeConflict.NoConflict;

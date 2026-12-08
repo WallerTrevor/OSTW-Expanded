@@ -12,6 +12,8 @@ namespace Deltin.Deltinteger.Parse
         private readonly VariableResolve _variableResolve;
         private readonly IExpression _value;
         private readonly IAssignmentOperation _operation;
+        /// <summary>Assigning a property runs its set instead (Properties.cs).</summary>
+        private readonly Properties.PropertyAssignment _property;
         private string _comment;
 
         public SetVariableAction(ParseInfo parseInfo, Scope scope, Assignment assignmentContext)
@@ -20,7 +22,7 @@ namespace Deltin.Deltinteger.Parse
             IExpression variableExpression = parseInfo.GetExpression(scope, assignmentContext.VariableExpression);
 
             // Extract the variable data.
-            _variableResolve = new VariableResolve(parseInfo, new VariableResolveOptions() { ShouldBeSettable = true }, variableExpression, assignmentContext.VariableExpression.Range);
+            _variableResolve = new VariableResolve(parseInfo, new VariableResolveOptions() { ShouldBeSettable = true, AllowProperty = true }, variableExpression, assignmentContext.VariableExpression.Range);
 
             // Get the value.
             _value = parseInfo.SetExpectType(_variableResolve.SetVariable?.Type()).GetExpression(scope, assignmentContext.Value);
@@ -49,11 +51,22 @@ namespace Deltin.Deltinteger.Parse
                 _operation.Validate(parseInfo, assignmentContext.AssignmentToken.Range, _value);
             }
 
+            _property = Properties.PropertyAssignment.Create(parseInfo, _variableResolve, op, _value, assignmentToken.Range, assignmentContext.VariableExpression.Range);
+
+            // A value that may be null into a variable without '?'; then what the variable is known to be (NullSafety.cs).
+            NullSafety.OnAssign(parseInfo, _variableResolve, _value, op == AssignmentOperator.Equal, assignmentContext.Value.Range);
+
             parseInfo.NotifyCreatesAction(assignmentContext.Range);
         }
 
         public void Translate(ActionSet actionSet)
         {
+            if (_property != null)
+            {
+                _property.Translate(actionSet, _comment);
+                return;
+            }
+
             var elements = _variableResolve.ParseElements(actionSet);
 
             // Do not use TempAssign if the operation is a modification and not an overwrite. (#485)
@@ -61,6 +74,9 @@ namespace Deltin.Deltinteger.Parse
 
             var value = _value.Parse(valueActionSet);
             _operation.Resolve(new AssignmentOperationInfo(_comment, actionSet, elements, value));
+
+            // @Inspect: log the new value (Tags.cs).
+            TagRules.LogAssignment(actionSet, _variableResolve, elements);
         }
 
         public void OutputComment(FileDiagnostics diagnostics, DocRange range, string comment) => _comment = comment;
@@ -85,6 +101,8 @@ namespace Deltin.Deltinteger.Parse
     {
         private readonly VariableResolve _resolve;
         private readonly bool _decrement;
+        /// <summary>++ or -- on a property runs its set with one more or one less (Properties.cs).</summary>
+        private readonly Properties.PropertyAssignment _property;
         private string _comment;
 
         public IncrementAction(ParseInfo parseInfo, Scope scope, Increment increment)
@@ -93,11 +111,19 @@ namespace Deltin.Deltinteger.Parse
 
             // Get the variable.
             IExpression variableExpr = parseInfo.GetExpression(scope, increment.VariableExpression);
-            _resolve = new VariableResolve(parseInfo, new VariableResolveOptions(), variableExpr, increment.VariableExpression.Range);
+            _resolve = new VariableResolve(parseInfo, new VariableResolveOptions() { AllowProperty = true }, variableExpr, increment.VariableExpression.Range);
+            _property = Properties.PropertyAssignment.Create(parseInfo, _resolve, _decrement ? AssignmentOperator.SubtractEqual : AssignmentOperator.AddEqual,
+                new Properties.ParsedValue((Element)1, parseInfo.Types.Number()), increment.Range ?? increment.VariableExpression.Range, increment.VariableExpression.Range);
         }
 
         public void Translate(ActionSet actionSet)
         {
+            if (_property != null)
+            {
+                _property.Translate(actionSet, _comment);
+                return;
+            }
+
             VariableElements elements = _resolve.ParseElements(actionSet);
 
             // Increment
@@ -106,6 +132,9 @@ namespace Deltin.Deltinteger.Parse
             // Decrement
             else
                 elements.IndexReference.Modify(actionSet, Operation.Subtract, (Element)1, elements.Target);
+
+            // @Inspect: log the new value (Tags.cs).
+            TagRules.LogAssignment(actionSet, _resolve, elements);
         }
 
         public void OutputComment(FileDiagnostics diagnostics, DocRange range, string comment)

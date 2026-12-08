@@ -35,6 +35,7 @@ namespace Deltin.Deltinteger
             new RunGenerateLobbySchema(),
             new RunEditor(),
             new RunDecompileClipboard(),
+            new RunUi(),
             new RunDefault()
         };
 
@@ -244,6 +245,17 @@ namespace Deltin.Deltinteger
             }
 
             // Done.
+            return true;
+        }
+    }
+
+    /// <summary>--ui [file or folder]: opens the OSTW-Expanded editor in the browser. See UI Server/UiServer.cs.</summary>
+    class RunUi : ArgRunner
+    {
+        public override bool Run()
+        {
+            if (!IsArg("--ui")) return false;
+            Ui.UiServer.Run(Args);
             return true;
         }
     }

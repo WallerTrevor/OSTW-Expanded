@@ -1,0 +1,4 @@
+// Imported by EventsTest: a listener in another file runs after the main file's listeners.
+on Scored {
+    order.ModAppend(2);
+}

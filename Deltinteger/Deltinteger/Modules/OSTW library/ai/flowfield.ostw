@@ -1,0 +1,111 @@
+import "../math/math.ostw";
+import "../vectors/vectors.ostw";
+import "../grid/grid.ostw";
+
+// ============================================================================
+//  Flow fields: pathfinding on any map, worked out in game with no prepared data. A grid of cells is laid over an
+//  area, ray casts find which cells you can stand in and which neighbours connect, then a distance field spreads out
+//  from a goal cell. Anything steps toward the goal by moving to the neighbour with the smallest distance (zombie
+//  hordes, tower defense lanes, bots on maps without pathfinding data). Players can block cells to change the paths.
+//  Cell index = column + row * columns; columns run along +X from origin, rows along +Z. Up to about 1000 cells.
+//      ScanFlowField(cells, linkRight, linkUp, origin, 30, 30, 2);                           (once)
+//      BuildFlowField(distances, loop, linkRight, linkUp, goalCell, 30, 80);                (when the goal moves)
+//      WalkFlowField(bot, cells, distances, linkRight, linkUp, origin, 30, 30, 2);          (every 0.25 seconds per walker)
+//  cells, linkRight, linkUp, distances and loop are variables of yours.
+// ============================================================================
+
+// The middle of a cell on the grid (at origin's height).
+Vector FlowFieldCellCenter(Vector origin, Number cell, Number columns, Number cellSize): origin + Vector(ColumnOfCell(cell, columns) * cellSize, 0,
+    RowOfCell(cell, columns) * cellSize);
+// The cell under a world spot (clamped onto the grid).
+Number FlowFieldCellAt(Vector origin, Vector position, Number columns, Number rows, Number cellSize): CellIndex(Clamp(RoundToNearest((XOf(position) -
+    XOf(origin)) / cellSize), 0, columns - 1), Clamp(RoundToNearest((ZOf(position) - ZOf(origin)) / cellSize), 0, rows - 1), columns);
+// You can stand in the cell (its scanned ground spot is inside it).
+Boolean IsFlowFieldCellOpen(Vector[] cells, Vector origin, Number cell, Number columns, Number cellSize): FlatDistanceBetween(cells[cell],
+    FlowFieldCellCenter(origin, cell, columns, cellSize)) < cellSize * 0.5;
+
+// Scans the grid: cells gets each cell's ground spot (the nearest walkable spot to its middle), linkRight[cell] is 1 when you can
+// walk from cell to the cell after it (+X), linkUp[cell] when you can walk to the cell above it (+Z). Neighbours connect when both
+// are open, their heights differ by at most maxClimb and nothing blocks the way between them. Takes a few frames.
+void ScanFlowField(ref Vector[] cells, ref Number[] linkRight, ref Number[] linkUp, in Vector origin, in Number columns, in Number rows,
+    in Number cellSize = 2, in Number maxClimb = 1.2)
+{
+    // An array of columns * rows entries, made by doubling, then each entry becomes its cell's ground spot.
+    cells = [0, 0, 0, 0, 0, 0, 0, 0];
+    cells = CountOf(cells) < columns * rows ? Append(cells, cells) : cells;
+    cells = CountOf(cells) < columns * rows ? Append(cells, cells) : cells;
+    cells = CountOf(cells) < columns * rows ? Append(cells, cells) : cells;
+    cells = CountOf(cells) < columns * rows ? Append(cells, cells) : cells;
+    cells = CountOf(cells) < columns * rows ? Append(cells, cells) : cells;
+    cells = CountOf(cells) < columns * rows ? Append(cells, cells) : cells;
+    cells = CountOf(cells) < columns * rows ? Append(cells, cells) : cells;
+    cells = ArraySlice(cells, 0, columns * rows);
+    cells = MappedArray(cells, NearestWalkablePosition(FlowFieldCellCenter(origin, CurrentArrayIndex(), columns, cellSize)));
+    Wait(0.016, WaitBehavior.IgnoreCondition);
+    linkRight = MappedArray(cells, ColumnOfCell(CurrentArrayIndex(), columns) < columns - 1 && IsFlowFieldCellOpen(cells, origin, CurrentArrayIndex(), columns,
+        cellSize) && IsFlowFieldCellOpen(cells, origin, CurrentArrayIndex() + 1, columns, cellSize) && AbsoluteValue(YOf(ArrayElement()) -
+        YOf(cells[CurrentArrayIndex() + 1])) <= maxClimb && IsInLineOfSight(ArrayElement() + Vector(0, 1, 0), cells[CurrentArrayIndex() + 1] + Vector(0, 1, 0),
+        BarrierLOS.NoBarriersBlock) ? 1 : 0);
+    Wait(0.016, WaitBehavior.IgnoreCondition);
+    linkUp = MappedArray(cells, RowOfCell(CurrentArrayIndex(), columns) < rows - 1 && IsFlowFieldCellOpen(cells, origin, CurrentArrayIndex(), columns, cellSize) &&
+        IsFlowFieldCellOpen(cells, origin, CurrentArrayIndex() + columns, columns, cellSize) && AbsoluteValue(YOf(ArrayElement()) - YOf(cells[CurrentArrayIndex() +
+        columns])) <= maxClimb && IsInLineOfSight(ArrayElement() + Vector(0, 1, 0), cells[CurrentArrayIndex() + columns] + Vector(0, 1, 0),
+        BarrierLOS.NoBarriersBlock) ? 1 : 0);
+}
+// One spreading pass of the distance field: each cell takes one more than its best connected neighbour (999 = not reached yet).
+// BuildFlowField does many passes; call this one every tick to keep spreading a field a little at a time.
+void SpreadFlowField(ref Number[] distances, in Number[] linkRight, in Number[] linkUp, in Number columns)
+{
+    distances = MappedArray(distances, Min(ArrayElement(), 1 + Min(Min(linkRight[CurrentArrayIndex() - 1] ? distances[CurrentArrayIndex() - 1] : 999,
+        linkRight[CurrentArrayIndex()] ? distances[CurrentArrayIndex() + 1] : 999), Min(linkUp[CurrentArrayIndex() - columns] ? distances[CurrentArrayIndex() -
+        columns] : 999, linkUp[CurrentArrayIndex()] ? distances[CurrentArrayIndex() + columns] : 999))));
+}
+// Builds the distance field to goalCell: 0 there, and the number of steps to it everywhere it can be reached within passes steps.
+// counter is a loop variable of yours. Waits a frame every 8 passes, so call it from a rule that can wait.
+void BuildFlowField(ref Number[] distances, ref Number counter, in Number[] linkRight, in Number[] linkUp, in Number goalCell, in Number columns,
+    in Number passes = 60)
+{
+    distances = MappedArray(linkRight, CurrentArrayIndex() == goalCell ? 0 : 999);
+    for (counter = 0; counter < passes; counter++)
+    {
+        SpreadFlowField(distances, linkRight, linkUp, columns);
+        if (counter % 8 == 7)
+        {
+            Wait(0.016, WaitBehavior.IgnoreCondition);
+        }
+    }
+}
+// The neighbouring cell to step to from cell (the one closest to the goal), or cell itself at the goal or when cut off.
+Number FlowFieldNextCell(Number[] distances, Number[] linkRight, Number[] linkUp, Number cell, Number columns): FirstOf(SortedArray(FilteredArray([cell,
+    cell - 1, cell + 1, cell - columns, cell + columns], ArrayElement() == cell || (ArrayElement() == cell - 1 && linkRight[cell - 1]) || (ArrayElement() ==
+    cell + 1 && linkRight[cell]) || (ArrayElement() == cell - columns && linkUp[cell - columns]) || (ArrayElement() == cell + columns && linkUp[cell])),
+    distances[ArrayElement()]));
+// How many steps a spot is from the goal (999 = it can't get there).
+Number FlowFieldStepsAt(Number[] distances, Vector origin, Vector position, Number columns, Number rows, Number cellSize): distances[FlowFieldCellAt(origin,
+    position, columns, rows, cellSize)];
+// The flat direction to walk from position toward the goal (toward the ground spot of the next cell).
+Vector FlowFieldDirection(Vector[] cells, Number[] distances, Number[] linkRight, Number[] linkUp, Vector origin, Vector position, Number columns, Number rows,
+    Number cellSize): FlatDirectionTowards(position, cells[FlowFieldNextCell(distances, linkRight, linkUp, FlowFieldCellAt(origin, position, columns,
+    rows, cellSize), columns)]);
+// Walks a bot one step along the field and stops it at the goal (one order per call: call it every 0.25 seconds).
+void WalkFlowField(in Player bot, in Vector[] cells, in Number[] distances, in Number[] linkRight, in Number[] linkUp, in Vector origin, in Number columns,
+    in Number rows, in Number cellSize)
+{
+    StartThrottleInDirection(bot, FlowFieldDirection(cells, distances, linkRight, linkUp, origin, PositionOf(bot), columns, rows, cellSize),
+        FlowFieldStepsAt(distances, origin, PositionOf(bot), columns, rows, cellSize) > 0 ? 1 : 0, Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle,
+        ThrottleRev.None);
+}
+// Cuts a cell off from its neighbours (a wall or turret built on it); rebuild the distances afterwards.
+void BlockFlowFieldCell(ref Number[] linkRight, ref Number[] linkUp, in Number cell, in Number columns)
+{
+    linkRight[cell] = 0;
+    linkUp[cell] = 0;
+    if (ColumnOfCell(cell, columns) > 0)
+    {
+        linkRight[cell - 1] = 0;
+    }
+    if (cell >= columns)
+    {
+        linkUp[cell - columns] = 0;
+    }
+}

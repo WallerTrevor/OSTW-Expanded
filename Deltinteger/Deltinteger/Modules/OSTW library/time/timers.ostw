@@ -1,0 +1,150 @@
+import "../hud/text.ostw";
+
+// ============================================================================
+//  Timers: cooldowns, countdowns and stopwatches, each kept in one variable that holds a time. Declare one like any
+//  variable:
+//      playervar Cooldown dash;      if (EventPlayer().dash.IsReady) { ...  EventPlayer().dash.Start(4); }
+//      globalvar Timer round;        round.Start(90);    rule: "Round over" if (round.HasEnded) { ... }
+//      globalvar Stopwatch race;     race.Start();  ...  race.Stop();    SmallMessage(AllPlayers(), race.Text);
+//  Nothing runs while they count: each check compares the time kept with Total Time Elapsed. So each costs one
+//  variable and no actions until it is used, and the checks work as rule conditions (a rule whose condition is
+//  round.HasEnded runs when the round timer ends).
+//      Cooldown, ready again some seconds after it starts: Start, Add, Reset; IsReady, IsCoolingDown, Remaining,
+//          Charge(seconds).
+//      Timer, counts down and ends: Start, Stop, Resume, Add, Reset; IsRunning, IsStopped, HasEnded, Remaining, Text.
+//      Stopwatch, counts up: Start, Stop, Resume, Reset; IsRunning, Elapsed, Text.
+//  Each starts as 0: a cooldown ready, a timer stopped with no time left, a stopwatch stopped at 0. Arrays of them
+//  and class fields work too (playervar Cooldown[] abilities; abilities[2].Start(8);).
+// ============================================================================
+
+# Something that can't happen again for some seconds after it happens, such as an ability: Start(4) when it is used,
+# and IsReady says when it can be used again. It starts ready.
+struct Cooldown
+{
+    # The time it is ready again, as Total Time Elapsed counts it (0, or any time past: it is ready).
+    public Number ReadyAt;
+
+    # It is ready: never started, reset, or started more than its seconds ago.
+    public Boolean IsReady: TotalTimeElapsed() >= ReadyAt;
+    # It isn't ready yet: it was started less than its seconds ago.
+    public Boolean IsCoolingDown: TotalTimeElapsed() < ReadyAt;
+    # The seconds until it is ready (0 when it is).
+    public Number Remaining: Max(0, ReadyAt - TotalTimeElapsed());
+    # How far a cooldown started for this many seconds has come, from 0 (just started) to 1 (ready): for progress bars.
+    public Number Charge(in Number seconds): Max(0, 1 - Remaining / seconds);
+
+    # Starts it again: it is ready in this many seconds.
+    public ref void Start(in Number seconds)
+    {
+        ReadyAt = TotalTimeElapsed() + seconds;
+    }
+
+    # Adds seconds to the wait (a negative number takes them away, as cooldown reduction does). A ready cooldown
+    # starts again with that many seconds.
+    public ref void Add(in Number seconds)
+    {
+        ReadyAt = Max(ReadyAt, TotalTimeElapsed()) + seconds;
+    }
+
+    # Makes it ready now.
+    public ref void Reset()
+    {
+        ReadyAt = 0;
+    }
+}
+
+# A countdown: Start(90) and it counts down 90 seconds, then ends (HasEnded). It can be stopped and resumed, and
+# given or taken time. It starts stopped, with no time left.
+struct Timer
+{
+    # While it counts down and after it ends: the time it ends, as Total Time Elapsed counts it. While it is stopped:
+    # the seconds it has left, as a negative number. 0 when it was never started, or was reset.
+    public Number EndsAt;
+
+    # It is counting down.
+    public Boolean IsRunning: EndsAt > TotalTimeElapsed();
+    # It isn't counting down and hasn't ended: stopped, never started, or reset.
+    public Boolean IsStopped: EndsAt <= 0;
+    # It ran out of time. A rule with this condition runs each time the timer ends.
+    public Boolean HasEnded: EndsAt > 0 && EndsAt <= TotalTimeElapsed();
+    # The seconds it has left: going down while it runs, kept while it is stopped, 0 once it ended.
+    public Number Remaining: Max(0, EndsAt - TotalTimeElapsed()) - Min(0, EndsAt);
+    # The time it has left as a clock, "1:05", rounded up as countdowns are. It takes many more workshop elements
+    # than Remaining.
+    public String Text: CountdownText(Remaining);
+
+    # Starts it counting down from this many seconds (over again, if it was running).
+    public ref void Start(in Number seconds)
+    {
+        EndsAt = TotalTimeElapsed() + seconds;
+    }
+
+    # Stops it counting down. It keeps the time it has left, and Resume goes on from there.
+    public ref void Stop()
+    {
+        EndsAt = EndsAt > TotalTimeElapsed() ? TotalTimeElapsed() - EndsAt : EndsAt;
+    }
+
+    # Goes on counting down from the time it has left, after Stop.
+    public ref void Resume()
+    {
+        EndsAt = EndsAt < 0 ? TotalTimeElapsed() - EndsAt : EndsAt;
+    }
+
+    # Adds seconds to the time it has left, running or stopped (a negative number takes them away: taking all it has
+    # ends a running timer, and leaves a stopped one with none). An ended timer, or one never started, doesn't change.
+    public ref void Add(in Number seconds)
+    {
+        if (EndsAt > TotalTimeElapsed())
+            EndsAt = Max(EndsAt + seconds, TotalTimeElapsed());
+        else if (EndsAt < 0)
+            EndsAt = Min(EndsAt - seconds, 0);
+    }
+
+    # Stops it with no time left, as if it was never started.
+    public ref void Reset()
+    {
+        EndsAt = 0;
+    }
+}
+
+# Counts the seconds from Start: survival times, races, how long something took. It can be stopped and resumed, and
+# keeps the time it counted while stopped. It starts stopped, at 0.
+struct Stopwatch
+{
+    # While it counts: the time it started, as Total Time Elapsed counts it (moved on by the time it was stopped).
+    # While it is stopped: the seconds it counted, as a negative number. 0 when it was never started, or was reset.
+    public Number StartedAt;
+
+    # It is counting.
+    public Boolean IsRunning: StartedAt > 0;
+    # The seconds it has counted.
+    public Number Elapsed: StartedAt > 0 ? TotalTimeElapsed() - StartedAt : -StartedAt;
+    # The time it counted as a clock with tenths, "1:05.3". It takes many more workshop elements than Elapsed.
+    public String Text: StopwatchText(Elapsed);
+
+    # Starts counting from 0.
+    public ref void Start()
+    {
+        // At least a thousandth: 0 means stopped, and Total Time Elapsed is 0 at the very start of a game.
+        StartedAt = Max(TotalTimeElapsed(), 0.001);
+    }
+
+    # Stops counting. It keeps the time it counted, and Resume goes on from there.
+    public ref void Stop()
+    {
+        StartedAt = StartedAt > 0 ? Min(StartedAt - TotalTimeElapsed(), 0) : StartedAt;
+    }
+
+    # Goes on counting from the time it counted, after Stop.
+    public ref void Resume()
+    {
+        StartedAt = StartedAt <= 0 ? Max(TotalTimeElapsed() + StartedAt, 0.001) : StartedAt;
+    }
+
+    # Stops it at 0.
+    public ref void Reset()
+    {
+        StartedAt = 0;
+    }
+}

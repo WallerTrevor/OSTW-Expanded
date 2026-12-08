@@ -18,7 +18,15 @@ namespace Deltin.Deltinteger.Parse
                 _diagnostics.Error("Expected the globalvar/playervar attribute.", _nameRange);
 
             RejectVirtualIfNotMacro();
+
+            // A property has no tags; a macro has no variable to show or log, but can be a lobby setting (Tags.cs).
+            if (ComponentCollection.IsComponent<Properties.PropertyComponent>())
+                RejectAttributes(new TagIdentifier(TagKind.Setting, TagKind.Hud, TagKind.Inspect));
+            else if (ComponentCollection.IsComponent<MacroComponent>())
+                RejectAttributes(new TagIdentifier(TagKind.Hud, TagKind.Inspect));
         }
+
+        protected override bool AllowsTags => true;
 
         protected override void Apply()
         {

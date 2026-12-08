@@ -1,0 +1,42 @@
+import "../math/math.ostw";
+import "../arrays/arrays.ostw";
+
+// ============================================================================
+//  Bits: on/off flags and small numbers packed into one number, to save variables (the workshop has 128 of each kind).
+//  One number holds 24 bits safely (0 to 16,777,215): 24 flags, or for example 4 values of 0 to 63 (6 bits each)
+//  or 3 values of 0 to 255 (8 bits each). Bit 0 is the lowest. Macros only.
+// ============================================================================
+
+// 2 to the power of bit (bit 0 to 23).
+Number BitValue(Number bit): 2 ^ bit;
+// The bit is on.
+Boolean IsBitOn(Number value, Number bit): RoundDown(value / BitValue(bit)) % 2 == 1;
+// value with the bit on.
+Number WithBitOn(Number value, Number bit): IsBitOn(value, bit) ? value : value + BitValue(bit);
+// value with the bit off.
+Number WithBitOff(Number value, Number bit): IsBitOn(value, bit) ? value - BitValue(bit) : value;
+// value with the bit flipped.
+Number WithBitFlipped(Number value, Number bit): IsBitOn(value, bit) ? value - BitValue(bit) : value + BitValue(bit);
+// value with the bit on (on = true) or off.
+Number WithBit(Number value, Number bit, Boolean on): on ? WithBitOn(value, bit) : WithBitOff(value, bit);
+// How many of the lowest 24 bits are on.
+Number NumberOfBitsOn(Number value): CountOf(FilteredArray(IndexArray(24), IsBitOn(value, ArrayElement())));
+// The lowest count bits as true/false, bit 0 first.
+Boolean[] BitsToBooleans(Number value, Number count = 24): MappedArray(IndexArray(count), IsBitOn(value, ArrayElement()));
+// A number from up to 16 true/false flags (the first is bit 0).
+Number BitsFromBooleans(Any[] flags): (flags[0] ? 1 : 0) + (flags[1] ? 2 : 0) + (flags[2] ? 4 : 0) + (flags[3] ? 8 : 0) + (flags[4] ? 16 : 0) +
+    (flags[5] ? 32 : 0) + (flags[6] ? 64 : 0) + (flags[7] ? 128 : 0) + (flags[8] ? 256 : 0) + (flags[9] ? 512 : 0) + (flags[10] ? 1024 : 0) +
+    (flags[11] ? 2048 : 0) + (flags[12] ? 4096 : 0) + (flags[13] ? 8192 : 0) + (flags[14] ? 16384 : 0) + (flags[15] ? 32768 : 0);
+
+// ---------- Packed fields ----------
+
+// Field number field of packed, each field bitsPerField bits wide (field 0 is the lowest).
+Number BitField(Number packed, Number field, Number bitsPerField): RoundDown(packed / BitValue(field * bitsPerField)) % BitValue(bitsPerField);
+// packed with one field changed to value (0 up to 2 ^ bitsPerField - 1).
+Number WithBitField(Number packed, Number field, Number bitsPerField, Number value): packed + (value - BitField(packed, field, bitsPerField)) *
+    BitValue(field * bitsPerField);
+// Up to 6 small numbers packed into one (keep fields times bitsPerField at 24 or less).
+Number PackedNumbers(Number[] values, Number bitsPerField): values[0] + values[1] * BitValue(bitsPerField) + values[2] * BitValue(2 * bitsPerField) +
+    values[3] * BitValue(3 * bitsPerField) + values[4] * BitValue(4 * bitsPerField) + values[5] * BitValue(5 * bitsPerField);
+// The first count fields back as an array.
+Number[] UnpackedNumbers(Number packed, Number count, Number bitsPerField): MappedArray(IndexArray(count), BitField(packed, ArrayElement(), bitsPerField));

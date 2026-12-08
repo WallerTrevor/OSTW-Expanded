@@ -14,6 +14,9 @@ namespace Deltin.Deltinteger.Parse
         public List<IElementProvider> DeclaredElements { get; } = new List<IElementProvider>();
         public IConstructorProvider<Constructor>[] Constructors { get; private set; }
         public ParsedMetaComment Doc { get; }
+        /// <summary>The interfaces it says it implements (class Zombie : Enemy, Damageable), read with its meta.</summary>
+        public List<Interfaces.ImplementedInterface> Interfaces { get; } = new List<Interfaces.ImplementedInterface>();
+        public ScriptFile Script => _parseInfo.Script;
 
         readonly ValueSolveSource _onReady = new ValueSolveSource();
 
@@ -64,20 +67,36 @@ namespace Deltin.Deltinteger.Parse
                 _operationalObjectScope.AddType(new GenericCodeTypeInitializer(type));
             }
 
-            // Get the type being extended.
-            // This is an array for future interface support.
-            if (_typeContext.Inheriting.Count > 0)
+            // The class it extends (one at most) and the interfaces it implements, in any order.
+            bool extendsAClass = false;
+            foreach (var inheritContext in _typeContext.Inheriting)
             {
-                var inheritContext = _typeContext.Inheriting[0];
-
                 // Get the type being inherited.
                 var inheriting = TypeFromContext.GetCodeTypeFromContext(_parseInfo, _operationalStaticScope, inheritContext);
 
                 // GetCodeType will return null if the type is not found.
-                if (inheriting != null)
+                if (inheriting == null)
+                    continue;
+
+                // Only the name: a link wider than the name ("Box<String>") cannot be renamed.
+                var nameRange = inheritContext.GenericToken.GetRange(inheritContext.Range);
+                inheriting.Call(_parseInfo, nameRange);
+
+                if (inheriting is Interfaces.InterfaceType interfaceType)
                 {
-                    inheriting.Call(_parseInfo, inheritContext.Range);
-                    TryToExtend(inheriting, inheritContext.GenericToken.GetRange(inheritContext.Range));
+                    if (GenericTypes.Length > 0)
+                        _parseInfo.Script.Diagnostics.Error($"{Name} has type arguments, so it can't implement an interface", nameRange);
+                    else if (Interfaces.Any(implemented => implemented.Type == interfaceType))
+                        _parseInfo.Script.Diagnostics.Error($"{Name} already implements {interfaceType.Name}", nameRange);
+                    else
+                        Interfaces.Add(new(interfaceType, nameRange));
+                }
+                else if (extendsAClass)
+                    _parseInfo.Script.Diagnostics.Error($"A class can extend only one class: {Name} already extends {Extends?.Name ?? "a class"}, and the other types after ':' must be interfaces", nameRange);
+                else
+                {
+                    extendsAClass = true;
+                    TryToExtend(inheriting, nameRange);
                 }
             }
 
@@ -129,7 +148,7 @@ namespace Deltin.Deltinteger.Parse
             // Make sure the type is a class.
             if (type is not ClassType classType)
             {
-                _parseInfo.Script.Diagnostics.Error("'" + type.Name + "' is not a class", range);
+                _parseInfo.Script.Diagnostics.Error("'" + type.Name + "' is not a class or an interface", range);
                 return;
             }
 

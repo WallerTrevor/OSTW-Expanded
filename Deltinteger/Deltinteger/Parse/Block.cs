@@ -14,6 +14,9 @@ namespace Deltin.Deltinteger.Parse
 
         public BlockAction(ParseInfo parseInfo, Scope scope, Block blockContext)
         {
+            // What is known not to be null, statement after statement (NullSafety.cs).
+            if (parseInfo.NullFlow is null)
+                parseInfo = parseInfo.SetNullFlow(new NullFlow());
             this.parseInfo = parseInfo;
             context = blockContext;
             var blockScope = scope.Child();

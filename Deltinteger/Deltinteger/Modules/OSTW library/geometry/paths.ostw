@@ -1,0 +1,82 @@
+import "../vectors/vectors.ostw";
+import "../time/time.ostw";
+
+// ============================================================================
+//  Paths: curves, arcs, circles, formations and rails (payload tracks, flight paths).
+//  Macros, plus one method that needs your own variables passed in (ref).
+//  t / progress go from 0 (start) to 1 (end). Pair them with TimeProgress(startTime, duration) from time.ostw.
+// ============================================================================
+
+// ---------- Curves ----------
+
+// A point on a curved flight path from -> to:
+//   bulge   = how far it swings to the side (negative = other side)
+//   wiggles = how many side-to-side swings (1 = one arc, 3 = zigzag)
+//   loopSize = a loop-the-loop that size in the middle (0 = none)
+Vector PointOnCurvedPath(Vector from, Vector to, Number t, Number bulge, Number wiggles = 1, Number loopSize = 0): from + (to - from) * t +
+    RightOf(to - from) * (SineFromDegrees(t * 180 * wiggles) * bulge + (1 - CosineFromDegrees(t * 360)) * loopSize) +
+    Normalize(FlatVector(to - from)) * SineFromDegrees(t * 360) * loopSize;
+// A jump arc from -> to that peaks height meters above the straight line (lobbed grenades, hops).
+Vector PointOnArc(Vector from, Vector to, Number height, Number t): from + (to - from) * t + Up() * (4 * height * t * (1 - t));
+// A smooth curve from -> to that bends toward control.
+Vector PointOnBezier(Vector from, Vector control, Vector to, Number t): from * Square(1 - t) + control * (2 * (1 - t) * t) + to * Square(t);
+// A smooth curve from -> to bent by two controls.
+Vector PointOnCubicBezier(Vector from, Vector control1, Vector control2, Vector to, Number t): from * Cube(1 - t) + control1 * (3 * Square(1 - t) * t) +
+    control2 * (3 * (1 - t) * Square(t)) + to * Cube(t);
+
+// ---------- Circles and formations ----------
+
+// The spot on a flat circle at a compass angle.
+Vector PointOnCircle(Vector center, Number radius, Number degrees): center + DirectionFromAngles(degrees, 0) * radius;
+// A spot going around a circle once every secondsPerLap (orbiting pickups, patrolling bots).
+Vector PointOnOrbit(Vector center, Number radius, Number secondsPerLap, Number offsetDegrees = 0): PointOnCircle(center, radius,
+    TotalTimeElapsed() * 360 / secondsPerLap + offsetDegrees);
+// Spot number index of count, evenly spread around a circle (spawns, pickups, bot rings).
+Vector SpotSpreadAround(Vector center, Number index, Number count, Number radius): PointOnCircle(center, radius, index * 360 / count);
+// Spot number index in a grid with columns per row, spacing apart, centered on center (enemy formations, seats).
+Vector SpotInGrid(Vector center, Number index, Number columns, Number spacing): center + Vector((index % columns - (columns - 1) / 2) * spacing, 0,
+    RoundDown(index / columns) * spacing);
+// A side-to-side sway along axis, amount meters each way (formations, floating platforms).
+Vector SwayOffset(Vector axis, Number amount, Number secondsPerCycle = 6): axis * SineWave(secondsPerCycle) * amount;
+
+// ---------- Rails (a list of points the thing moves along, like a payload) ----------
+// points:    [start, corner, corner, ..., end]
+// distances: the distance along the rail at each point, [0, ...]. Build it once with BuildRailDistances.
+// distance:  how far along the rail you are (chase it with ChaseVariableAtRate for smooth movement).
+
+// Which segment of the rail distance is on (0 = between the first and second point).
+Number RailSegmentAt(Number[] distances, Number distance): Clamp(CountOf(FilteredArray(distances, ArrayElement() <= distance)) - 1, 0, CountOf(distances) - 2);
+// The spot distance meters along the rail.
+Vector PointOnRail(Vector[] points, Number[] distances, Number distance): points[RailSegmentAt(distances, distance)] +
+    DirectionTowards(points[RailSegmentAt(distances, distance)], points[RailSegmentAt(distances, distance) + 1]) * (distance - distances[RailSegmentAt(distances, distance)]);
+// The direction the rail is heading at distance.
+Vector RailDirectionAt(Vector[] points, Number[] distances, Number distance): DirectionTowards(points[RailSegmentAt(distances, distance)],
+    points[RailSegmentAt(distances, distance) + 1]);
+// The rail's total length.
+Number RailLength(Number[] distances): LastOf(distances);
+// How far along the rail, 0 to 1.
+Number RailProgressAt(Number[] distances, Number distance): Clamp01(distance / LastOf(distances));
+
+// Fills distances for a rail. Pass your own variables: the array to fill and a spare number to count with.
+//   BuildRailDistances(myRailDistances, myLoopCounter, myRailPoints);
+void BuildRailDistances(ref Number[] distances, ref Number counter, in Vector[] points)
+{
+    distances = [0];
+    for (counter = 1; CountOf(points); 1)
+    {
+        distances = Append(distances, distances[counter - 1] + DistanceBetween(points[counter - 1], points[counter]));
+    }
+}
+
+// ---------- Moving back and forth ----------
+
+// A spot moving from one end to the other, then starting over (conveyor belts, traffic lanes to dodge).
+// offset (0 to 1) spaces out several objects on the same lane.
+Vector PointOnLoopingLine(Vector from, Vector to, Number secondsPerTrip, Number offset = 0): LerpVector(from, to,
+    PositiveModulo(TotalTimeElapsed() / secondsPerTrip + offset, 1));
+// A spot sliding back and forth between two ends (moving platforms, patrols).
+Vector PointGoingBackAndForth(Vector from, Vector to, Number secondsPerTrip, Number offset = 0): LerpVector(from, to,
+    PingPong(TotalTimeElapsed() / secondsPerTrip + offset, 1));
+// The same, easing in and out at each end (smoother platforms and elevators).
+Vector PointEasingBackAndForth(Vector from, Vector to, Number secondsPerTrip, Number offset = 0): LerpVector(from, to,
+    EaseInOut(PingPong(TotalTimeElapsed() / secondsPerTrip + offset, 1)));

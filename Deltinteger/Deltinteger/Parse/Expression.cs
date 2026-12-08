@@ -17,11 +17,14 @@ namespace Deltin.Deltinteger.Parse
     public class NumberAction : IExpression
     {
         public double Value { get; }
+        /// <summary>Written with a point, as 1.0 (Tags.cs).</summary>
+        public bool HasDecimalPoint { get; }
         private readonly CodeType _type;
 
         public NumberAction(ParseInfo parseInfo, NumberExpression numberContext)
         {
             Value = numberContext.Value;
+            HasDecimalPoint = numberContext.HasDecimalPoint;
             _type = parseInfo.TranslateInfo.Types.Number();
         }
 
@@ -172,6 +175,8 @@ namespace Deltin.Deltinteger.Parse
     public class UnaryOperatorAction : IExpression
     {
         public IExpression Value { get; }
+        /// <summary>"!" or "-".</summary>
+        public string Operator { get; }
         private readonly IUnaryTypeOperation _operation;
         private readonly CodeType _type;
 
@@ -180,6 +185,7 @@ namespace Deltin.Deltinteger.Parse
             Value = parseInfo.GetExpression(scope, expression.Value);
 
             string op = expression.Operator.Text;
+            Operator = op;
             _operation = Value?.Type()?.Operations.GetOperation(UnaryTypeOperation.OperatorFromString(op)) ?? GetDefaultOperation(op, parseInfo.TranslateInfo.Types);
             _type = _operation.ReturnType ?? parseInfo.TranslateInfo.Types.Unknown();
         }
@@ -214,8 +220,11 @@ namespace Deltin.Deltinteger.Parse
             this.parseInfo = parseInfo;
 
             Condition = parseInfo.GetExpression(scope, ternaryContext.Condition);
-            Consequent = parseInfo.GetExpression(scope, ternaryContext.Consequent);
-            Alternative = parseInfo.GetExpression(scope, ternaryContext.Alternative);
+            // Each branch knows what the condition checks (NullSafety.cs).
+            var (whenTrue, whenFalse) = NullSafety.Checks(Condition);
+            var flow = parseInfo.NullFlow ?? new NullFlow();
+            Consequent = parseInfo.SetNullFlow(flow.Branch(whenTrue)).GetExpression(scope, ternaryContext.Consequent);
+            Alternative = parseInfo.SetNullFlow(flow.Branch(whenFalse)).GetExpression(scope, ternaryContext.Alternative);
 
             var consequentType = Consequent.Type();
             var alternativeType = Alternative.Type();

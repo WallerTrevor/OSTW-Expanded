@@ -1,0 +1,262 @@
+import "../vectors/vectors.ostw";
+import "../projectiles/ballistics.ostw";
+import "../players/players.ostw";
+import "../math/random.ostw";
+
+// ============================================================================
+//  Bots: walking without pathfinding (wall, drop and low-wall checks), ray casts from the eyes to jump over things
+//  and to keep strafing bots off ledges, aiming, strafing, spawning and removing dummy bots.
+//  Macros check the world; methods give orders. No variables (StrafeBotSafely takes one of yours). The lobby fits up to 23 dummy bots.
+//
+//  Walking in a straight line but hopping over low things and stopping at ledges, every 0.2 seconds:
+//      WalkBotSafely(EventPlayer(), goal);
+//  or keep your own walking and add:  JumpBotIfNeeded(EventPlayer(), BotMoveDirection(EventPlayer()));
+//  Strafing in a fight without falling off the map (strafeSide is a player variable of yours), every 0.25 seconds:
+//      StrafeBotSafely(strafeSide, EventPlayer(), target);
+// ============================================================================
+
+// ---------- Looking at the world ----------
+
+// Nothing in the way for distance meters in direction, at height above the bot's feet (0.6 = knees, 1.9 = above the head).
+Boolean IsBotPathClear(Player bot, Vector direction, Number height = 0.6, Number distance = 2.5): DistanceBetween(PositionOf(bot) + Vector(0, height, 0),
+    RayCastHitPosition(PositionOf(bot) + Vector(0, height, 0), PositionOf(bot) + Vector(0, height, 0) + direction * distance, null, AllPlayers(Team.All), false)) > distance - 0.1;
+// There's floor 2 meters ahead in direction, not a drop deeper than maxDrop.
+Boolean HasFloorAhead(Player bot, Vector direction, Number maxDrop = 2.5): YOf(RayCastHitPosition(PositionOf(bot) + direction * 2 + Vector(0, 1, 0),
+    PositionOf(bot) + direction * 2 - Vector(0, maxDrop + 1, 0), null, AllPlayers(Team.All), false)) > YOf(PositionOf(bot)) - maxDrop;
+// Clear and with floor: safe to walk that way.
+Boolean IsSafeAhead(Player bot, Vector direction): IsBotPathClear(bot, direction) && HasFloorAhead(bot, direction);
+// A low wall it can jump over: blocked at the knees but clear above the head.
+Boolean CanHopOver(Player bot, Vector direction): !IsBotPathClear(bot, direction, 0.6) && IsBotPathClear(bot, direction, 1.9);
+// The first safe way to walk: straight, then 45 and 90 degrees to one side, then the other side. 0 if boxed in.
+// side is 1 or -1 (which side it tries first); flip it when the bot gets stuck so it tries the other way round.
+Vector BotSteerDirection(Player bot, Vector direction, Number side = 1): FirstOf(FilteredArray([direction, TurnedFlatDirection(direction, 45 * side), TurnedFlatDirection(direction, 90 * side),
+    TurnedFlatDirection(direction, -45 * side), TurnedFlatDirection(direction, -90 * side)], IsSafeAhead(bot, ArrayElement())));
+
+// ---------- Ray casts: jumping over things and staying off ledges ----------
+// The rays ignore players. Heights are meters above the bot's feet, and only the flat part of a direction counts.
+// The default heights and angles are starting points, not tested in game yet: tune them if bots jump too much or too little.
+
+// How high the bot's eyes are above its feet (about 1.5 to 1.9 meters, depending on the hero; less while crouching).
+Number EyeHeightOf(Player bot): YOf(EyePosition(bot)) - YOf(PositionOf(bot));
+// The flat direction the bot is trying to walk, from its throttle (a zero vector when it isn't walking). Better than its facing for
+// these checks, since bots often look at a target while they walk somewhere else. If you know where you sent the bot, passing
+// that direction (in a variable) instead is cheaper.
+Vector BotMoveDirection(Player bot): Normalize(FlatVector(WorldVectorOf(ThrottleOf(bot), bot, LocalVector.Rotation)));
+// How far the bot can go in direction before something is in the way, at height above its feet (maxDistance when nothing is).
+Number ClearDistanceAhead(Player bot, Vector direction, Number height = 0.7, Number maxDistance = 10): DistanceBetween(PositionOf(bot) + Vector(0, height, 0),
+    RayCastHitPosition(PositionOf(bot) + Vector(0, height, 0), PositionOf(bot) + Vector(0, height, 0) + Normalize(FlatVector(direction)) * maxDistance, null,
+    AllPlayers(Team.All), false));
+// There's room to jump: nothing within headroom meters straight above the bot's eyes.
+Boolean HasHeadroom(Player bot, Number headroom = 1.2): DistanceBetween(EyePosition(bot), RayCastHitPosition(EyePosition(bot), EyePosition(bot) +
+    Vector(0, headroom, 0), null, AllPlayers(Team.All), false)) > headroom - 0.05;
+// Nothing solid between the bot's eyes and a spot (goals, pickups, where it heard a shot).
+Boolean CanSeeSpot(Player bot, Vector spot): IsInLineOfSight(EyePosition(bot), spot, BarrierLOS.NoBarriersBlock);
+// How tall whatever is at a spot is, measured from the bot's feet: a ray dropped straight down from eye height onto it.
+// About 0 on flat floor, negative over a hole.
+Number TopHeightAt(Player bot, Vector spot): YOf(RayCastHitPosition(VectorWithY(spot, YOf(EyePosition(bot))), VectorWithY(spot, YOf(PositionOf(bot)) - 1),
+    null, AllPlayers(Team.All), false)) - YOf(PositionOf(bot));
+
+// The spot the eye ray aims at: distance meters ahead in direction, height above the bot's feet (knee height by default).
+Vector EyeRayTarget(Player bot, Vector direction, Number distance = 1.5, Number height = 0.5): PositionOf(bot) + Normalize(FlatVector(direction)) * distance +
+    Vector(0, height, 0);
+// Where a ray from the bot's eyes down to that spot first hits something (the spot itself when nothing is in the way).
+Vector EyeRayHit(Player bot, Vector direction, Number distance = 1.5, Number height = 0.5): RayCastHitPosition(EyePosition(bot),
+    EyeRayTarget(bot, direction, distance, height), null, AllPlayers(Team.All), false);
+// Something is in front of the bot: the eye ray stopped short of its spot.
+Boolean IsEyeRayBlocked(Player bot, Vector direction, Number distance = 1.5, Number height = 0.5): DistanceBetween(EyeRayHit(bot, direction, distance,
+    height), EyeRayTarget(bot, direction, distance, height)) > 0.1;
+// How tall the thing the eye ray hit is, from the bot's feet: where the ray touched it, or the top that a ray dropped onto it
+// just past that point finds, whichever is higher. When nothing is in the way, the floor's height at the ray's spot (about 0).
+Number ObstacleHeight(Player bot, Vector direction, Number distance = 1.5, Number height = 0.5): IsEyeRayBlocked(bot, direction, distance, height) ?
+    Max(YOf(EyeRayHit(bot, direction, distance, height)) - YOf(PositionOf(bot)), TopHeightAt(bot, EyeRayHit(bot, direction, distance, height) +
+    Normalize(FlatVector(direction)) * 0.1)) : TopHeightAt(bot, EyeRayTarget(bot, direction, distance, height));
+// It should jump now to get over something in direction: the eye ray (or, for something right against the bot, a knee-high ray)
+// finds a thing taller than a step (minHeight) but low enough to jump onto (maxHeight), and nothing blocks the way at eye height,
+// so it isn't a wall. For a walking bot pass BotMoveDirection(bot).
+Boolean ShouldJump(Player bot, Vector direction, Number distance = 1.5, Number minHeight = 0.4, Number maxHeight = 1.2):
+    ClearDistanceAhead(bot, direction, EyeHeightOf(bot), distance + 0.3) > distance + 0.2 && ((IsEyeRayBlocked(bot, direction, distance) &&
+    AbsoluteValue(ObstacleHeight(bot, direction, distance) - (minHeight + maxHeight) / 2) <= (maxHeight - minHeight) / 2) ||
+    (ClearDistanceAhead(bot, direction, 0.5, 0.8) < 0.75 && AbsoluteValue(TopHeightAt(bot, PositionOf(bot) + Normalize(FlatVector(direction)) *
+    (ClearDistanceAhead(bot, direction, 0.5, 0.8) + 0.1)) - (minHeight + maxHeight) / 2) <= (maxHeight - minHeight) / 2));
+
+// The direction of a ray tipped degreesDown below level toward direction (45 = halfway between straight ahead and straight down).
+Vector DownRayDirection(Vector direction, Number degreesDown = 45): Normalize(FlatVector(direction)) * CosineFromDegrees(degreesDown) -
+    Vector(0, SineFromDegrees(degreesDown), 0);
+// Where that ray from the bot's eyes ends: just long enough to reach floor maxDrop below the bot's feet. At 45 degrees it meets
+// flat floor about one eye height (1.6 m) away; a smaller angle looks farther ahead, a bigger one closer.
+Vector DownRayEnd(Player bot, Vector direction, Number degreesDown = 45, Number maxDrop = 1.5): EyePosition(bot) + DownRayDirection(direction,
+    degreesDown) * ((EyeHeightOf(bot) + maxDrop) / SineFromDegrees(degreesDown));
+// Where the ray lands (its end, when it finds nothing).
+Vector DownRayHit(Player bot, Vector direction, Number degreesDown = 45, Number maxDrop = 1.5): RayCastHitPosition(EyePosition(bot), DownRayEnd(bot,
+    direction, degreesDown, maxDrop), null, AllPlayers(Team.All), false);
+// There's ground to stand on that way: the ray from the eyes, tipped degreesDown, lands on floor no more than maxDrop below the bot's
+// feet (a step or curb face counts; a wall or a steep slope doesn't). False at ledges, pits and the edges of the map.
+Boolean HasGroundAhead(Player bot, Vector direction, Number degreesDown = 45, Number maxDrop = 1.5): DistanceBetween(DownRayHit(bot, direction,
+    degreesDown, maxDrop), DownRayEnd(bot, direction, degreesDown, maxDrop)) > 0.05 && (YOf(RayCastHitNormal(EyePosition(bot), DownRayEnd(bot,
+    direction, degreesDown, maxDrop), null, AllPlayers(Team.All), false)) > 0.6 || AbsoluteValue(YOf(DownRayHit(bot, direction, degreesDown, maxDrop)) -
+    YOf(PositionOf(bot)) - 0.15) <= 0.35);
+// How far the ground drops that way, from the bot's feet down to where the ray lands (negative when it rises, like stairs going up;
+// maxDrop when there's no ground in reach).
+Number DropAhead(Player bot, Vector direction, Number degreesDown = 45, Number maxDrop = 1.5): YOf(PositionOf(bot)) - YOf(DownRayHit(bot, direction,
+    degreesDown, maxDrop));
+// The bot is walking toward a ledge right now: no ground where its throttle is taking it.
+Boolean IsAtLedge(Player bot, Number maxDrop = 1.5): DistanceBetween(Vector(0, 0, 0), ThrottleOf(bot)) > 0.1 && !HasGroundAhead(bot, BotMoveDirection(bot), 45, maxDrop);
+// Nothing under the bot for depth meters: it's over a pit or off the map (check it while it's in the air, to steer back or use a
+// movement ability).
+Boolean IsOverPit(Player bot, Number depth = 8): DistanceBetween(PositionOf(bot), RayCastHitPosition(PositionOf(bot) + Vector(0, 0.2, 0), PositionOf(bot) -
+    Vector(0, depth, 0), null, AllPlayers(Team.All), false)) > depth - 0.1;
+// Safe to move that way: no wall within 2 meters at knee height, and ground where it's going (the eye ray tipped degreesDown).
+Boolean IsSafeToMove(Player bot, Vector direction, Number degreesDown = 45, Number maxDrop = 1.5): ClearDistanceAhead(bot, direction, 0.7, 2) > 1.9 &&
+    HasGroundAhead(bot, direction, degreesDown, maxDrop);
+// A flat strafe direction around target: to the bot's right (side 1) or left (side -1), with forward mixed in
+// (1 = closing in, -1 = backing off, 0 = straight sideways).
+Vector StrafeVector(Player bot, Player target, Number side, Number forward = 0): Normalize(RightOf(FlatDirectionTowards(PositionOf(bot),
+    PositionOf(target))) * side + FlatDirectionTowards(PositionOf(bot), PositionOf(target)) * forward);
+// Which way to strafe: side (1 = right, -1 = left) when that way is safe, else the other way when that one is, else 0 (hold still
+// rather than fall).
+Number SafeStrafeSide(Player bot, Player target, Number side = 1, Number forward = 0): IsSafeToMove(bot, StrafeVector(bot, target, side, forward)) ?
+    side : (IsSafeToMove(bot, StrafeVector(bot, target, side * -1, forward)) ? side * -1 : 0);
+
+// ---------- Fighting ----------
+
+// The target is alive and nothing solid is between their eyes.
+Boolean CanSeePlayer(Player bot, Player target): IsAlive(target) && IsInLineOfSight(EyePosition(bot), EyePosition(target), BarrierLOS.NoBarriersBlock);
+// Where to aim at target: their head, led for projectiles (speed 0 = hitscan) and raised for gravity drop.
+Vector BotAimPoint(Player bot, Player target, Number projectileSpeed = 0, Number gravity = 0): projectileSpeed <= 0 ? EyePosition(target) :
+    LeadAimPointWithDrop(target, EyePosition(bot), projectileSpeed, gravity);
+// The facing direction for that aim.
+Vector BotAimDirection(Player bot, Player target, Number projectileSpeed = 0, Number gravity = 0): DirectionTowards(EyePosition(bot),
+    BotAimPoint(bot, target, projectileSpeed, gravity));
+// Sideways to the target, flipping every secondsPerSwitch (each bot flips at its own time), to strafe while fighting.
+Vector StrafeDirection(Player bot, Player target, Number secondsPerSwitch = 1.2): RightOf(DirectionTowards(PositionOf(bot), PositionOf(target))) *
+    (RoundToInteger(TotalTimeElapsed() / secondsPerSwitch + SlotOf(bot) * 0.37, Rounding.Down) % 2 == 0 ? 1 : -1);
+// True while the lobby has room for another dummy bot.
+Boolean HasRoomForBot(Number cap = 23): NumberOfBotsOn() < cap;
+
+// ---------- Orders ----------
+
+// Spawns a dummy bot in the first free slot. Use LastCreatedEntity() right after to get it.
+void SpawnBot(in Hero hero, in Team team, in Vector position, in Vector facing = Forward())
+{
+    CreateDummyBot(hero, team, -1, position, facing);
+}
+
+// Removes a dummy bot.
+void RemoveBot(in Player bot)
+{
+    DestroyDummyBot(TeamOf(bot), SlotOf(bot));
+}
+
+// Keeps the bot turned toward a spot (re-aims as the spot moves).
+void TurnBotToward(in Player bot, in Vector position, in Number turnRate = 360)
+{
+    StartFacing(bot, DirectionTowards(EyePosition(bot), UpdateEveryFrame(position)), turnRate, Relative.ToWorld, FacingRev.DirectionAndTurnRate);
+}
+
+// Keeps the bot aimed at a player, leading and arcing for projectiles (Hanzo arrows: speed 110, gravity 9.8).
+void AimBotAt(in Player bot, in Player target, in Number projectileSpeed = 0, in Number gravity = 0, in Number turnRate = 360)
+{
+    StartFacing(bot, BotAimDirection(bot, target, projectileSpeed, gravity), turnRate, Relative.ToWorld, FacingRev.DirectionAndTurnRate);
+}
+
+// Keeps the bot walking in a world direction. speed is 0 to 1.
+void WalkBot(in Player bot, in Vector direction, in Number speed = 1)
+{
+    StartThrottleInDirection(bot, direction, speed, Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle, ThrottleRev.DirectionAndMagnitude);
+}
+
+// Keeps the bot walking straight to a spot, stopping within stopDistance (no pathfinding: open areas only).
+void WalkBotTo(in Player bot, in Vector position, in Number stopDistance = 1)
+{
+    StartThrottleInDirection(bot, FlatDirectionTowards(PositionOf(bot), position), FlatDistanceBetween(PositionOf(bot), position) > stopDistance ? 1 : 0,
+        Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle, ThrottleRev.DirectionAndMagnitude);
+}
+
+// Stops walking and turning.
+void StopBot(in Player bot)
+{
+    StopThrottleInDirection(bot);
+    StopFacing(bot);
+}
+
+// Holds a button for seconds (charging a bow, holding a shield). Waits, so call it in a rule that can wait.
+void HoldBotButton(in Player bot, in Button button, in Number seconds)
+{
+    StartHoldingButton(bot, button);
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    StopHoldingButton(bot, button);
+}
+
+// Jumps if a low wall is in the way of direction.
+void HopBotIfBlocked(in Player bot, in Vector direction)
+{
+    if (IsOnGround(bot) && CanHopOver(bot, direction))
+    {
+        PressButton(bot, Button.Jump);
+    }
+}
+
+// Jumps when something it can get over is in the way (ShouldJump) and there's room above its head, so even a bot walking in a
+// straight line hops over low walls and boxes. For a walking bot pass BotMoveDirection(bot). One check per call: call it every
+// 0.1 to 0.25 seconds while the bot walks.
+void JumpBotIfNeeded(in Player bot, in Vector direction, in Number distance = 1.5, in Number maxHeight = 1.2)
+{
+    if (IsOnGround(bot) && HasHeadroom(bot) && ShouldJump(bot, direction, distance, 0.4, maxHeight))
+    {
+        PressButton(bot, Button.Jump);
+    }
+}
+
+// Walks straight toward a spot (no pathfinding), jumping over low things in the way and stopping at ledges instead of walking off
+// them (the eye ray tipped 45 degrees down finds no ground). One order per call: call it every 0.1 to 0.25 seconds.
+void WalkBotSafely(in Player bot, in Vector position, in Number stopDistance = 1, in Number maxDrop = 1.5)
+{
+    if (FlatDistanceBetween(PositionOf(bot), position) <= stopDistance)
+    {
+        StopThrottleInDirection(bot);
+    }
+    else if (ShouldJump(bot, FlatDirectionTowards(PositionOf(bot), position)))
+    {
+        // Something to hop over: keep walking and jump (the ground ray would see its side as a wall).
+        StartThrottleInDirection(bot, FlatDirectionTowards(PositionOf(bot), position), 1, Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle,
+            ThrottleRev.None);
+        if (IsOnGround(bot) && HasHeadroom(bot))
+        {
+            PressButton(bot, Button.Jump);
+        }
+    }
+    else if (HasGroundAhead(bot, FlatDirectionTowards(PositionOf(bot), position), 45, maxDrop))
+    {
+        StartThrottleInDirection(bot, FlatDirectionTowards(PositionOf(bot), position), 1, Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle,
+            ThrottleRev.None);
+    }
+    else
+    {
+        StopThrottleInDirection(bot);
+    }
+}
+
+// Strafes around target like a player dodging, without walking off ledges (the way a strafing player would): keeps going toward side
+// (your variable: 1 = right, -1 = left), flips it now and then (flipChance percent per call) and whenever that way has a wall or
+// no ground under it (the eye ray tipped 45 degrees down), and holds still if neither way is safe. forward mixes in closing in (1)
+// or backing off (-1). One order per call: call it every 0.2 to 0.3 seconds while the bot fights.
+void StrafeBotSafely(ref Number side, in Player bot, in Player target, in Number forward = 0, in Number flipChance = 15)
+{
+    if (side == 0 || RandomChance(flipChance))
+    {
+        side = side == 0 ? 1 : side * -1;
+    }
+    if (!IsSafeToMove(bot, StrafeVector(bot, target, side, forward)))
+    {
+        side *= -1;
+    }
+    if (IsSafeToMove(bot, StrafeVector(bot, target, side, forward)))
+    {
+        StartThrottleInDirection(bot, StrafeVector(bot, target, side, forward), 1, Relative.ToWorld, ThrottleBehavior.ReplaceExistingThrottle,
+            ThrottleRev.None);
+    }
+    else
+    {
+        StopThrottleInDirection(bot);
+    }
+}

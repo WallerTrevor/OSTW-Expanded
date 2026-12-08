@@ -1,0 +1,38 @@
+// ============================================================================
+//  Feed: kill feed lines and announcements (first blood, eliminations with hero and ability icons).
+// ============================================================================
+
+// "[hero] Killer  >  [hero] Victim".
+String KillFeedText(Player killer, Player victim): <"<0>  >  <1>", <"<0> <1>", HeroIconString(HeroOf(killer)), killer>,
+    <"<0> <1>", HeroIconString(HeroOf(victim)), victim>>;
+// "[hero] Killer [ability] [hero] Victim" (use EventAbility() in a final blow rule for the ability).
+String KillFeedTextWithAbility(Player killer, Player victim, Button ability): <"<0> <1> <2>", <"<0> <1>", HeroIconString(HeroOf(killer)), killer>,
+    AbilityIconString(HeroOf(killer), ability), <"<0> <1>", HeroIconString(HeroOf(victim)), victim>>;
+// "Headshot!" or "" (use EventWasCriticalHit() in a damage rule).
+String HeadshotText(Boolean critical): critical ? "Headshot!" : "";
+
+// Tells everyone about a kill.
+void AnnounceKill(in Player killer, in Player victim)
+{
+    SmallMessage(AllPlayers(Team.All), KillFeedText(killer, victim));
+}
+
+// Shows the last kill at the top right for seconds. textId is a variable of yours. Waits.
+void ShowKillFeed(ref Any textId, in Player killer, in Player victim, in Number seconds = 4)
+{
+    CreateHudText(AllPlayers(Team.All), null, null, EvaluateOnce(KillFeedText(killer, victim)), Location.Right, -30, Color.White, Color.White, Color.White,
+        HudTextRev.VisibleTo, Spectators.DefaultVisibility);
+    textId = LastTextID();
+    Wait(seconds, WaitBehavior.IgnoreCondition);
+    DestroyHudText(textId);
+}
+
+// Announces first blood once per match. announced is a variable of yours.
+void AnnounceFirstBlood(ref Boolean announced, in Player killer)
+{
+    if (!announced)
+    {
+        announced = true;
+        BigMessage(AllPlayers(Team.All), <"<0> drew first blood!", killer>);
+    }
+}

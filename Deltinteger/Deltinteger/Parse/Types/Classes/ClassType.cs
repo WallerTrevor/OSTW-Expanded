@@ -249,6 +249,9 @@ namespace Deltin.Deltinteger.Parse
                         (!scopeable.IsInstance || instance) &&
                         // Make sure the element being added doesn't conflict with existing items.
                         // todo: this is ugly and I hate it.
+                        // Only the class's own members (in this scope) hide an inherited one. The scopes around the class
+                        // must not: they hold the workshop's functions, so an inherited field named Ammo or Damage would
+                        // be missing from the subclass, and the name inside its methods would be the workshop function.
                         SemanticsHelper.Conflicts(
                             scope,
                             new CheckConflict(
@@ -256,7 +259,8 @@ namespace Deltin.Deltinteger.Parse
                                 scopeable.Scopeable is not IMethod method ?
                                     null :
                                     method.Parameters.Select(p => p.GetCodeType(deltinScript)).ToArray()),
-                            deltinScript) == ScopeConflict.NoConflict)
+                            deltinScript,
+                            searchParents: false) == ScopeConflict.NoConflict)
                     {
                         scope.AddNative(scopeable.Scopeable);
                     }

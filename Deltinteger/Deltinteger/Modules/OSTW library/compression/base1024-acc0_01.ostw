@@ -1,0 +1,52 @@
+import "base1024.ostw";
+
+// ============================================================================
+//  Hundredths: 0.01 accuracy (the pathfinding node format).  Best for precise positions: parkour checkpoints, node graphs.
+//  Vectors: 6 characters each, 21 per string, -5242.88 to 5242.87 per axis.
+//  Numbers: 2 characters each, 64 per string, -5242.88 to 5242.87.
+//  Make the data with:  python3 encode_base1024.py 0.01 vectors "Vector(1, 2, 3), Vector(4, 5, 6)"
+//                  or:  python3 encode_base1024.py 0.01 numbers "1, 2.5, -3"
+//  table is your stored Base1024Table() variable (see base1024.ostw). index starts at 0.
+// ============================================================================
+
+// The vector at index.
+Vector HundredthVectorAt(String table, String[] data, Number index): Vector(
+    (Base1024Digit(table, data[RoundDown(index / 21)], index % 21 * 6 + 0) * 1024 + Base1024Digit(table, data[RoundDown(index / 21)], index % 21 * 6 + 1) - 524288) / 100,
+    (Base1024Digit(table, data[RoundDown(index / 21)], index % 21 * 6 + 2) * 1024 + Base1024Digit(table, data[RoundDown(index / 21)], index % 21 * 6 + 3) - 524288) / 100,
+    (Base1024Digit(table, data[RoundDown(index / 21)], index % 21 * 6 + 4) * 1024 + Base1024Digit(table, data[RoundDown(index / 21)], index % 21 * 6 + 5) - 524288) / 100);
+// How many vectors the data holds.
+Number NumberOfHundredthVectors(String[] data): Base1024ItemCount(data, 21, 6);
+
+// The number at index.
+Number HundredthNumberAt(String table, String[] data, Number index): (Base1024Pair(table, data[RoundDown(index / 64)], index % 64 * 2) - 524288) / 100;
+// How many numbers the data holds.
+Number NumberOfHundredthNumbers(String[] data): Base1024ItemCount(data, 64, 2);
+
+// Decodes every vector into output (a variable you own), using counter (another variable) for the loop.
+// Pauses a tick every 25 vectors so big data doesn't spike the server.
+void DecodeHundredthVectors(ref Vector[] output, ref Number counter, in String table, in String[] data)
+{
+    output = [];
+    for (counter = 0; NumberOfHundredthVectors(data); 1)
+    {
+        output[counter] = HundredthVectorAt(table, data, counter);
+        if (counter % 25 == 24)
+        {
+            MinWait();
+        }
+    }
+}
+
+// Decodes every number into output, the same way.
+void DecodeHundredthNumbers(ref Number[] output, ref Number counter, in String table, in String[] data)
+{
+    output = [];
+    for (counter = 0; NumberOfHundredthNumbers(data); 1)
+    {
+        output[counter] = HundredthNumberAt(table, data, counter);
+        if (counter % 25 == 24)
+        {
+            MinWait();
+        }
+    }
+}

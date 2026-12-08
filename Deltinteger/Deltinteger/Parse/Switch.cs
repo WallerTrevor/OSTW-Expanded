@@ -20,7 +20,14 @@ namespace Deltin.Deltinteger.Parse
             // Get the expression.
             Expression = parseInfo.GetExpression(scope, switchContext.Expression);
 
-            paths = GetSections(ResolveElements(parseInfo.SetBreaksAllowed(true), scope, switchContext));
+            var elements = ResolveElements(parseInfo.SetBreaksAllowed(true), scope, switchContext);
+            paths = GetSections(elements);
+
+            // A switch over one of the project's enums handles every member, unless it has a default (SwitchExpressions.cs).
+            SwitchCoverage.CheckStatement(parseInfo, Expression,
+                elements.Where(element => element.Type == SwitchElementType.Case).Select(element => element.Condition),
+                elements.Any(element => element.Type == SwitchElementType.Default),
+                switchContext.Expression?.Range ?? switchContext.Range);
             pathInfo = new PathInfo[paths.Length];
 
             for (int i = 0; i < pathInfo.Length; i++)
@@ -30,6 +37,9 @@ namespace Deltin.Deltinteger.Parse
         private SwitchElement[] ResolveElements(ParseInfo parseInfo, Scope scope, Switch switchContext)
         {
             List<SwitchElement> elements = new List<SwitchElement>();
+            // Each case's statements are a branch (NullSafety.cs).
+            var flow = parseInfo.NullFlow ?? new NullFlow();
+            NullFlow branch = null;
             bool inSection = false;
             bool caseError = false;
             bool gotDefault = false;
@@ -49,6 +59,12 @@ namespace Deltin.Deltinteger.Parse
                 // Don't throw the syntax error multiple times in one switch.
                 if (switchCase != null) inSection = true;
 
+                if (switchCase != null || branch == null)
+                {
+                    if (branch != null) flow.AfterBranch(branch);
+                    branch = flow.Branch();
+                }
+
                 // Default case.
                 if (switchCase != null && switchCase.IsDefault)
                 {
@@ -57,12 +73,13 @@ namespace Deltin.Deltinteger.Parse
                 }
 
                 // Get the statement
-                if (switchCase == null) elements.Add(new SwitchElement(parseInfo.GetStatement(scope, statement)));
+                if (switchCase == null) elements.Add(new SwitchElement(parseInfo.SetNullFlow(branch).GetStatement(scope, statement)));
                 // Get the case
                 else if (!switchCase.IsDefault) elements.Add(new SwitchElement(switchCase.Token.Range, parseInfo.GetExpression(scope, switchCase.Value)));
                 // Get default
                 else elements.Add(new SwitchElement(switchCase.Token.Range));
             }
+            if (branch != null) flow.AfterBranch(branch);
 
             return elements.ToArray();
         }

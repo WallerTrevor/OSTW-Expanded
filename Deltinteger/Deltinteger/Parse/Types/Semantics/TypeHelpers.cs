@@ -15,7 +15,7 @@ namespace Deltin.Deltinteger.Parse
             var types = new List<ICodeTypeInitializer>();
             scope.IterateParents(scope =>
             {
-                types.AddRange(scope.Types.Where(t => t.Name == name));
+                scope.AddTypesNamed(name, types);
                 return false;
             });
             return types.ToArray();
@@ -92,7 +92,9 @@ namespace Deltin.Deltinteger.Parse
         {
             return SpreadPipeType(otherType).Any(otherType =>
             {
-                if (SpreadPipeType(baseType).Any(baseType => AreFunctionallyEqual(baseType, otherType, EqualitySettings.AnyAndInheritanceOk)))
+                if (SpreadPipeType(baseType).Any(baseType => AreFunctionallyEqual(baseType, otherType, EqualitySettings.AnyAndInheritanceOk)
+                    // An interface: the class (or interface) says it implements it. Parents are checked below.
+                    || Interfaces.InterfaceType.Implements(baseType, otherType)))
                 {
                     return true;
                 }

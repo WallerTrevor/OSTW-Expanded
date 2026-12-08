@@ -1,0 +1,36 @@
+import "../math/math.ostw";
+
+// ============================================================================
+//  Ballistics: leading moving targets, projectile drop, throw arcs.
+//  Macros only. Bots use them to lead their shots (Hanzo, Torbjorn).
+//  gravity is in meters per second squared: pass the drop your projectile actually has.
+// ============================================================================
+
+// Seconds for something at speed to cover distance.
+Number TravelTime(Number distance, Number speed): distance / speed;
+// Where to aim so a projectile at projectileSpeed fired from 'from' meets a moving target's head.
+Vector LeadAimPoint(Player target, Vector from, Number projectileSpeed): EyePosition(target) + VelocityOf(target) *
+    (DistanceBetween(from, EyePosition(target)) / projectileSpeed);
+// How much higher to aim so a dropping projectile still lands on target.
+Number DropCompensation(Number distance, Number projectileSpeed, Number gravity): 0.5 * gravity * Square(distance / projectileSpeed);
+// LeadAimPoint plus drop compensation: the full aim point for arcing, moving shots.
+Vector LeadAimPointWithDrop(Player target, Vector from, Number projectileSpeed, Number gravity): LeadAimPoint(target, from, projectileSpeed) +
+    Up() * DropCompensation(DistanceBetween(from, EyePosition(target)), projectileSpeed, gravity);
+// The highest a throw/jump gets with this upward speed.
+Number ApexHeight(Number upwardSpeed, Number gravity): Square(upwardSpeed) / (2 * gravity);
+// Where a thrown thing is after seconds: started at start with velocity, pulled down by gravity.
+Vector ThrownPositionAt(Vector start, Vector velocity, Number gravity, Number seconds): start + velocity * seconds - Up() * (0.5 * gravity * Square(seconds));
+
+// ---------- Artillery ----------
+
+// Where a shot is after seconds with wind pushing it (wind = sideways acceleration).
+Vector ThrownPositionWithWind(Vector start, Vector velocity, Number gravity, Vector wind, Number seconds): ThrownPositionAt(start, velocity, gravity,
+    seconds) + wind * (0.5 * seconds * seconds);
+// The launch speed that lands range meters away (on flat ground) at angleDegrees.
+Number LaunchSpeedForRange(Number range, Number gravity = 9.8, Number angleDegrees = 45): SquareRoot(range * gravity / SineFromDegrees(2 * angleDegrees));
+// The low launch angle (degrees up) that lands range meters away at speed (0 if out of reach).
+Number LowLaunchAngleForRange(Number range, Number speed, Number gravity = 9.8): ArcsineInDegrees(Min(1, gravity * range / (speed * speed))) / 2;
+// The high (lobbed) launch angle for the same shot.
+Number HighLaunchAngleForRange(Number range, Number speed, Number gravity = 9.8): 90 - LowLaunchAngleForRange(range, speed, gravity);
+// Seconds in the air on flat ground at speed and angleDegrees.
+Number FlightTime(Number speed, Number angleDegrees, Number gravity = 9.8): 2 * speed * SineFromDegrees(angleDegrees) / gravity;
