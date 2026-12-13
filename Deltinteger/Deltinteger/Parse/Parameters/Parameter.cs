@@ -83,10 +83,10 @@ namespace Deltin.Deltinteger.Parse
 
         public string GetLabel(DeltinScript deltinScript, AnonymousLabelInfo labelInfo)
         {
-            string result = string.Empty;
+            string result = Attributes.This ? "this " : string.Empty;
 
-            if (Attributes.Ref) result = "ref ";
-            else if (Attributes.In) result = "in ";
+            if (Attributes.Ref) result += "ref ";
+            else if (Attributes.In) result += "in ";
 
             result += labelInfo.NameFromSolver(deltinScript, _type) + " " + Name;
             if (DefaultValue != null) result = "[" + result + "]";
@@ -112,6 +112,8 @@ namespace Deltin.Deltinteger.Parse
     {
         public bool Ref { get; }
         public bool In { get; }
+        /// <summary>The value an extension method is called on: player in Heal(this Player player, ...) (ExtensionMethods.cs).</summary>
+        public bool This { get; init; }
 
         public ParameterAttributes(bool isRef, bool in_)
         {

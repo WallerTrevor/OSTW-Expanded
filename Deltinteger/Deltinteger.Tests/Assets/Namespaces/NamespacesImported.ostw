@@ -1,0 +1,13 @@
+// Imported by NamespacesTest: a file whose code is all in a namespace of its own.
+namespace Imported;
+
+globalvar Number total;
+
+Number Plus(Number value): total + value;
+
+struct Point { public Number X; }
+
+rule: "Imported"
+{
+    total += 100;
+}

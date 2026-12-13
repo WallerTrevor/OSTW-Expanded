@@ -19,6 +19,11 @@ namespace Deltin.Deltinteger.Parse
             RejectVirtualIfNotMacro();
         }
 
+        // A field can be readonly, and a const (ClassModifiers.cs) is one for the type.
+        protected override bool AllowsConst => true;
+        protected override bool AllowsReadonly => true;
+        protected override bool ConstIsStatic => true;
+
         protected override void Apply()
         {
             if (!_varInfo.Static && _varInfo.Type != null && _varInfo.Type.IsConstant())

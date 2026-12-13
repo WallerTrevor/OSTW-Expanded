@@ -40,6 +40,10 @@ namespace Deltin.Deltinteger.Parse
         public bool IsAssigned { get; set; }
         /// <summary>A record's value: it can't be assigned (Records.cs).</summary>
         public bool ReadOnly { get; }
+        /// <summary>Declared readonly (ClassModifiers.cs).</summary>
+        public bool Readonly { get; }
+        /// <summary>Declared const (ClassModifiers.cs).</summary>
+        public bool IsConst { get; }
         /// <summary>Declared with '?': its values may be null, and are checked before they are used (NullSafety.cs).</summary>
         public bool Nullable { get; }
         /// <summary>Its tags (Tags.cs): @Setting makes its value a lobby setting, @Hud shows it, @Inspect logs its assignments.</summary>
@@ -96,6 +100,8 @@ namespace Deltin.Deltinteger.Parse
             IsProperty = varInfo.IsProperty;
             HasSetter = varInfo.HasSetter;
             ReadOnly = varInfo.ReadOnly;
+            Readonly = varInfo.Readonly;
+            IsConst = varInfo.IsConst;
             Nullable = varInfo.Nullable;
             Tags = varInfo.Tags.ToArray();
             Virtual = varInfo.Virtual;
@@ -220,6 +226,10 @@ namespace Deltin.Deltinteger.Parse
                             (VariableType == VariableType.Player && call.CallType != RestrictedCallType.EventPlayer))
                             // ... then add the error.
                             call.AddDiagnostic(parseInfo.Script.Diagnostics);
+
+                // A const's value is known when the code compiles (ClassModifiers.cs).
+                if (IsConst && ClassModifiers.ConstValueProblem(Name, InitialValueExpression, CodeType) is string constProblem)
+                    parseInfo.Script.Diagnostics.Error(constProblem, _initialValueContext.Range);
             }
 
             else if (_inferType && CodeType == null)

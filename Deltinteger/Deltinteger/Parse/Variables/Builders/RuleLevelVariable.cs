@@ -27,6 +27,9 @@ namespace Deltin.Deltinteger.Parse
         }
 
         protected override bool AllowsTags => true;
+        // A globalvar or a playervar can be readonly, and a macro const (ClassModifiers.cs).
+        protected override bool AllowsConst => true;
+        protected override bool AllowsReadonly => true;
 
         protected override void Apply()
         {

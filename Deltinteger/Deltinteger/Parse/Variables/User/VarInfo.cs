@@ -38,6 +38,11 @@ namespace Deltin.Deltinteger.Parse
         public bool HasSetter { get; set; }
         /// <summary>Can't be assigned: a record's value (a changed copy is made with 'with').</summary>
         public bool ReadOnly { get; set; }
+        /// <summary>Declared readonly: set by its starting value and, for an object's field, the constructors of its class
+        /// and of the classes that extend it only (ClassModifiers.cs).</summary>
+        public bool Readonly { get; set; }
+        /// <summary>Declared const: a macro whose value is known when the code compiles (ClassModifiers.cs).</summary>
+        public bool IsConst { get; set; }
         /// <summary>Declared with '?' ("Player? target"): its values may be null (NullSafety.cs).</summary>
         public bool Nullable { get; set; }
         /// <summary>Its tags: @Setting, @Hud, @Inspect (Tags.cs).</summary>

@@ -71,8 +71,18 @@ namespace Deltin.Deltinteger.Parse
         /// scopes around it too (up to one that catches conflicts).</summary>
         public static ScopeConflict Conflicts(Scope scope, CheckConflict identifier, DeltinScript deltinScript, bool searchParents = true)
         {
-            while (scope != null)
+            // Another namespace's names don't conflict: past the first namespace layer, layers are skipped (Namespaces.cs).
+            bool passedLayer = false;
+            for (; scope != null; scope = scope.Parent)
             {
+                if (scope.NamespaceLayer && passedLayer)
+                {
+                    if (scope.CatchConflict || !searchParents) return ScopeConflict.NoConflict;
+                    continue;
+                }
+                if (scope.NamespaceLayer)
+                    passedLayer = true;
+
                 // Variables
                 if (scope.HasVariableNamed(identifier.Name))
                     return ScopeConflict.NameConflict;
@@ -105,7 +115,6 @@ namespace Deltin.Deltinteger.Parse
                 }
 
                 if (scope.CatchConflict || !searchParents) return ScopeConflict.NoConflict;
-                scope = scope.Parent;
             }
             return ScopeConflict.NoConflict;
         }

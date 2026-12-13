@@ -5,7 +5,7 @@ import { initToken, api } from './api.js';
 import { inVsCode, request, onHostMessage } from './host.js';
 import { TextIndex, contains, before } from './text.js';
 import { h, clear, span } from './dom.js';
-import { Vocabulary, actionRows, conditionWords, expressionWords, mainElement, localNames, localTypes, typeOf } from './wording.js';
+import { Vocabulary, actionRows, article, conditionWords, expressionWords, mainElement, localNames, localTypes, lookup, namespaceSeen, typeOf, writtenName } from './wording.js';
 import * as edits from './edits.js';
 import { openPicker, placeholder } from './picker.js';
 import { COLLECTIONS, concreteType, friendlyType, libraryImport, operationsOf, parseCollectionType } from './collections.js';
@@ -413,25 +413,59 @@ async function saveInVsCode() {
 // ~ Symbols: which names are global and player variables, across the project ~
 
 function rememberSymbols(path, parse) {
+  // The namespace each item is written in ("Shapes"), as the compiler read it: none at a file's top level.
+  (parse.items || []).forEach((item, i) => { if (item && parse.itemNs?.[i]) item.ns = parse.itemNs[i]; });
   const globals = [], players = [], enums = [], types = [], structs = [], classes = [], variableTypes = [], events = [], listeners = [], sequences = [], machines = [], interfaces = [], properties = [];
+  const extensions = [], structMembers = [];
   for (const item of parse.items || []) {
-    if (item?.k === 'interface' && item.name) { types.push(item.name); interfaces.push(interfaceInfo(item)); }
-    if (item?.k === 'machine' && item.name) machines.push({ name: item.name, states: (item.states || []).map(machineState => machineState.name).filter(Boolean), playervar: !!item.playervar, doc: item.doc ?? null, r: item.r });
-    if (item?.k === 'sequence' && item.name) sequences.push({ name: item.name, params: item.params || [], playervar: !!item.playervar, doc: item.doc ?? null, r: item.r });
-    if (item?.k === 'event' && item.name) events.push({ name: item.name, params: item.params || [], subroutine: item.subroutine ?? null, doc: item.doc ?? null, r: item.r });
-    if (item?.k === 'listener' && item.name) listeners.push({ name: item.name, r: item.r, nameR: item.nameR });
-    if (item?.k === 'enum' && item.name) enums.push([item.name, (item.values || []).map(value => value.name)]);
-    if (item?.k === 'class' && item.name) types.push(item.name);
-    if (item?.k === 'class' && item.kind === 'struct' && item.name) structs.push([item.name, edits.structFields(item).map(field => [field.name, field.type])]);
-    if (item?.k === 'class' && item.kind === 'class' && item.name) classes.push(classInfo(item));
+    // One in a namespace is known by its whole name, Shapes.Moved, and short is its name alone (wording.js: namespaces).
+    const name = wholeItemName(item), named = { name, short: item?.name, ns: item?.ns ?? null };
+    if (isExtension(item)) extensions.push({ ...extensionInfo(item), ns: item.ns ?? null });
+    if (item?.k === 'interface' && item.name) { types.push(name); interfaces.push({ ...interfaceInfo(item), ns: item.ns ?? null }); }
+    if (item?.k === 'machine' && item.name) machines.push({ ...named, states: (item.states || []).map(machineState => machineState.name).filter(Boolean), playervar: !!item.playervar, doc: item.doc ?? null, r: item.r });
+    if (item?.k === 'sequence' && item.name) sequences.push({ ...named, params: item.params || [], playervar: !!item.playervar, doc: item.doc ?? null, r: item.r });
+    if (item?.k === 'event' && item.name) events.push({ ...named, params: item.params || [], subroutine: item.subroutine ?? null, doc: item.doc ?? null, r: item.r });
+    // The event a listener listens to is found from the namespace it is in.
+    if (item?.k === 'listener' && item.name) listeners.push({ name: item.name, ns: item.ns ?? null, r: item.r, nameR: item.nameR });
+    if (item?.k === 'enum' && item.name) enums.push([name, (item.values || []).map(value => value.name)]);
+    if (item?.k === 'class' && item.name) types.push(name);
+    if (item?.k === 'class' && item.kind === 'struct' && item.name) structs.push([name, edits.structFields(item).map(field => [field.name, field.type])]);
+    if (item?.k === 'class' && item.kind === 'struct' && item.name) structMembers.push([name, (item.members || []).map(member => member.name).filter(Boolean)]);
+    // Not spread: classInfo's base and interfaces are worked out when asked, once every file's interfaces are known.
+    if (item?.k === 'class' && item.kind === 'class' && item.name) classes.push(Object.assign(classInfo(item), { ns: item.ns ?? null }));
     if (item?.k !== 'var') continue;
     if (isProperty(item)) properties.push(propertyInfo(item));
-    if (item.scope === 'global') globals.push(item.name);
+    // A player variable is read on players by its name alone, whatever namespace it is in.
+    if (item.scope === 'global') globals.push(name);
     else if (item.scope === 'player') players.push(item.name);
-    if (item.scope && item.name && item.type) variableTypes.push([item.name, item.type, item.scope]);
+    if (item.scope && item.name && item.type) variableTypes.push([item.scope === 'global' ? name : item.name, item.type, item.scope]);
   }
-  state.projectSymbols.set(path, { globals, players, enums, types, structs, classes, variableTypes, events, listeners, sequences, machines, interfaces, properties });
+  // The file's usings and the namespaces it writes, by their whole names.
+  const usings = (parse.usings || []).map(using => using.name).filter(Boolean);
+  const namespaces = (parse.namespaces || []).map(written => written.name).filter(Boolean);
+  state.projectSymbols.set(path, { globals, players, enums, types, structs, classes, variableTypes, events, listeners, sequences, machines, interfaces, properties,
+    extensions, structMembers, usings, namespaces });
   state.symbolsVersion++;
+}
+
+/** An item's name with its namespace before it ("Shapes.Moved"), or its name alone at a file's top level. */
+function wholeItemName(item) {
+  return item?.name && item.ns ? `${item.ns}.${item.name}` : item?.name;
+}
+
+/** An extension method: a function outside classes and structs whose first parameter is "this" ("void Heal(this Player
+ * player, Number amount)"), so code also calls it on a value, EventPlayer().Heal(50). */
+function isExtension(item) {
+  return item?.k === 'function' && !!item.name && !!item.params?.[0]?.attrs?.includes('this');
+}
+
+/** What rows and the picker need to know of an extension method: { name, thisType, thisName, params (those after the
+ * one it is called on), ret (null for void), macro, subroutine, doc, r }. */
+function extensionInfo(item) {
+  const [first, ...rest] = item.params;
+  return { name: item.name, thisType: first.type ?? null, thisName: first.name ?? 'value',
+    params: rest.map(parameter => ({ name: parameter.name, type: parameter.type ?? null, def: parameter.def ?? null })),
+    ret: item.ret && item.ret !== 'void' ? item.ret : null, macro: !!item.macro, subroutine: item.subroutine ?? null, doc: item.doc ?? null, r: item.r };
 }
 
 /**
@@ -464,15 +498,17 @@ function collectSymbols() {
   const enums = new Map(Object.entries(state.compile?.enums || {}).map(([name, members]) => [name, new Set(members)]));
   // The types the project's files declare their variables with (the compile does not say), and its classes' fields.
   const globalTypes = new Map(), playerTypes = new Map(), classes = new Map(), structs = new Map(), declared = new Set();
-  const topProperties = new Map();
+  const topProperties = new Map(), structMembers = new Map();
   for (const entry of state.projectSymbols.values()) {
     for (const info of entry.properties || []) topProperties.set(info.name, info);
     entry.globals.forEach(name => globals.add(name));
     entry.players.forEach(name => players.add(name));
     for (const [name, members] of entry.enums || []) enums.set(name, new Set(members));
     for (const [name, type, scope] of entry.variableTypes || []) (scope === 'global' ? globalTypes : playerTypes).set(name, type);
-    for (const info of entry.classes || []) classes.set(info.name, info);
+    // A class in a namespace goes by its name alone and by its whole name: code declares its objects either way.
+    for (const info of entry.classes || []) { classes.set(info.name, info); if (info.ns) classes.set(`${info.ns}.${info.name}`, info); }
     for (const [name, fields] of entry.structs || []) structs.set(name, fields);
+    for (const [name, members] of entry.structMembers || []) { structMembers.set(name, members); if (name.includes('.')) structMembers.set(name.slice(name.lastIndexOf('.') + 1), members); }
     (entry.types || []).forEach(name => declared.add(name));
   }
   const classFields = new Map();
@@ -492,6 +528,17 @@ function collectSymbols() {
     }
     classProperties.set(name, properties);
   }
+  // The names a class (with those of the classes it extends) or a struct has members of: value.Name() calls its own
+  // Name, never an extension method of that name.
+  const classMembers = new Map();
+  for (const name of classes.keys()) {
+    const members = new Set();
+    for (let info = classes.get(name), depth = 0; info && depth < 20; info = classes.get(info.base), depth++) {
+      for (const member of [...info.fields || [], ...info.properties || [], ...info.methods || []]) members.add(member.name);
+    }
+    classMembers.set(name, members);
+  }
+  for (const [name, members] of structMembers) classMembers.set(name, new Set(members));
   // A project can declare a List or a Timer of its own: then that name is not the library's. A copy of the library in
   // the project is still the library's (its List keeps Items, its Dictionary Keys and Values, its Timer EndsAt).
   const notCollections = new Set();
@@ -500,8 +547,36 @@ function collectSymbols() {
     const fields = (structs.get(name) || []).map(([field]) => field);
     if (!info.fields.every(field => fields.includes(field))) notCollections.add(name);
   }
-  return { globals, players, enums, globalTypes, playerTypes, classFields, classProperties, topProperties, notCollections, events: collectEvents(),
-    sequences: collectSequences(), machines: collectMachines(), interfaces: collectInterfaces() };
+  // Every namespace's whole name ("Shapes", "Shapes.Round"), the library's included: Shapes.count is the count in Shapes.
+  const namespaces = new Set((state.compile?.namespaces || []).map(info => info.name));
+  for (const entry of state.projectSymbols.values()) {
+    for (const name of entry.namespaces || []) {
+      // "namespace Shapes.Round" makes Shapes too.
+      for (let part = name; part; part = part.includes('.') ? part.slice(0, part.lastIndexOf('.')) : null) namespaces.add(part);
+    }
+  }
+  return { globals, players, enums, globalTypes, playerTypes, classFields, classProperties, classMembers, topProperties, notCollections,
+    events: collectEvents(), sequences: collectSequences(), machines: collectMachines(), interfaces: collectInterfaces(),
+    extensions: collectExtensions(), namespaces };
+}
+
+/**
+ * The project's extension methods by name, each name's overloads in a list: { name, thisType, thisName, params, ret,
+ * macro, subroutine, doc, path }. The compile knows every one, imports from outside the folder included; the folder's
+ * files give their own as typed since.
+ */
+function collectExtensions() {
+  const extensions = new Map();
+  const add = info => extensions.set(info.name, [...extensions.get(info.name) ?? [], info]);
+  for (const [name, overloads] of Object.entries(state.compile?.extensions || {})) {
+    for (const info of overloads) {
+      if (!state.projectSymbols.has(info.file)) add({ name, thisType: info.thisType ?? null, thisName: info.thisName ?? 'value', params: info.params || [],
+        ret: info.ret ?? null, macro: !!info.macro, subroutine: info.subroutine ?? null, doc: info.doc ?? null, path: info.file ?? null, outside: true,
+        ns: info.ns ?? null });
+    }
+  }
+  for (const [path, entry] of state.projectSymbols) for (const info of entry.extensions || []) add({ ...info, path });
+  return extensions;
 }
 
 /**
@@ -512,7 +587,7 @@ function collectSymbols() {
 function collectInterfaces() {
   const interfaces = new Map();
   for (const [name, info] of Object.entries(state.compile?.interfaces || {})) {
-    interfaces.set(name, { name, includes: info.includes || [], methods: info.methods || [], doc: info.doc ?? null, path: info.file ?? null });
+    interfaces.set(name, { name, includes: info.includes || [], methods: info.methods || [], doc: info.doc ?? null, path: info.file ?? null, ns: info.ns ?? null });
   }
   for (const [path, entry] of state.projectSymbols) {
     for (const info of entry.interfaces || []) interfaces.set(info.name, { ...info, path });
@@ -532,13 +607,14 @@ function interfaceNames() {
 }
 
 /**
- * The project's sequences by name: { name, params, playervar, doc, path }. The compile knows every sequence, imports
- * from outside the folder included; the folder's files add those typed since.
+ * The project's sequences by whole name ("Burn", or "Shapes.Burn" in namespace Shapes): { name, short, ns, params,
+ * playervar, doc, path }. The compile knows every sequence, imports from outside the folder included; the folder's
+ * files add those typed since.
  */
 function collectSequences() {
   const sequences = new Map();
   for (const [name, info] of Object.entries(state.compile?.sequences || {})) {
-    sequences.set(name, { name, params: info.params || [], playervar: !!info.playervar, doc: info.doc ?? null, path: info.file ?? null });
+    sequences.set(name, { name, short: info.name ?? name, ns: info.ns ?? null, params: info.params || [], playervar: !!info.playervar, doc: info.doc ?? null, path: info.file ?? null });
   }
   for (const [path, entry] of state.projectSymbols) {
     for (const info of entry.sequences || []) sequences.set(info.name, { ...info, path });
@@ -547,13 +623,14 @@ function collectSequences() {
 }
 
 /**
- * The project's machines by name: { name, states, playervar, doc, path }, states being their names in order. The
- * compile knows every machine, imports from outside the folder included; the folder's files add those typed since.
+ * The project's machines by whole name: { name, short, ns, states, playervar, doc, path }, states being their names in
+ * order. The compile knows every machine, imports from outside the folder included; the folder's files add those typed
+ * since.
  */
 function collectMachines() {
   const machines = new Map();
   for (const [name, info] of Object.entries(state.compile?.machines || {})) {
-    machines.set(name, { name, states: info.states || [], playervar: !!info.playervar, doc: info.doc ?? null, path: info.file ?? null });
+    machines.set(name, { name, short: info.name ?? name, ns: info.ns ?? null, states: info.states || [], playervar: !!info.playervar, doc: info.doc ?? null, path: info.file ?? null });
   }
   for (const [path, entry] of state.projectSymbols) {
     for (const info of entry.machines || []) machines.set(info.name, { ...info, path });
@@ -562,7 +639,8 @@ function collectMachines() {
 }
 
 /**
- * The project's events by name: { name, params, subroutine, doc, path, listeners }. The compile knows every event,
+ * The project's events by whole name ("Scored", or "Shapes.Scored" in namespace Shapes): { name, short, ns, params,
+ * subroutine, doc, path, listeners }. The compile knows every event,
  * imports from outside the folder included; the folder's files add those typed since. `listeners` are where the
  * event's listeners are, { path, line, r, nameR }, in the order they run: the folder's files as typed, sorted by the
  * order the compiler reads the files (rules run in that order too), then those in files outside the folder ({ path,
@@ -573,18 +651,21 @@ function collectEvents() {
   const events = new Map();
   const order = state.compile?.fileOrder || [];
   for (const [name, info] of Object.entries(state.compile?.events || {})) {
-    events.set(name, { name, params: info.params || [], subroutine: info.subroutine ?? null, doc: info.doc ?? null, path: info.file ?? null,
+    events.set(name, { name, short: info.name ?? name, ns: info.ns ?? null, params: info.params || [], subroutine: info.subroutine ?? null, doc: info.doc ?? null, path: info.file ?? null,
       listeners: (info.listeners || []).filter(listener => !state.projectSymbols.has(listener.file)).map(listener => ({ path: listener.file, line: listener.line, outside: true })) });
   }
   for (const [path, entry] of state.projectSymbols) {
     for (const info of entry.events || []) events.set(info.name, { ...info, path, listeners: events.get(info.name)?.listeners ?? [] });
   }
   const inside = [];
-  for (const [path, entry] of state.projectSymbols) for (const listener of entry.listeners || []) inside.push({ name: listener.name, path, r: listener.r, nameR: listener.nameR });
+  for (const [path, entry] of state.projectSymbols) {
+    for (const listener of entry.listeners || []) inside.push({ name: listener.name, ns: listener.ns ?? null, usings: entry.usings, path, r: listener.r, nameR: listener.nameR });
+  }
   const rank = path => { const at = order.indexOf(path); return at < 0 ? order.length : at; };
   inside.sort((a, b) => rank(a.path) - rank(b.path) || a.r[0] - b.r[0]);
   for (const listener of inside) {
-    const info = events.get(listener.name);
+    // "on Scored" in namespace Shapes listens to Shapes.Scored, as the compiler finds it.
+    const info = lookup(events, listener.name, { namespace: listener.ns, usings: listener.usings });
     if (!info) continue;
     // A file the compiled mode does not read never runs its listeners.
     info.listeners = [...info.listeners.filter(other => !other.outside),
@@ -985,7 +1066,7 @@ function openItem(lists) {
     const property = lists.variables[set];
     return property?.property?.setBody ? setPage(property) : { page: 'variables' };
   }
-  if (list === 'variables' || list === 'imports') return { page: list };
+  if (list === 'variables' || list === 'imports' || list === 'namespaces') return { page: list };
   const item = lists[list]?.[ordinal];
   if (!item) return null;
   if (member !== undefined && item.k === 'machine') return item.states?.[member] ? { ...item.states[member], machine: item, index: member } : item;
@@ -1070,8 +1151,17 @@ function assignProblems(problems, rows) {
 
 // ~ Rendering ~
 
-function context(buffer, locals = null, { types = null, thisClass = null, machine = null } = {}) {
-  return { vocabulary: state.vocabulary, index: buffer.index, symbols: symbols(), locals, localTypes: types, thisClass, machine };
+function context(buffer, locals = null, { types = null, thisClass = null, machine = null, namespace = undefined } = {}) {
+  return { vocabulary: state.vocabulary, index: buffer.index, symbols: symbols(), locals, localTypes: types, thisClass, machine,
+    // The namespace the code is in (the open item's, unless given) and the file's usings: how it reaches names.
+    namespace: namespace !== undefined ? namespace : openRootItem(buffer)?.ns ?? null,
+    usings: (buffer.parse?.usings || []).map(using => using.name).filter(Boolean) };
+}
+
+/** The item at the top of the file that is open: a rule, a class (for one of its methods), an event... */
+function openRootItem(buffer) {
+  const { list, ordinal } = state.open || {};
+  return list === 'variables' || list === 'imports' || list === 'namespaces' ? null : outlineOf(buffer)[list]?.[ordinal] ?? null;
 }
 
 function render() {
@@ -1109,14 +1199,15 @@ function renderTopbar() {
   $('mode-code').classList.toggle('on', state.mode === 'code');
 }
 
-function outlineButton({ title, sub, selected, highlighted, disabled, problems, tag, onclick }) {
+function outlineButton({ title, sub, selected, highlighted, disabled, problems, tag, ns, onclick }) {
   const severity = problems?.some(problem => problem.severity === 'error') ? 'error' : problems?.length ? 'warning' : null;
   return h('button', {
     type: 'button',
     class: ['outline-item', selected && 'selected', highlighted && 'highlighted', disabled && 'disabled'].filter(Boolean).join(' '),
     onclick,
   },
-  h('span', { class: 'title' }, h('span', null, title), tag ? span('kind-tag', tag) : null, severity ? span('dot ' + severity) : null),
+  h('span', { class: 'title' }, h('span', null, title), tag ? span('kind-tag', tag) : null,
+    ns ? h('span', { class: 'ns-tag', title: `In namespace ${ns}` }, ns) : null, severity ? span('dot ' + severity) : null),
   sub && !state.compact ? span('sub', sub) : null);
 }
 
@@ -1137,7 +1228,7 @@ function renderOutline() {
 
   section('Rules', lists.rules.length, lists.rules.map((rule, ordinal) => matches(rule) ? outlineButton({
     title: rule.name ?? '(no name)',
-    sub: eventSummary(rule),
+    sub: eventSummary(rule), ns: rule.ns,
     selected: state.open.list === 'rules' && state.open.ordinal === ordinal,
     highlighted: state.highlighted.has(ordinal),
     disabled: !!rule.disabledR,
@@ -1155,7 +1246,7 @@ function renderOutline() {
   }) : null).filter(Boolean));
 
   if (lists.subroutines.length) section('Subroutines', lists.subroutines.length, lists.subroutines.map((item, ordinal) => matches(item) ? outlineButton({
-    title: item.subroutine, sub: item.name + '()', selected: state.open.list === 'subroutines' && state.open.ordinal === ordinal,
+    title: item.subroutine, sub: item.name + '()', ns: item.ns, selected: state.open.list === 'subroutines' && state.open.ordinal === ordinal,
     problems: problemsInside(problems, item.r), onclick: () => select({ list: 'subroutines', ordinal }),
   }) : null).filter(Boolean));
 
@@ -1163,7 +1254,7 @@ function renderOutline() {
   outline.append(h('h2', { class: 'outline-heading' }, span('', 'Events'), span('', String(lists.events.length))));
   outline.append(...lists.events.map((item, ordinal) => matches(item) ? outlineButton({
     title: item.k === 'event' ? item.name ?? '(no name)' : 'On ' + (item.name ?? '?'),
-    tag: item.k === 'event' ? 'EVENT' : 'LISTENER',
+    tag: item.k === 'event' ? 'EVENT' : 'LISTENER', ns: item.ns,
     sub: item.k === 'event' ? eventOutlineSummary(item) : actionCountText(item.body),
     selected: state.open.list === 'events' && state.open.ordinal === ordinal,
     problems: problemsInside(problems, item.r), onclick: () => select({ list: 'events', ordinal }),
@@ -1175,7 +1266,7 @@ function renderOutline() {
   // Sequences: actions that run over time once started. Shown even when empty, for its "+ Add sequence" button.
   outline.append(h('h2', { class: 'outline-heading' }, span('', 'Sequences'), span('', String(lists.sequences.length))));
   outline.append(...lists.sequences.map((item, ordinal) => matches(item) ? outlineButton({
-    title: item.name ?? '(no name)', tag: 'SEQUENCE', sub: sequenceOutlineSummary(item),
+    title: item.name ?? '(no name)', tag: 'SEQUENCE', sub: sequenceOutlineSummary(item), ns: item.ns,
     selected: state.open.list === 'sequences' && state.open.ordinal === ordinal,
     problems: problemsInside(problems, item.r), onclick: () => select({ list: 'sequences', ordinal }),
   }) : null).filter(Boolean));
@@ -1185,7 +1276,7 @@ function renderOutline() {
   // Machines: states that run one at a time. Shown even when empty, for its "+ Add machine" button.
   outline.append(h('h2', { class: 'outline-heading' }, span('', 'Machines'), span('', String(lists.machines.length))));
   outline.append(...lists.machines.map((item, ordinal) => matches(item) ? outlineButton({
-    title: item.name ?? '(no name)', tag: 'MACHINE', sub: machineOutlineSummary(item),
+    title: item.name ?? '(no name)', tag: 'MACHINE', sub: machineOutlineSummary(item), ns: item.ns,
     selected: state.open.list === 'machines' && state.open.ordinal === ordinal,
     problems: problemsInside(problems, item.r), onclick: () => select({ list: 'machines', ordinal }),
   }) : null).filter(Boolean));
@@ -1200,10 +1291,18 @@ function renderOutline() {
     outline.append(outlineButton({ title: 'Imported files', sub: lists.imports.map(item => item.file).join(', ').slice(0, 80), selected: state.open.list === 'imports', onclick: () => select({ list: 'imports', ordinal: 0 }) }));
   }
 
+  // The file's namespaces and usings. Shown even when it has none, for adding them.
+  const written = buffer.parse.namespaces || [], usings = buffer.parse.usings || [];
+  outline.append(h('h2', { class: 'outline-heading' }, span('', 'Namespaces'), span('', String(written.length))));
+  outline.append(outlineButton({ title: 'Namespaces and usings', sub: namespacesSummary(written, usings), selected: state.open.list === 'namespaces',
+    problems: [...written, ...usings].flatMap(part => problemsInside(problems, part.keywordR ?? part.r)),
+    onclick: () => select({ list: 'namespaces', ordinal: 0 }) }));
+
   // Enums, classes, structs and other code. Shown even when empty, for its "+ Add …" buttons.
   outline.append(h('h2', { class: 'outline-heading' }, span('', 'Advanced'), span('', String(lists.advanced.length))));
   outline.append(...lists.advanced.map((item, ordinal) => matches(item) ? outlineButton({
-    title: item.name ?? kindName(item), tag: kindName(item).toUpperCase(), sub: item.k === 'interface' ? interfaceOutlineSummary(item) : null,
+    title: item.name ?? kindName(item), tag: kindName(item).toUpperCase(), ns: item.ns,
+    sub: item.k === 'interface' ? interfaceOutlineSummary(item) : isExtension(item) ? `on ${article(friendlyType(item.params[0].type ?? 'value'))}` : null,
     selected: state.open.list === 'advanced' && state.open.ordinal === ordinal,
     problems: problemsInside(problems, item.r), onclick: () => select({ list: 'advanced', ordinal }),
   }) : null).filter(Boolean));
@@ -1264,6 +1363,12 @@ function renderMain() {
   }
   if (item.page === 'variables') return renderVariables(main, buffer, lists.variables);
   if (item.page === 'imports') return renderImports(main, buffer, lists.imports);
+  if (item.page === 'namespaces') return renderNamespaces(main, buffer);
+  renderItem(main, buffer, item, problems);
+  namespaceHead(main, buffer, openRootItem(buffer));
+}
+
+function renderItem(main, buffer, item, problems) {
   if (item.k === 'rule') return renderRule(main, buffer, item, problems);
   if (item.k === 'function') return renderFunction(main, buffer, item, problems);
   if (item.k === 'class') return item.record ? renderRecord(main, buffer, item, problems) : item.kind === 'struct' ? renderStruct(main, buffer, item) : renderClass(main, buffer, item, problems);
@@ -1439,7 +1544,7 @@ function activate(key, node, nodeContext = null) {
 
 function startEditing(key) {
   if (state.editing !== key) state.draft = null;
-  if (!/^(rule-name|enum-|struct-|class-|event-|sequence-|machine-|state-|interface-)/.test(key)) state.activeRow = key;
+  if (!/^(rule-name|enum-|struct-|class-|event-|sequence-|machine-|state-|interface-|namespace-)/.test(key)) state.activeRow = key;
   state.editing = key;
   render();
 }
@@ -1602,14 +1707,16 @@ function eventEntries(nodeContext, { eventPlayer = false } = {}) {
   const events = [...known.events.values()].sort((a, b) => a.name.localeCompare(b.name));
   if (!events.length) return [];
   return [{ title: 'Events', entries: events.map(info => {
+    // Its name alone where the code's namespace sees it, else Shapes.Scored.
+    const name = writtenName(known.events, info, nodeContext);
     const required = (info.params || []).filter(parameter => !parameter.def);
     const needsVariable = required.some(parameter => (parameter.attrs || []).includes('ref'));
     const args = required.map(parameter => (parameter.attrs || []).includes('ref') ? 'variableName' : startingCode(parameter.type, known, eventPlayer));
     return {
-      name: `Fire ${info.name}`,
+      name: `Fire ${name}`,
       doc: [info.doc, listenerSentence(info), info.params?.length ? `It passes ${info.params.map(parameter => `${parameter.name} (${typeName(parameter.type)})`).join(', ')}.` : null,
         needsVariable ? 'Change "variableName" to the variable its listeners may change.' : null].filter(Boolean).join(' '),
-      code: `${info.name}(${args.join(', ')})`,
+      code: `${name}(${args.join(', ')})`,
       editAfter: needsVariable,
     };
   }) }];
@@ -1626,15 +1733,16 @@ function sequenceEntries(mode, nodeContext, { eventPlayer = false } = {}) {
   if (!sequences.length) return [];
   const entries = [];
   for (const info of sequences) {
+    const name = writtenName(known.sequences, info, nodeContext);
     const choosePlayer = info.playervar && !eventPlayer;
     const player = info.playervar ? [eventPlayer ? 'EventPlayer()' : 'null'] : [];
     const forWhom = info.playervar && eventPlayer ? ' for the Event Player' : '';
     const pick = choosePlayer ? 'Change null to the player it is for.' : null;
     if (mode === 'condition') {
       entries.push({
-        name: `${info.name} is running`,
-        doc: [`True while ${info.name} runs${forWhom}: from Start until its actions finish or it is stopped.`, pick].filter(Boolean).join(' '),
-        code: `${info.name}.IsRunning(${player.join(', ')})`,
+        name: `${name} is running`,
+        doc: [`True while ${name} runs${forWhom}: from Start until its actions finish or it is stopped.`, pick].filter(Boolean).join(' '),
+        code: `${name}.IsRunning(${player.join(', ')})`,
         editAfter: choosePlayer,
       });
       continue;
@@ -1642,17 +1750,17 @@ function sequenceEntries(mode, nodeContext, { eventPlayer = false } = {}) {
     const required = (info.params || []).filter(parameter => !parameter.def);
     const args = [...player, ...required.map(parameter => startingCode(parameter.type, known, eventPlayer))];
     entries.push({
-      name: `Start ${info.name}`,
+      name: `Start ${name}`,
       doc: [info.doc, `Runs its actions over time${forWhom}, from the top. If it is already running, it starts over.`,
         info.params?.length ? `It takes ${info.params.map(parameter => `${parameter.name} (${typeName(parameter.type)})`).join(', ')}.` : null,
         pick ? pick.replace('it is for.', 'it is for, or players.') : null].filter(Boolean).join(' '),
-      code: `${info.name}.Start(${args.join(', ')})`,
+      code: `${name}.Start(${args.join(', ')})`,
       editAfter: choosePlayer,
     });
     entries.push({
-      name: `Stop ${info.name}`,
-      doc: [`Stops ${info.name}${forWhom}, if it is running.`, pick ? pick.replace('it is for.', 'it is for, or players.') : null].filter(Boolean).join(' '),
-      code: `${info.name}.Stop(${player.join(', ')})`,
+      name: `Stop ${name}`,
+      doc: [`Stops ${name}${forWhom}, if it is running.`, pick ? pick.replace('it is for.', 'it is for, or players.') : null].filter(Boolean).join(' '),
+      code: `${name}.Stop(${player.join(', ')})`,
       editAfter: choosePlayer,
     });
   }
@@ -1670,6 +1778,7 @@ function machineEntries(mode, nodeContext, { eventPlayer = false } = {}) {
   if (!machines.length) return [];
   const entries = [];
   for (const info of machines) {
+    const machineName = writtenName(known.machines, info, nodeContext);
     const choosePlayer = info.playervar && !eventPlayer;
     const player = info.playervar ? [eventPlayer ? 'EventPlayer()' : 'null'] : [];
     const forWhom = info.playervar && eventPlayer ? ' for the Event Player' : '';
@@ -1678,36 +1787,36 @@ function machineEntries(mode, nodeContext, { eventPlayer = false } = {}) {
     const sentence = (...parts) => parts.filter(Boolean).join(' ');
     if (mode === 'condition') {
       entries.push({
-        name: `${info.name} is running`,
-        doc: sentence(`True while ${info.name} runs${forWhom}: from Start or Go To until Stop.`, pick),
-        code: `${info.name}.IsRunning(${player.join(', ')})`,
+        name: `${machineName} is running`,
+        doc: sentence(`True while ${machineName} runs${forWhom}: from Start or Go To until Stop.`, pick),
+        code: `${machineName}.IsRunning(${player.join(', ')})`,
         editAfter: choosePlayer,
       });
       for (const name of info.states) entries.push({
-        name: `${info.name} is in ${name}`,
-        doc: sentence(`True while ${info.name}${forWhom} is in ${name}.`, pick),
-        code: `${info.name}.Current(${player.join(', ')}) == ${info.name}.${name}`,
+        name: `${machineName} is in ${name}`,
+        doc: sentence(`True while ${machineName}${forWhom} is in ${name}.`, pick),
+        code: `${machineName}.Current(${player.join(', ')}) == ${machineName}.${name}`,
         editAfter: choosePlayer,
       });
       continue;
     }
     entries.push({
-      name: `Start ${info.name}`,
-      doc: sentence(info.doc, `Starts ${info.name}${forWhom} in ${info.states[0] ?? 'its first state'}. If it is running, it starts over: the state it is in stops, and its exit actions run.`, pickMany),
-      code: `${info.name}.Start(${player.join(', ')})`,
+      name: `Start ${machineName}`,
+      doc: sentence(info.doc, `Starts ${machineName}${forWhom} in ${info.states[0] ?? 'its first state'}. If it is running, it starts over: the state it is in stops, and its exit actions run.`, pickMany),
+      code: `${machineName}.Start(${player.join(', ')})`,
       editAfter: choosePlayer,
     });
     for (const name of info.states) entries.push({
-      name: `${info.name} go to ${name}`,
-      doc: sentence(`Moves ${info.name}${forWhom} to ${name}: the state it is in stops, its exit actions run, and ${name}'s actions start. `
+      name: `${machineName} go to ${name}`,
+      doc: sentence(`Moves ${machineName}${forWhom} to ${name}: the state it is in stops, its exit actions run, and ${name}'s actions start. `
         + `Nothing changes if it is in ${name} already. If it isn't running, it starts in ${name}.`, pickMany),
-      code: `${info.name}.GoTo(${[...player, `${info.name}.${name}`].join(', ')})`,
+      code: `${machineName}.GoTo(${[...player, `${machineName}.${name}`].join(', ')})`,
       editAfter: choosePlayer,
     });
     entries.push({
-      name: `Stop ${info.name}`,
-      doc: sentence(`Stops ${info.name}${forWhom}: the state it is in stops, and its exit actions run.`, pickMany),
-      code: `${info.name}.Stop(${player.join(', ')})`,
+      name: `Stop ${machineName}`,
+      doc: sentence(`Stops ${machineName}${forWhom}: the state it is in stops, and its exit actions run.`, pickMany),
+      code: `${machineName}.Stop(${player.join(', ')})`,
       editAfter: choosePlayer,
     });
   }
@@ -1734,11 +1843,50 @@ function listenerSentence(info) {
   return count === 0 ? 'It has no listeners yet, so firing it does nothing.' : `Runs its ${count === 1 ? 'listener' : count + ' listeners'}.`;
 }
 
+/**
+ * The picker's entries for the project's functions called on a value ("EventPlayer().Heal(50)"), under "Functions on
+ * values". An action calls one that has actions; a condition uses one that gives a value back (one that gives a
+ * Boolean is the condition, another is compared). The value starts as the workshop would start it: Event Player for a
+ * Player in a rule for each player, else null or a starting value, and then the row opens for editing to choose one.
+ */
+function extensionEntries(mode, nodeContext, { eventPlayer = false } = {}) {
+  const known = nodeContext.symbols;
+  const entries = [];
+  for (const overloads of known.extensions.values()) {
+    for (const info of overloads) {
+      if (mode === 'condition' ? !info.ret : info.macro) continue;
+      // One in a namespace is called on a value only where that namespace's names are seen.
+      if (!namespaceSeen(info.ns, nodeContext)) continue;
+      const type = info.thisType ?? 'value';
+      // A Player? starts as a Player does.
+      const start = startingCode(type.replace(/\?$/, ''), known, eventPlayer);
+      // 0.Doubled() would read as a number: (0).Doubled().
+      const value = /^[-\d.]/.test(start) ? `(${start})` : start;
+      const required = (info.params || []).filter(parameter => !parameter.def);
+      const call = `${value}.${info.name}(${required.map(parameter => startingCode(parameter.type, known, eventPlayer)).join(', ')})`;
+      const choose = start !== 'EventPlayer()';
+      const compared = mode === 'condition' && info.ret !== 'Boolean';
+      entries.push({
+        name: `${info.name} (on ${article(friendlyType(type))})`,
+        doc: [info.doc, `One of this project's functions, called on ${article(friendlyType(type))}${choose ? '' : ': here the Event Player'}.`,
+          info.params?.length ? `It also takes ${info.params.map(parameter => `${parameter.name} (${typeName(parameter.type)})`).join(', ')}.` : null,
+          compared ? `It gives ${article(typeName(info.ret))}: change what it is compared with.` : null,
+          choose ? `Change ${start} to the ${friendlyType(type)} it is called on.` : null].filter(Boolean).join(' '),
+        code: compared ? `${call} == ${startingCode(info.ret, known, eventPlayer)}` : call,
+        editAfter: choose || compared,
+      });
+    }
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  return entries.length ? [{ title: 'Functions on values', entries }] : [];
+}
+
 function addCondition(buffer, rule, nodeContext) {
   openPicker({
     mode: 'condition', vocabulary: state.vocabulary,
     groups: [...sequenceEntries('condition', nodeContext, { eventPlayer: !ruleIsGlobal(rule) }),
       ...machineEntries('condition', nodeContext, { eventPlayer: !ruleIsGlobal(rule) }),
+      ...extensionEntries('condition', nodeContext, { eventPlayer: !ruleIsGlobal(rule) }),
       ...collectionEntries('condition', nodeContext, { playerVariables: !ruleIsGlobal(rule), eventPlayer: !ruleIsGlobal(rule) })],
     onPick: ({ code }) => applyText(buffer, edits.insertCondition(buffer.index, rule, code)),
   });
@@ -1750,7 +1898,8 @@ function addAction(buffer, block, rows, nodeContext, { playerVariables = true, e
     mode: 'action', vocabulary: state.vocabulary,
     groups: [...(ownMachine ? ownMachineEntries(nodeContext) : []),
       ...eventEntries(nodeContext, { eventPlayer }), ...sequenceEntries('action', nodeContext, { eventPlayer }),
-      ...machineEntries('action', nodeContext, { eventPlayer }), ...collectionEntries('action', nodeContext, { playerVariables, eventPlayer })],
+      ...machineEntries('action', nodeContext, { eventPlayer }), ...extensionEntries('action', nodeContext, { eventPlayer }),
+      ...collectionEntries('action', nodeContext, { playerVariables, eventPlayer })],
     onPick: ({ code, editAfter }) => {
       const result = edits.insertStatement(buffer.index, block, active?.statement ?? null, code);
       applyText(buffer, result.text, { selectAt: result.at, edit: editAfter });
@@ -1771,7 +1920,7 @@ function renderFunction(main, buffer, item, problems) {
     for (const [name, type] of symbols().classFields.get(owner.name) || []) if (!types.has(name)) types.set(name, type);
   }
   const functionContext = context(buffer, locals, { types, thisClass: owner?.name ?? null });
-  const parameters = (item.params || []).map(parameter => `${parameter.type ? parameter.type + ' ' : ''}${parameter.name}`).join(', ');
+  const parameters = (item.params || []).map(parameter => `${(parameter.attrs || []).includes('this') ? 'this ' : ''}${parameter.type ? parameter.type + ' ' : ''}${parameter.name}`).join(', ');
   const heading = item.propertySet ? `Property: ${owner ? owner.name + '.' : ''}${item.name} (set)`
     : item.ctor ? `Constructor: new ${item.name}(${parameters})`
     : owner ? `${item.macro ? 'Macro' : 'Method'}: ${owner.name}.${item.name}(${parameters})`
@@ -1790,6 +1939,12 @@ function renderFunction(main, buffer, item, problems) {
     main.append(h('p', { class: 'muted class-note' },
       `These actions run when ${item.name} is assigned: with =, with +=, -= and the like, and with ++ and --. value is the new value.`));
   }
+  if (!owner && !item.ctor && !item.propertySet) renderCalled(main, buffer, item);
+  if (!item.body && (item.attrs || []).includes('abstract')) {
+    main.append(h('p', { class: 'muted class-note' },
+      `${item.name} is abstract: it has no actions here. Each class that extends ${owner?.name ?? 'its class'} overrides it with its own, and running ${item.name} runs the one of the object's class.`));
+    return;
+  }
   if (!item.body) return renderSealed(main, buffer, item, 'macro');
 
   const rows = actionRows(item.body, functionContext).map(row => ({ ...row, range: row.statement?.r ?? row.range, key: rowKey(buffer, row) }));
@@ -1800,6 +1955,112 @@ function renderFunction(main, buffer, item, problems) {
     rows.length ? h('ul', { class: 'rows' }, numberedRows(rows).map(row => actionRow(buffer, item.body, row, functionContext, assigned.get(row))))
       : h('p', { class: 'empty-note' }, 'No actions yet.'),
     h('button', { type: 'button', class: 'add-row', onclick: () => addAction(buffer, item.body, rows, functionContext) }, '+ Add action')));
+}
+
+// ~ Called on a value ~
+// A function outside classes and structs can also be called on a value of its first parameter's type: with "this"
+// before that parameter, "void Heal(this Player player, Number amount)" is called as EventPlayer().Heal(50), which runs
+// Heal(Event Player, 50). The workshop has no such thing: it is only another way to write the call.
+
+/** "Heal(player, amount)" or "player.Heal(amount)": how a call of the function reads. */
+function callShapes(item) {
+  const names = (item.params || []).map(parameter => parameter.name);
+  return { plain: `${item.name}(${names.join(', ')})`, onValue: `${names[0]}.${item.name}(${names.slice(1).join(', ')})` };
+}
+
+/** "Called: Heal(player, amount) | player.Heal(amount)", for a function outside classes and structs with a parameter. */
+function renderCalled(main, buffer, item) {
+  const first = item.params?.[0];
+  if (!first?.name || !item.name) return;
+  const on = isExtension(item);
+  const { plain, onValue } = callShapes(item);
+  main.append(h('div', { class: 'called-row' },
+    h('label', null, span('muted', 'Called: '),
+      h('select', {
+        class: 'kind called', 'aria-label': `How ${item.name} is called`,
+        title: `${onValue} is another way to write ${plain}: the value before the dot is ${first.name}.`,
+        onchange: event => setCalledOnValue(buffer, item, event.target.value === 'value'),
+      },
+      h('option', { value: 'plain', selected: !on }, plain),
+      h('option', { value: 'value', selected: on }, onValue)))));
+  if (on) {
+    const type = friendlyType(first.type ?? 'value');
+    main.append(h('p', { class: 'muted class-note' },
+      `${item.name} is called on ${article(type)}: ${onValue} runs ${plain}, with the value before the dot as ${first.name}. ${plain} works too.`));
+  }
+}
+
+/** Makes a function called on a value ("this" before its first parameter), or called plainly only. */
+async function setCalledOnValue(buffer, item, on) {
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); render(); return; }
+  const first = item.params[0];
+  const { plain, onValue } = callShapes(item);
+  if (on) {
+    if ((first.attrs || []).includes('ref')) {
+      toast(`${first.name} is ref, and the value a function is called on can't be: take ref away from ${first.name} first.`, 9000);
+      render(); return;
+    }
+    if (first.def) {
+      toast(`${first.name} has a default value, and the value a function is called on is always given: take its default away first.`, 9000);
+      render(); return;
+    }
+    const at = buffer.index.start(first.r);
+    const text = edits.applyEdits(buffer.text, [[at, at, 'this ']]);
+    const done = await changeChecked(buffer, text, `Call ${item.name} on a value?`, `Checking what calling ${item.name} on a value would change…`);
+    if (!done) return;
+    const type = first.type ?? 'value';
+    toast(symbols().classMembers.get(type.replace(/\?$/, ''))?.has(item.name)
+      ? `${type} already has ${item.name}: ${onValue} calls that one, so call this one as ${plain}.`
+      : `${item.name} is called on ${article(friendlyType(type))} now: ${onValue}. ${plain} works too.`, 8000);
+    return;
+  }
+  const thisR = first.attrsR?.[(first.attrs || []).indexOf('this')];
+  if (!thisR || !item.nameR) { toast('Could not find where to change this. Change it in the code.', 6000); render(); return; }
+  const stop = async (title, message, items = []) => {
+    await ask({ title, message, items, buttons: [{ label: 'OK', value: 'ok', autofocus: true }] });
+    render();
+  };
+  const result = await findUses(buffer, item.nameR, item.name);
+  if (result.outside?.length) {
+    const holder = folderHolding(result.outside);
+    return stop(`${item.name} is also used outside this folder`,
+      `The editor only changes files inside the folder it was opened on, and the calls on a value below would have to become ${plain}. `
+      + (holder ? `To change them all, open the editor on ${holder}, which holds them all.` : 'To change them all, open the editor on a folder that holds them all.'),
+      result.outside.map(relative));
+  }
+  if (!result.found || result.unexpected?.length || result.name !== item.name) {
+    return stop('Nothing changed', `The compiler could not find where ${item.name} is called, so the editor can't write the calls on a value as ${plain}. `
+      + 'Fix the errors in the file first, or change it in the Code view.');
+  }
+  for (const [path, sentText] of Object.entries(result.sent)) {
+    if (state.buffers.get(path)?.text !== sentText) return stop('Nothing changed', 'A file changed while the calls were being found. Try again.');
+  }
+  const byFile = new Map([[buffer.path, []]]);
+  for (const link of usesOnly(result)) byFile.set(link.path, [...byFile.get(link.path) ?? [], link.r]);
+  const changes = [];
+  let count = 0;
+  for (const [path, ranges] of byFile) {
+    const target = changeTarget(path, result.files);
+    if (!target) return stop('Nothing changed', `Could not read ${relative(path)}, so nothing was changed.`);
+    const open = state.buffers.get(path);
+    const parse = open && ready(open) ? open.parse : await api('parse', { text: target.text });
+    const index = open ? open.index : new TextIndex(target.text);
+    const extra = path === buffer.path ? [[...edits.wordAndSpaces(index, thisR), '']] : [];
+    const changed = edits.plainCalls(index, parse, ranges, extra);
+    if (changed.missed.length) {
+      const one = changed.missed.length === 1;
+      return stop('Nothing changed', `The editor could not read ${one ? 'a call' : 'some calls'} of ${item.name} on a value, so it changed nothing. `
+        + `Write ${one ? 'it' : 'them'} as ${plain} in the Code view first.`, changed.missed.map(range => `${relative(path)}, line ${range[0] + 1}`));
+    }
+    count += changed.count;
+    if (changed.text !== target.text) changes.push({ ...target, text: changed.text });
+  }
+  if (changedSince(result.sent).length) return stop('Nothing changed', 'A file changed meanwhile. Try again.');
+  state.uses = null;
+  await applyChanges(asChanges(changes), { label: `calling ${item.name} plainly` });
+  toast(count ? `${item.name} is called plainly now: ${count} call${count === 1 ? '' : 's'} on a value became ${plain}`
+    + (changes.length > 1 ? ', across files. Undo takes it back from all of them.' : '.')
+    : `${item.name} is called plainly now. Nothing called it on a value.`, 8000);
 }
 
 // ~ A class ~
@@ -1816,6 +2077,50 @@ const KINDS = ['static', 'virtual'];
 /** A member's kind word: "static", "virtual", or '' for neither. */
 function kindOf(member) {
   return KINDS.find(word => (member.attrs || []).includes(word)) ?? '';
+}
+
+// The words of a field's kind: static (one for the whole class), readonly (set by its starting value and the class's
+// constructors only) and const (a value known when the code compiles, with no variable).
+const FIELD_WORDS = ['static', 'readonly', 'const'];
+
+/** A field's kind: '', "readonly", "static", "static readonly" or "const". */
+function fieldKindOf(field) {
+  const attrs = field.attrs || [];
+  return attrs.includes('const') ? 'const' : FIELD_WORDS.filter(word => attrs.includes(word)).join(' ');
+}
+
+/** The choices of a field's kind, for a drop-down. */
+function fieldKindChoices(item) {
+  return [['', `each ${item.name}`], ['readonly', `each ${item.name}, readonly`], ['static', 'static'], ['static readonly', 'static, readonly'], ['const', 'const']];
+}
+
+function isAbstract(member) { return (member.attrs || []).includes('abstract'); }
+
+/** Whether a class that extends this method's class can override it: a virtual or abstract method, or an override not
+ * sealed. */
+function overridable(method) {
+  const attrs = method.attrs || [];
+  return !method.macro && !attrs.includes('static') && !attrs.includes('sealed')
+    && (attrs.includes('virtual') || attrs.includes('abstract') || attrs.includes('override'));
+}
+
+/**
+ * The abstract methods a class gets and neither it nor a class between it and the method's class overrides:
+ * [{ from, method }], nearest class first. None for an abstract class, which needs no body for them.
+ */
+function missingOverrides(item) {
+  if (item.modifier === 'abstract') return [];
+  const done = new Set(edits.classMethods(item).map(method => method.name + '(' + (method.params || []).map(parameter => parameter.type).join(', ') + ')'));
+  const missing = [];
+  for (const { name, info } of ancestors(item)) {
+    if (!info) break;
+    for (const method of info.methods) {
+      const key = `${method.name}(${method.types})`;
+      if (isAbstract(method) && !done.has(key)) missing.push({ from: name, method });
+    }
+    for (const method of info.methods) if (!isAbstract(method)) done.add(`${method.name}(${method.types})`);
+  }
+  return missing;
 }
 
 /** Who can use a member: "public", "protected" or "private", from its word or else as the compiler has it. */
@@ -1836,9 +2141,10 @@ function accessChoices(item) {
   return [['public', 'public: any code'], ['protected', `protected: ${item.name} and the classes that extend it`], ['private', `private: only ${item.name}`]];
 }
 
-/** The types a class names after ':', by name without their type arguments ("Box<String>" is Box). */
+/** The types a class names after ':', by name without their type arguments ("Box<String>" is Box) or namespace
+ * ("Shapes.Damageable" is Damageable: the pages know classes and interfaces by their names alone). */
 function inheritedNames(item) {
-  return (item.inherits || []).map(text => (text ?? '').replace(/<[\s\S]*$/, '').trim());
+  return (item.inherits || []).map(text => (text ?? '').replace(/<[\s\S]*$/, '').replace(/^[\s\S]*\./, '').trim());
 }
 
 /**
@@ -1875,6 +2181,8 @@ function classInfo(item) {
   const inherits = inheritedNames(item);
   return {
     name: item.name,
+    // "abstract", "sealed" or null: the word before 'class'.
+    modifier: item.modifier ?? null,
     inherits,
     // Worked out when asked: whether a name after ':' is an interface or the class it extends can depend on a file
     // read later.
@@ -1951,8 +2259,7 @@ function memberNameProblem(item, name, ignore = null) {
     if (info?.fields.some(field => field.name === name && accessOf(field) !== 'private')) return `${item.name} already gets ${name} from ${baseClass}. Pick another name.`;
     const method = info?.methods.find(other => other.name === name && accessOf(other) !== 'private');
     if (method) {
-      const overridable = method.attrs.includes('virtual') || method.attrs.includes('override');
-      return `${item.name} already gets ${name} from ${baseClass}.` + (overridable ? ` To change what it does for a ${item.name}, use Override in the list of what ${item.name} gets from ${baseClass}.` : ' Pick another name.');
+      return `${item.name} already gets ${name} from ${baseClass}.` + (overridable(method) ? ` To change what it does for a ${item.name}, use Override in the list of what ${item.name} gets from ${baseClass}.` : ' Pick another name.');
     }
   }
   return null;
@@ -2043,6 +2350,7 @@ function renderClass(main, buffer, item, problems) {
     : h('h1', { title: 'Click to rename', onclick: () => startEditing('class-name') }, 'Class: ', item.name);
   main.append(h('div', { class: 'rule-head' }, title,
     item.generics?.length ? span('badge', `<${item.generics.join(', ')}>`) : null,
+    classKindSelect(buffer, item),
     base ? h('button', { type: 'button', class: 'badge badge-link', title: `Open ${base}`, onclick: () => openClass(base) }, 'extends ' + item.inherits[inheritedNames(item).indexOf(base)]) : null,
     h('span', { class: 'head-tools' },
       h('button', { type: 'button', onclick: () => showUses(buffer, item.nameR, item.name, item.name) }, 'Find uses'),
@@ -2062,9 +2370,20 @@ function renderClass(main, buffer, item, problems) {
     ...methods.map((method, i) => ({ key: 'm' + i, range: method.r })),
     ...implementedNames(item).map((name, i) => ({ key: 'n' + i, range: item.inheritsR?.[inheritedNames(item).indexOf(name)] ?? null })),
   ];
-  const assigned = assignProblems(problemsInside(problems, item.r), rows);
+  const inside = problemsInside(problems, item.r);
+  const assigned = assignProblems(inside, rows);
   const problemsOf = key => assigned.get(rows.find(row => row.key === key));
   revealRow(rows);
+  // The class's own problems, which no row holds: what it extends, its words, the overrides it lacks.
+  const ownProblems = inside.filter(problem => ![...assigned.values()].some(list => list.includes(problem)));
+  if (ownProblems.length) main.append(h('div', { class: 'page-problems' }, problemMessages(ownProblems)));
+  const missing = missingOverrides(item);
+  if (missing.length) {
+    main.append(h('p', { class: 'class-note needs-overrides' },
+      `${item.name} gets ${missing.length === 1 ? 'an abstract method' : 'abstract methods'} it must override: `,
+      missing.map(({ from, method }, i) => [i ? ', ' : '', span('w-fn', `${from}.${method.name}`), `(${method.params})`]), '. ',
+      h('button', { type: 'button', onclick: () => addMissingOverrides(buffer, item) }, missing.length === 1 ? 'Override it' : 'Override them')));
+  }
   // The interface methods each of its methods is, by their parameters: "implements Damageable".
   const implementing = new Map();
   for (const name of implementedNames(item)) {
@@ -2090,7 +2409,7 @@ function renderClass(main, buffer, item, problems) {
   main.append(h('section', { class: 'card' },
     h('div', { class: 'card-head' }, `CONSTRUCTORS (${constructors.length})`),
     constructors.length ? h('ul', { class: 'rows enum-rows class-rows' }, constructors.map((ctor, i) => constructorRow(buffer, item, ctor, i, problemsOf('k' + i))))
-      : h('p', { class: 'empty-note' }, `None: code makes a ${item.name} with new ${item.name}().`),
+      : h('p', { class: 'empty-note' }, item.modifier === 'abstract' ? 'None.' : `None: code makes a ${item.name} with new ${item.name}().`),
     h('button', { type: 'button', class: 'add-row', onclick: () => addConstructor(buffer, item) }, '+ Add constructor')));
 
   main.append(h('section', { class: 'card' },
@@ -2113,9 +2432,82 @@ function renderClass(main, buffer, item, problems) {
   }
 
   const object = item.name[0].toLowerCase() + item.name.slice(1);
+  const uses = `${object}.${fields.find(field => !(field.attrs || []).includes('static'))?.name ?? 'Field'} and ${object}.${methods[0]?.name ?? 'Method'}()`;
   main.append(h('p', { class: 'muted enum-note' },
-    `Code makes a ${item.name} with new ${item.name}(…) and uses it as ${object}.${fields.find(field => !(field.attrs || []).includes('static'))?.name ?? 'Field'}`
-    + ` and ${object}.${methods[0]?.name ?? 'Method'}(). Renaming the class or a member changes it everywhere it is used, in every file.`));
+    (item.modifier === 'abstract'
+      ? `${item.name} is abstract: code doesn't make one itself, but makes the classes that extend it, and can keep any of them in a ${item.name} variable to use it as ${uses}.`
+      : `Code makes a ${item.name} with new ${item.name}(…) and uses it as ${uses}.`)
+    + (item.modifier === 'sealed' ? ` ${item.name} is sealed: no class can extend it.` : '')
+    + ' Renaming the class or a member changes it everywhere it is used, in every file.'));
+}
+
+/** A drop-down of the class's kind: a change writes "abstract" or "sealed" before 'class', or takes it away. */
+function classKindSelect(buffer, item) {
+  return h('select', {
+    class: 'kind class-kind', 'aria-label': `Kind of class ${item.name}`,
+    title: `abstract: code makes only the classes that extend ${item.name}, which override its abstract methods · sealed: no class can extend ${item.name}`,
+    onchange: event => setClassKind(buffer, item, event.target.value),
+  }, [['', 'class'], ['abstract', 'abstract class'], ['sealed', 'sealed class']].map(([word, label]) =>
+    h('option', { value: word, selected: word === (item.modifier ?? '') }, label)));
+}
+
+async function setClassKind(buffer, item, word) {
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); render(); return; }
+  const subclasses = subclassesOf(item.name);
+  if (word === 'sealed' && subclasses.length) {
+    toast(`${subclasses.join(', ')} ${subclasses.length === 1 ? 'extends' : 'extend'} ${item.name}, and no class can extend a sealed one.`, 9000);
+    render(); return;
+  }
+  const abstractMethods = edits.classMethods(item).filter(isAbstract).map(method => method.name);
+  if (item.modifier === 'abstract' && abstractMethods.length) {
+    toast(`${abstractMethods.join(', ')} ${abstractMethods.length === 1 ? 'is' : 'are'} abstract, and only an abstract class has abstract methods. Give ${abstractMethods.length === 1 ? 'it a body' : 'them bodies'} first, or keep ${item.name} abstract.`, 9000);
+    render(); return;
+  }
+  const text = edits.setClassModifier(buffer.index, item, word);
+  if (text === null) { toast('Could not find where to write this. Change it in the code.', 6000); render(); return; }
+  const done = await changeChecked(buffer, text, `Make ${item.name} ${word ? (word === 'abstract' ? 'an abstract' : 'a sealed') + ' class' : 'a class that is neither abstract nor sealed'}?`,
+    `Checking what making ${item.name} ${word || 'a plain class'} would change…`,
+    word === 'abstract' ? ` Code can't make a ${item.name} itself with new ${item.name}(): it makes the classes that extend it.` : '');
+  if (done) toast(word === 'abstract' ? `${item.name} is abstract: code makes the classes that extend it. Its methods can now be abstract.`
+    : word === 'sealed' ? `${item.name} is sealed: no class can extend it.` : `${item.name} is neither abstract nor sealed now.`, 6000);
+}
+
+/**
+ * Makes a change after checking what it breaks: when it adds errors (or the compiler could not tell), asks first, with
+ * where. Resolves to whether the change was made.
+ */
+async function changeChecked(buffer, text, title, checking, note = '') {
+  const before = openTexts();
+  const check = await problemsAdded(buffer, text, checking);
+  if (changedSince(before).length) { toast('A file changed while the editor was checking. Try again.', 6000); render(); return false; }
+  if (!check || check.added.length) {
+    const count = check?.added.length ?? 0;
+    const answer = await ask({
+      title,
+      message: (!check ? 'The editor could not check what this would break.'
+        : `This breaks ${count} place${count === 1 ? '' : 's'}: ${count === 1 ? 'it shows' : 'they show'} as errors until changed.`) + note,
+      items: (check?.added || []).map(problem => `${relative(problem.file)}, line ${problem.r[0] + 1}: ${lineOf(problem.file, check.files, problem.r[0])} (${problem.message})`),
+      buttons: [{ label: 'Cancel', value: 'cancel', autofocus: true }, { label: 'Change anyway', value: 'change', class: 'danger' }],
+    });
+    if (answer !== 'change') { render(); return false; }
+  }
+  if (changedSince(before).length) { toast('A file changed meanwhile. Try again.', 6000); render(); return false; }
+  await applyText(buffer, text);
+  return true;
+}
+
+/** Adds overrides of the abstract methods a class gets and doesn't override yet, with no actions. */
+async function addMissingOverrides(buffer, item) {
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const fresh = classNamed(buffer, item.name)?.item ?? item;
+  const missing = missingOverrides(fresh);
+  if (!missing.length) { toast(`${item.name} overrides every abstract method it gets.`); return; }
+  const stubs = missing.map(({ method }) => edits.newMethod(`${accessOf(method)} override ${method.ret} ${method.name}(${method.params})`, method.ret === 'void' ? null : startingValue(method.ret)));
+  const result = edits.classAddMethod(buffer.index, fresh, stubs.join('\n\n'));
+  if (!result) { toast('Could not find where the methods of this class go. Add them in the code.', 6000); return; }
+  await applyText(buffer, result.text);
+  if (missing.length === 1) openBlockAt(buffer, item.name, result.at);
+  toast(`Added ${missing.map(({ method }) => method.name).join(', ')} to ${item.name}, with no actions yet. ${missing.length === 1 ? 'Add its actions here.' : 'Open each to add its actions.'}`, 8000);
 }
 
 /**
@@ -2176,6 +2568,61 @@ function kindSelect(buffer, item, member, choices) {
   }, choices.map(([word, label]) => h('option', { value: word, selected: word === kindOf(member) }, label)));
 }
 
+/** A drop-down of a field's kind: one for each object or static, readonly or not, or const. */
+function fieldKindSelect(buffer, item, field) {
+  return h('select', {
+    class: 'kind', 'aria-label': `Kind of ${field.name}`,
+    title: `static: one for the whole class, used as ${item.name}.${field.name} · readonly: only its starting value and the constructors of ${item.name} and the classes that extend it set it`
+      + ` · const: a value fixed when the code compiles, which uses no variable`,
+    onclick: event => event.stopPropagation(),
+    onchange: event => setFieldKind(buffer, item, field, event.target.value),
+  }, fieldKindChoices(item).map(([kind, label]) => h('option', { value: kind, selected: kind === fieldKindOf(field) }, label)));
+}
+
+async function setFieldKind(buffer, item, field, kind) {
+  const current = fieldKindOf(field);
+  if (kind === current) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); render(); return; }
+  const what = `${item.name}.${field.name}`;
+  if (kind === 'const' && !field.valueR) {
+    toast(`A const needs its value: give ${what} a starting value first (Value), as in const Number MaxZombies = 20;`, 8000);
+    render(); return;
+  }
+  const text = edits.setModifiers(buffer.index, field, FIELD_WORDS, kind.split(' ').filter(Boolean));
+  if (text === null) { render(); return; }
+  const wasStatic = current === 'const' || current.includes('static'), isStatic = kind === 'const' || kind.includes('static');
+  const label = fieldKindChoices(item).find(([word]) => word === kind)?.[1] ?? kind;
+  const done = await changeChecked(buffer, text, `Make ${what} ${label}?`, `Checking what making ${what} ${label} would change…`,
+    (kind.includes('readonly') && !current.includes('readonly') ? ` Only its starting value and the constructors of ${item.name} and the classes that extend it can set a readonly field.` : '')
+    + (kind === 'const' ? ' A const is a value fixed when the code compiles: nothing can set it, and its value can use only numbers, text, enums and other consts.' : '')
+    + (isStatic && !wasStatic ? ` Code uses it through the class (${what}), not through one ${item.name}.` : '')
+    + (wasStatic && !isStatic ? ` Code then uses ${field.name} through one ${item.name}, not through the class.` : ''));
+  if (!done) return;
+  if (kind === 'const') toast(`${what} is const: code uses its value as ${what}, and it takes no variable.`, 6000);
+  else if (kind.includes('readonly')) toast(`${what} is readonly: only its starting value and the constructors of ${item.name} and the classes that extend it set it.`, 6000);
+}
+
+/** A drop-down of an override's kind: an override, or a sealed one that no class past this one can override again. */
+function overrideKindSelect(buffer, item, method) {
+  const sealed = (method.attrs || []).includes('sealed');
+  return h('select', {
+    class: 'kind', 'aria-label': `Kind of ${method.name}`,
+    title: `sealed: the classes that extend ${item.name} can't override ${method.name} again`,
+    onclick: event => event.stopPropagation(),
+    onchange: event => setOverrideSealed(buffer, item, method, event.target.value === 'sealed'),
+  }, [['', 'override'], ['sealed', 'sealed override']].map(([word, label]) => h('option', { value: word, selected: (word === 'sealed') === sealed }, label)));
+}
+
+async function setOverrideSealed(buffer, item, method, sealed) {
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); render(); return; }
+  const text = edits.setModifiers(buffer.index, method, ['sealed'], sealed ? ['sealed'] : []);
+  if (text === null) { render(); return; }
+  const what = `${item.name}.${method.name}`;
+  const done = await changeChecked(buffer, text, sealed ? `Seal ${what}?` : `Unseal ${what}?`, `Checking what ${sealed ? 'sealing' : 'unsealing'} ${what} would change…`,
+    sealed ? ` The classes that extend ${item.name} can't override ${method.name} again.` : '');
+  if (done) toast(sealed ? `${what} is sealed: the classes that extend ${item.name} can't override it again.` : `The classes that extend ${item.name} can override ${method.name} again.`, 6000);
+}
+
 /** A row's buttons. They act on the row without selecting it first. */
 function rowTool(label, action, extra = {}) {
   return h('button', { type: 'button', ...extra, onclick: event => { event.stopPropagation(); action(); } }, label);
@@ -2204,7 +2651,7 @@ function classFieldRow(buffer, item, field, i, count, rowProblems) {
     h('span', { class: 'enum-name' }, field.cm ? span('comment', field.cm) : null, nameCell),
     h('span', { class: 'member-type' }, typeCell),
     h('span', { class: 'member-value' }, valueCell),
-    kindSelect(buffer, item, field, [['', `each ${item.name}`], ['static', 'static']]),
+    fieldKindSelect(buffer, item, field),
     accessSelect(buffer, item, field),
     problemMessages(rowProblems)),
   h('span', { class: 'tools' },
@@ -2281,12 +2728,15 @@ function methodRow(buffer, item, method, i, rowProblems, interfaces = null) {
   const memberIndex = item.members.indexOf(method);
   const open = () => select({ list: 'advanced', ordinal: state.open.ordinal, member: memberIndex });
   const overrides = (method.attrs || []).includes('override');
-  const tags = (method.attrs || []).filter(attr => !ACCESS.includes(attr) && !KINDS.includes(attr));
+  // An abstract method has no actions to open: the classes that extend its class give theirs.
+  const abstract = isAbstract(method);
+  const tags = (method.attrs || []).filter(attr => !ACCESS.includes(attr) && !KINDS.includes(attr) && !['override', 'abstract', 'sealed'].includes(attr));
   if (method.macro) tags.push('macro');
   if (method.subroutine) tags.push(`subroutine "${method.subroutine}"`);
   if (interfaces?.length) tags.push('implements ' + interfaces.join(', '));
   const nameCell = state.editing === 'class-method:' + i
     ? inlineInput({ key: 'class-method:' + i, value: method.name, label: 'Method name', onCommit: name => renameClassMember(buffer, item, method, name) })
+    : abstract ? h('span', { class: 'w-fn', title: `Abstract: each class that extends ${item.name} gives its actions` }, method.name)
     : h('span', { class: 'w-fn', ondblclick: open, title: 'Double-click to open' }, method.name);
   return h('li', {
     class: ['row', state.activeRow === key && 'active', rowProblems && 'has-error'].filter(Boolean).join(' '),
@@ -2297,12 +2747,14 @@ function methodRow(buffer, item, method, i, rowProblems, interfaces = null) {
     h('span', { class: 'enum-name' }, method.doc ? span('comment', method.doc) : null, nameCell, '(', span('w-arg-name', parametersText(method.params)), ')',
       tags.map(tag => span('member-tag', tag))),
     h('span', { class: 'member-type' }, span('w-type', method.ret ?? 'void')),
-    // An override takes its kind from the method it overrides.
-    overrides ? span('access-text kind-text', 'override') : kindSelect(buffer, item, method, [['', 'normal'], ['virtual', 'virtual'], ['static', 'static']]),
+    // An override takes its kind from the method it overrides, and can be sealed.
+    abstract ? span('access-text kind-text', 'abstract')
+      : overrides ? overrideKindSelect(buffer, item, method)
+      : kindSelect(buffer, item, method, [['', 'normal'], ['virtual', 'virtual'], ['static', 'static']]),
     accessSelect(buffer, item, method),
     problemSummary(rowProblems)),
   h('span', { class: 'tools' },
-    rowTool('Open', open),
+    abstract ? null : rowTool('Open', open),
     rowTool('Rename', () => startEditing('class-method:' + i)),
     rowTool('Uses', () => showUses(buffer, method.nameR, method.name, `${item.name}.${method.name}`, { except: method.nameR })),
     rowTool('Delete', () => deleteMethod(buffer, item, method), { class: 'danger' })));
@@ -2311,6 +2763,9 @@ function methodRow(buffer, item, method, i, rowProblems, interfaces = null) {
 /** What a class gets from the classes it extends, with Override for the methods it can override. */
 function renderInherited(main, buffer, item, methods) {
   const overridden = new Set(methods.map(method => method.name + '(' + (method.params || []).map(parameter => parameter.type).join(', ') + ')'));
+  const needed = new Set(missingOverrides(item).map(({ from, method }) => `${from}.${method.name}(${method.types})`));
+  // The methods a nearer class sealed: no class past it can override them again.
+  const sealed = new Set();
   for (const { name, info } of ancestors(item)) {
     if (!info) {
       main.append(h('p', { class: 'muted class-note' }, `${name} is not declared in this folder's files, so what ${item.name} gets from it is not listed here.`));
@@ -2322,13 +2777,17 @@ function renderInherited(main, buffer, item, methods) {
         h('span', { class: 'member-type' }, span('w-type', typeName(field.type))),
         span('access-text', accessOf(field)))));
     const methodRows = info.methods.map(method => {
-      const canOverride = !method.macro && !method.attrs.includes('static') && (method.attrs.includes('virtual') || method.attrs.includes('override'));
-      const done = overridden.has(`${method.name}(${method.types})`);
-      return h('li', { class: 'row' },
+      const key = `${method.name}(${method.types})`;
+      const canOverride = overridable(method) && !sealed.has(key);
+      const done = overridden.has(key);
+      const needs = needed.has(`${name}.${key}`);
+      return h('li', { class: 'row' + (needs ? ' needs-override' : '') },
         h('div', { class: 'enum-cells' },
           h('span', { class: 'enum-name' }, span('w-fn', method.name), '(', span('w-arg-name', method.params), ')',
             method.attrs.filter(attr => !ACCESS.includes(attr)).map(attr => span('member-tag', attr)), method.macro ? span('member-tag', 'macro') : null,
-            done ? span('member-tag on', `overridden in ${item.name}`) : null),
+            done ? span('member-tag on', `overridden in ${item.name}`) : null,
+            needs ? span('member-tag warn', `${item.name} must override it`) : null,
+            sealed.has(key) && !done ? span('member-tag', 'sealed further down') : null),
           h('span', { class: 'member-type' }, span('w-type', method.ret)),
           span('access-text', accessOf(method))),
         canOverride && !done ? h('span', { class: 'tools' }, rowTool('Override', () => overrideMethod(buffer, item, method))) : null);
@@ -2338,6 +2797,7 @@ function renderInherited(main, buffer, item, methods) {
         h('button', { type: 'button', class: 'link card-link', onclick: () => openClass(name) }, 'Open ' + name)),
       fieldRows.length || methodRows.length ? h('ul', { class: 'rows enum-rows class-rows' }, fieldRows, methodRows)
         : h('p', { class: 'empty-note' }, `${name} has no fields or methods.`)));
+    for (const method of info.methods) if (method.attrs.includes('sealed')) sealed.add(`${method.name}(${method.types})`);
   }
 }
 
@@ -2579,19 +3039,28 @@ async function addMethod(buffer, item) {
         ['', `Normal: runs for one ${item.name}`],
         ['virtual', `Virtual: classes that extend ${item.name} can override it`],
         ['static', `Static: runs for the whole class, as ${item.name}.Name()`],
+        // Only an abstract class has abstract methods.
+        ...(item.modifier === 'abstract' ? [['abstract', `Abstract: no actions here; each class that extends ${item.name} gives its own`]] : []),
       ] },
     ],
-    check: ({ name, params, returns }) => (name.trim() ? memberNameProblem(item, name.trim()) : 'Give the method a name.')
-      ?? readParameters(params).problem ?? (returns.trim() === 'void' || !returns.trim() ? null : typeProblem(returns.trim())),
+    check: ({ name, params, returns, access, kind }) => (name.trim() ? memberNameProblem(item, name.trim()) : 'Give the method a name.')
+      ?? readParameters(params).problem ?? (returns.trim() === 'void' || !returns.trim() ? null : typeProblem(returns.trim()))
+      ?? (kind === 'abstract' && access === 'private' ? `The classes that extend ${item.name} must see an abstract method: make it public or protected.` : null),
   });
   if (!answer) return;
   if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
   const fresh = classNamed(buffer, item.name)?.item ?? item;
   const name = answer.name.trim(), returns = answer.returns.trim() || 'void';
   const head = `${answer.access} ${answer.kind ? answer.kind + ' ' : ''}${returns} ${name}(${readParameters(answer.params).code})`;
-  const result = edits.classAddMethod(buffer.index, fresh, edits.newMethod(head, returns === 'void' ? null : startingValue(returns)));
+  const abstract = answer.kind === 'abstract';
+  const result = edits.classAddMethod(buffer.index, fresh, abstract ? head + ';' : edits.newMethod(head, returns === 'void' ? null : startingValue(returns)));
   if (!result) { toast('Could not find where the methods of this class go. Add the method in the code.', 6000); return; }
   await applyText(buffer, result.text);
+  if (abstract) {
+    const subclasses = subclassesOf(item.name);
+    toast(`Added abstract ${item.name}.${name}. ${subclasses.length ? `${subclasses.join(', ')} must override it: their pages have Override them.` : `Each class that extends ${item.name} overrides it.`}`, 8000);
+    return;
+  }
   openBlockAt(buffer, item.name, result.at);
   toast(`Added ${item.name}.${name}. Add its actions here.`);
 }
@@ -2685,7 +3154,8 @@ async function overrideMethod(buffer, item, method) {
 
 async function addClass(buffer) {
   if (!buffer) return;
-  const classes = [...new Set([...state.projectSymbols.values()].flatMap(entry => (entry.classes || []).map(info => info.name)))].sort();
+  // A sealed class can't be extended, so it isn't offered.
+  const classes = [...new Set([...state.projectSymbols.values()].flatMap(entry => (entry.classes || []).filter(info => info.modifier !== 'sealed').map(info => info.name)))].sort();
   const answer = await askFields({
     title: 'New class',
     message: 'A class describes objects that keep their own values (fields) and can run actions (methods), such as each player\'s weapon. Add its fields and methods on its page.',
@@ -2702,6 +3172,7 @@ async function addClass(buffer) {
       if (typeNames(buffer).has(name)) return `There is already a type called ${name}. Pick another name.`;
       if (base && !/^[A-Za-z_]\w*(\s*<.+>)?$/.test(base)) return 'Extends names one class, such as Weapon.';
       if (base === name) return 'A class cannot extend itself.';
+      if (base && classSummary(base.replace(/<[\s\S]*$/, '').trim())?.modifier === 'sealed') return `${base} is sealed: no class can extend it.`;
       return null;
     },
   });
@@ -2712,7 +3183,9 @@ async function addClass(buffer) {
   await applyText(buffer, edits.insertBlock(buffer.index, lastClass?.r ?? null, edits.newClass(buffer.index.eol, name, answer.base.trim())));
   const found = classNamed(buffer, name);
   if (found) select({ list: 'advanced', ordinal: found.ordinal });
-  toast(`Added class ${name}. Add its fields and methods here.`, 6000);
+  const owed = found ? missingOverrides(found.item).length : 0;
+  toast(`Added class ${name}. Add its fields and methods here.`
+    + (owed ? ` It must override ${owed === 1 ? 'an abstract method' : owed + ' abstract methods'} of ${answer.base.trim()}: Override ${owed === 1 ? 'it' : 'them'} adds ${owed === 1 ? 'it' : 'them'}.` : ''), 8000);
 }
 
 // ~ Interfaces ~
@@ -3037,9 +3510,15 @@ async function implementInterface(buffer, item) {
     return;
   }
   if (item.generics?.length) { toast(`${item.name} has type arguments, so it can't implement an interface.`, 6000); return; }
+  // An interface in a namespace the class doesn't see (from its own namespace, or with a using) is named with it.
+  const classContext = context(buffer, null, { namespace: item.ns ?? null });
+  const written = name => {
+    const ns = symbols().interfaces.get(name)?.ns;
+    return ns && !namespaceSeen(ns, classContext) ? `${ns}.${name}` : name;
+  };
   const describe = name => {
     const methods = interfaceMethodsOf(name);
-    return methods.length ? `${name}: ${methods.map(methodText).join(', ')}`.slice(0, 120) : `${name}: no methods yet`;
+    return methods.length ? `${written(name)}: ${methods.map(methodText).join(', ')}`.slice(0, 120) : `${written(name)}: no methods yet`;
   };
   const answer = await askFields({
     title: `Implement an interface in ${item.name}`,
@@ -3053,8 +3532,8 @@ async function implementInterface(buffer, item) {
   if (!answer) return;
   if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
   const fresh = classNamed(buffer, item.name)?.item ?? item;
-  const named = edits.classAddInherited(buffer.index, fresh, answer.name);
-  if (!named) { toast(`Could not find where ${item.name} names its types. Add ": ${answer.name}" after its name in the code.`, 6000); return; }
+  const named = edits.classAddInherited(buffer.index, fresh, written(answer.name));
+  if (!named) { toast(`Could not find where ${item.name} names its types. Add ": ${written(answer.name)}" after its name in the code.`, 6000); return; }
   const before = buffer.text;
   const changes = [edits.diffEdit(before, named)];
   const missing = answer.stubs ? missingMethods(item.name, answer.name) : [];
@@ -3298,7 +3777,7 @@ async function deleteType(buffer, item, word) {
 
 /** "(Player killer) · 2 listeners": an event's parameters and listeners, for the outline. */
 function eventOutlineSummary(item) {
-  const count = symbols().events.get(item.name)?.listeners.length ?? 0;
+  const count = symbols().events.get(wholeItemName(item))?.listeners.length ?? 0;
   return `(${parametersText(item.params)}) · ${count === 1 ? '1 listener' : count + ' listeners'}`;
 }
 
@@ -3340,6 +3819,12 @@ function eventNameProblem(name, ignore = null) {
   return null;
 }
 
+/** The events a listener can name from where `seenFrom` (a context) is: those its name alone finds there. */
+function listenableEvents(seenFrom) {
+  const events = symbols().events;
+  return [...events.values()].filter(info => writtenName(events, info, seenFrom) === (info.short ?? info.name));
+}
+
 /** Opens the page of an event or listener, in its own file if it is another file of the folder. */
 async function openEventItem(path, find, what) {
   if (path && path !== state.current) {
@@ -3352,7 +3837,7 @@ async function openEventItem(path, find, what) {
 }
 
 function renderEvent(main, buffer, item, problems) {
-  const info = symbols().events.get(item.name);
+  const info = symbols().events.get(wholeItemName(item));
   const listeners = info?.listeners ?? [];
   const title = state.editing === 'event-name'
     ? inlineInput({ key: 'event-name', value: item.name ?? '', label: 'Event name', onCommit: name => renameEvent(buffer, item, name) })
@@ -3400,7 +3885,7 @@ function renderEvent(main, buffer, item, problems) {
         span('muted', ` ${here ? 'this file' : relative(listener.path)}, line ${listener.line + 1}`
           + (listener.notCompiled ? ' · not run: the compiled mode does not import this file' : ''))));
     })) : h('p', { class: 'empty-note' }, 'None yet: firing it does nothing until it has a listener.'),
-    h('button', { type: 'button', class: 'add-row', onclick: () => addListener(buffer, item.name) }, '+ Add listener')));
+    h('button', { type: 'button', class: 'add-row', onclick: () => addListener(buffer, item.name, item.ns ? item : null) }, '+ Add listener')));
 
   // Where the listeners' actions go: where it is fired, or in one subroutine each firing calls.
   main.append(h('section', { class: 'card' }, h('div', { class: 'card-head' }, 'HOW IT RUNS'),
@@ -3534,26 +4019,32 @@ async function addEvent(buffer) {
 }
 
 /** Adds a listener of an event (asked for when not given) after the file's last event or listener. */
-async function addListener(buffer, eventName = null) {
-  const events = [...symbols().events.values()].sort((a, b) => a.name.localeCompare(b.name));
-  if (!events.length) { toast('Add an event first: a listener runs when its event is fired.', 6000); return; }
+async function addListener(buffer, eventName = null, afterItem = null) {
+  if (!symbols().events.size) { toast('Add an event first: a listener runs when its event is fired.', 6000); return; }
+  // It goes after the file's last event or listener (or after afterItem, its event), so in that one's namespace: it can
+  // listen to the events seen there.
+  const where = context(buffer, null, { namespace: (afterItem ?? outlineOf(buffer).events.at(-1))?.ns ?? null });
+  const events = listenableEvents(where).sort((a, b) => a.name.localeCompare(b.name));
+  const elsewhere = symbols().events.size - events.length;
+  const usingNote = elsewhere ? ` Events in another namespace need "using" first: add one on the Namespaces page.` : '';
+  if (!events.length) { toast(`This file sees no events.${usingNote}`, 8000); return; }
   let name = eventName;
   if (!name) {
     const answer = await askFields({
       title: 'New listener',
-      message: 'A listener is actions that run each time its event is fired. An event can have any number of listeners, in any file: they run one after another.',
+      message: 'A listener is actions that run each time its event is fired. An event can have any number of listeners, in any file: they run one after another.' + usingNote,
       okLabel: 'Add listener',
-      fields: [{ key: 'event', label: 'Event', value: events[0].name, choices: events.map(info => [info.name, `${info.name}(${parametersText(info.params)})`]) }],
+      fields: [{ key: 'event', label: 'Event', value: events[0].short ?? events[0].name, choices: events.map(info => [info.short ?? info.name, `${info.name}(${parametersText(info.params)})`]) }],
     });
     if (!answer) return;
     name = answer.event;
   }
   if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
   const lists = outlineOf(buffer);
-  const last = lists.events.at(-1);
-  await applyText(buffer, edits.insertBlock(buffer.index, last?.r ?? null, `on ${name}\n{\n}`));
-  // It went after the last one, so it is last.
-  select({ list: 'events', ordinal: outlineOf(buffer).events.length - 1 });
+  const after = (afterItem && lists.events.find(other => String(other.r) === String(afterItem.r))) ?? lists.events.at(-1) ?? null;
+  await applyText(buffer, edits.insertBlock(buffer.index, after?.r ?? null, `on ${name}\n{\n}`));
+  // It went right after `after`.
+  select({ list: 'events', ordinal: lists.events.indexOf(after) + 1 });
   toast(`Added a listener of ${name}. Add the actions it runs when ${name} is fired.`, 6000);
 }
 
@@ -3576,17 +4067,20 @@ async function deleteListener(buffer, item) {
 
 function renderListener(main, buffer, item, problems) {
   const events = symbols().events;
-  const info = events.get(item.name);
+  // "on Scored" listens to the Scored its namespace sees.
+  const seenFrom = context(buffer, null, { namespace: item.ns ?? null });
+  const info = lookup(events, item.name, seenFrom);
   const parameters = info?.params || [];
   const listenerContext = context(buffer, localNames(item.body, parameters), { types: localTypes(item.body, parameters) });
   main.append(h('div', { class: 'rule-head' }, h('h1', null, 'On ', item.name ?? '?'),
     h('span', { class: 'head-tools' },
-      info ? h('button', { type: 'button', onclick: () => openEventItem(info.path, other => other.k === 'event' && other.name === item.name, `event ${item.name}`) }, `Event ${item.name}`) : null,
+      info ? h('button', { type: 'button', onclick: () => openEventItem(info.path, other => other.k === 'event' && wholeItemName(other) === info.name, `event ${info.name}`) }, `Event ${info.name}`) : null,
       h('button', { type: 'button', class: 'danger', onclick: () => deleteListener(buffer, item) }, 'Delete listener'))));
   if (item.doc) main.append(h('p', { class: 'help-doc' }, item.doc));
 
-  // Which event it listens to. Choosing another moves it there: its actions then run when that one is fired.
-  const names = [...events.keys()].sort();
+  // Which event it listens to. Choosing another moves it there: its actions then run when that one is fired. A listener
+  // names its event alone, so these are the events its namespace sees.
+  const names = listenableEvents(seenFrom).map(event => event.short ?? event.name).sort();
   const position = info?.listeners.findIndex(listener => listener.path === buffer.path && listener.line === item.nameR?.[0]) ?? -1;
   main.append(h('section', { class: 'card' }, h('div', { class: 'card-head' }, 'RUNS WHEN FIRED'),
     h('div', { class: 'settings-row' },
@@ -3829,7 +4323,7 @@ function machineOutlineSummary(item) {
 
 /** What the wording and picker know of a machine on its pages: { name, states, playervar, doc }. */
 function machineInfo(item) {
-  return { name: item.name, states: (item.states || []).map(machineState => machineState.name).filter(Boolean), playervar: !!item.playervar, doc: item.doc ?? null };
+  return { name: wholeItemName(item), short: item.name, ns: item.ns ?? null, states: (item.states || []).map(machineState => machineState.name).filter(Boolean), playervar: !!item.playervar, doc: item.doc ?? null };
 }
 
 /** Why a machine cannot be called `name`, or null. `ignore` is the machine being renamed. */
@@ -4597,24 +5091,28 @@ function renderVariables(main, buffer, variables) {
   const variableContext = context(buffer);
   const notCollections = variableContext.symbols.notCollections;
   main.append(h('div', { class: 'rule-head' }, h('h1', null, 'Variables'), span('muted', relative(buffer.path))));
-  // Properties at the top of the file have a card of their own.
-  const inTable = (variable, scope) => variable.scope === scope && !(!scope && isProperty(variable));
+  // Properties at the top of the file have a card of their own. A variable that is neither global nor player has no
+  // scope at all (the server leaves nulls out), so it goes in the last table.
+  const inTable = (variable, scope) => (variable.scope ?? null) === scope && !(!scope && isProperty(variable));
   const table = scope => h('section', { class: 'card' },
     h('div', { class: 'card-head' }, `${scope === 'global' ? 'GLOBAL' : scope === 'player' ? 'PLAYER' : 'OTHER'} (${variables.filter(variable => inTable(variable, scope)).length})`,
       scope ? h('button', { type: 'button', onclick: () => addVariable(buffer, scope) }, `+ Add ${scope} variable`) : null),
     h('div', { class: 'card-body' }, h('table', { class: 'table' },
       h('tr', null, h('th', null, 'Name'), h('th', null, 'Type'), h('th', null, 'ID'), h('th', null, 'Starts as'), h('th', null, '')),
       variables.filter(variable => inTable(variable, scope)).map(variable => {
-        const key = 'var:' + variable.name;
+        const key = 'var:' + wholeItemName(variable);
+        // One in a namespace: its value reads that namespace's names alone.
+        const valueContext = variable.ns ? context(buffer, null, { namespace: variable.ns }) : variableContext;
         const what = `${scope === 'player' ? 'player' : scope === 'global' ? 'global' : ''} variable ${variable.name}`.trim();
         return h('tr', null,
           h('td', { class: 'w-var' }, state.editing === key && variable.nameR
             ? inlineInput({ key, value: variable.name, label: 'Variable name', onCommit: name => renameSymbol(buffer, variable.nameR, variable.name, name, what) })
-            : [variable.name, ...tagChips(buffer, variable)]),
+            : [variable.name, ...wordChips(variable), ...tagChips(buffer, variable),
+              variable.ns ? h('span', { class: 'ns-tag', title: `In namespace ${variable.ns}: code elsewhere writes ${variable.ns}.${variable.name}` }, variable.ns) : null]),
           h('td', { class: 'muted', title: variable.type && variable.type !== 'define' ? variable.type : null }, friendlyType(variable.type, notCollections)),
           h('td', { class: 'muted' }, variable.id ?? ''),
           // A collection without a value of its own starts empty, not as 0; a cooldown starts ready.
-          h('td', null, variable.value ? expressionWords(variable.value, variableContext)
+          h('td', null, variable.value ? expressionWords(variable.value, valueContext)
             : span('muted', COLLECTIONS[parseCollectionType(variable.type, notCollections)?.kind]?.startsAs ?? '—'),
             hasTag(variable, 'Setting') ? span('muted', ', or what the lobby sets') : null),
           h('td', { class: 'row-tools' }, variable.nameR ? [
@@ -4655,6 +5153,12 @@ const TAG_WORDS = { Setting: 'lobby setting', Hud: 'on screen', Inspect: 'logged
 
 function hasTag(variable, name) {
   return (variable.tags || []).some(tag => tag.name === name);
+}
+
+/** readonly and const as chips: what can set the variable. */
+function wordChips(variable) {
+  const titles = { readonly: 'Only its starting value sets it', const: 'A value fixed when the code compiles: nothing sets it, and it takes no variable' };
+  return (variable.attrs || []).filter(word => titles[word]).map(word => h('span', { class: 'member-tag', title: titles[word] }, word));
 }
 
 /** The variable's tags as chips; each one's title is the tag as written. */
@@ -4894,6 +5398,185 @@ async function addVariable(buffer, scope) {
   toast(holds
     ? `Added ${name}, a ${what}${imported ? `, and the import of the OSTW library’s ${group}` : ''}. Its actions are in "+ Add action".`
     : `Added ${what} ${name}.`, 6000);
+}
+
+// ~ Namespaces: names kept apart, and usings ~
+// "namespace Shapes { ... }" (or "namespace Shapes;" for a whole file) keeps the names in it apart from the rest of the
+// project: other code writes Shapes.Draw(), Shapes.count, new Shapes.Circle(). "using Shapes;" at the top of a file lets
+// that file write them alone. The bundled library is in the namespace Library: a project's own Set or Clamp is the one
+// its code means, and Library.Set the library's.
+
+/** "using Shapes · namespace Geometry", for the outline. */
+function namespacesSummary(written, usings) {
+  const parts = [...usings.map(using => `using ${using.name}`), ...written.map(ns => `namespace ${ns.name}`)];
+  return parts.length ? parts.join(' · ').slice(0, 80) : 'None';
+}
+
+/** The namespace blocks of a file ("namespace Shapes { ... }"): where items can be moved. */
+function namespaceBlocks(buffer) {
+  return (buffer.parse?.namespaces || []).filter(ns => !ns.fileScoped && ns.keywordR && ns.openR && ns.closeR);
+}
+
+/** On an item's page: the namespace it is in, and a way to move it to another of the file's namespace blocks. */
+function namespaceHead(main, buffer, root) {
+  const head = main.querySelector('.rule-head');
+  if (!root || !head) return;
+  const blocks = namespaceBlocks(buffer);
+  if (root.ns) head.querySelector('h1, input')?.after(h('span', { class: 'badge ns-badge', title: `Code elsewhere writes ${root.ns}.${root.name ?? 'Name'}, or uses it after "using ${root.ns};"` }, `in namespace ${root.ns}`));
+  if (!blocks.length || !root.r) return;
+  let tools = head.querySelector('.head-tools');
+  if (!tools) head.append(tools = h('span', { class: 'head-tools' }));
+  tools.prepend(h('button', { type: 'button', onclick: () => moveItemToNamespace(buffer, root) }, 'Move to namespace…'));
+}
+
+function renderNamespaces(main, buffer) {
+  const written = buffer.parse.namespaces || [], usings = buffer.parse.usings || [];
+  const problems = problemsFor(buffer.path);
+  const items = Object.values(outlineOf(buffer)).flat();
+  main.append(h('div', { class: 'rule-head' }, h('h1', null, 'Namespaces and usings'),
+    h('span', { class: 'head-tools' }, h('button', { type: 'button', onclick: () => addNamespace(buffer) }, '+ Add namespace'))));
+  main.append(h('p', { class: 'help-doc' }, 'A namespace keeps its names apart from the rest of the project, so two parts of a mode can each have '
+    + 'a Spawn or a Set of their own. Code outside a namespace writes its name first: Shapes.Draw(), Shapes.count. A using '
+    + 'at the top of a file lets that file write them alone. The OSTW library is in the namespace Library: when the '
+    + 'project has a Set of its own, Library.Set is the library’s.'));
+
+  const pageProblems = [...written, ...usings].flatMap(part => problemsInside(problems, part.keywordR ?? part.r));
+  if (pageProblems.length) main.append(h('div', { class: 'page-problems' }, problemMessages(pageProblems)));
+
+  main.append(h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, `NAMESPACES IN THIS FILE (${written.length})`),
+    written.length ? h('table', { class: 'table' }, written.map((ns, i) => {
+      const key = 'namespace-name:' + i;
+      const own = ns.name.split('.').at(-1);
+      const count = items.filter(item => item.ns === ns.name).length;
+      const nameCell = state.editing === key && ns.nameR
+        ? inlineInput({ key, value: own, label: 'Namespace name', onCommit: name => renameNamespace(buffer, ns, name) })
+        : h('span', { class: 'w-scope ns-name', ondblclick: () => ns.nameR && startEditing(key) }, ns.name);
+      return h('tr', null, h('td', null, nameCell),
+        h('td', { class: 'muted' }, ns.fileScoped ? 'the whole file' : `${count} item${count === 1 ? '' : 's'}`),
+        h('td', null, ns.nameR ? h('button', { type: 'button', onclick: () => startEditing(key) }, 'Rename') : null));
+    })) : h('p', { class: 'empty-note' }, 'None: this file’s names are at the project’s top level.')));
+
+  main.append(h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, `USINGS (${usings.length})`, h('button', { type: 'button', onclick: () => addUsingTo(buffer) }, '+ Add using')),
+    usings.length ? h('table', { class: 'table' }, usings.map(using => h('tr', null,
+      h('td', null, span('w-fn', 'using '), span('w-scope', using.name)),
+      h('td', { class: 'muted' }, `this file writes ${using.name}’s names alone`),
+      h('td', null, h('button', { type: 'button', class: 'danger', onclick: () => removeUsingFrom(buffer, using) }, 'Remove')))))
+      : h('p', { class: 'empty-note' }, 'None.')));
+
+  // Every namespace of the project, for reference.
+  const all = (state.compile?.namespaces || []).filter(info => !info.lib);
+  if (all.length) {
+    main.append(h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, `IN THE PROJECT (${all.length})`),
+      h('table', { class: 'table' }, all.map(info => h('tr', null, h('td', null, span('w-scope', info.name)),
+        h('td', { class: 'muted' }, info.file ? `${relative(info.file)}, line ${info.line + 1}` : ''))))));
+  }
+}
+
+/** The namespaces a file could add a using of: the project's (and Library), except those it uses or is in already. */
+function usingChoices(buffer) {
+  const used = new Set((buffer.parse?.usings || []).map(using => using.name));
+  const own = new Set((buffer.parse?.namespaces || []).filter(ns => ns.fileScoped).map(ns => ns.name));
+  return [...symbols().namespaces].filter(name => !used.has(name) && !own.has(name)).sort((a, b) => a.localeCompare(b));
+}
+
+async function addUsingTo(buffer) {
+  const choices = usingChoices(buffer);
+  if (!choices.length) {
+    toast(symbols().namespaces.size ? 'This file already has a using of every namespace.' : 'This project has no namespaces yet. Use "+ Add namespace" to make one.', 6000);
+    return;
+  }
+  const answer = await askFields({
+    title: 'Add a using',
+    message: 'This file can then write the namespace’s names alone: Draw() for Shapes.Draw(). When two of its usings have a name, the first one’s wins.',
+    okLabel: 'Add using',
+    fields: [{ key: 'name', label: 'Namespace', value: choices[0], choices: choices.map(name => [name, name]) }],
+  });
+  if (!answer) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const after = (buffer.parse.usings || []).at(-1)?.r ?? outlineOf(buffer).imports.at(-1)?.r ?? null;
+  await applyText(buffer, edits.addUsing(buffer.index, after, answer.name));
+  toast(`Added using ${answer.name}.`);
+}
+
+async function removeUsingFrom(buffer, using) {
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  await applyText(buffer, edits.removeUsing(buffer.index, using));
+  toast(`Removed using ${using.name}. Code that wrote its names alone needs ${using.name}. before them: Problems lists it. Undo brings it back.`, 8000);
+}
+
+async function addNamespace(buffer) {
+  const answer = await askFields({
+    title: 'New namespace',
+    message: 'A block at the end of this file. Move items into it with "Move to namespace…" on their pages. Name it with letters, digits and _, for example Shapes.',
+    okLabel: 'Add namespace',
+    fields: [{ key: 'name', label: 'Name', value: '', placeholder: 'Shapes' }],
+    check: ({ name }) => namespaceNameProblem(name.trim()),
+  });
+  if (!answer) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const name = answer.name.trim();
+  await applyText(buffer, edits.insertBlock(buffer.index, null, edits.newNamespace(buffer.index.eol, name)));
+  toast(`Added namespace ${name}. Move items into it with "Move to namespace…" on their pages.`, 6000);
+}
+
+/** Why a new namespace can't be called `name`, or null. */
+function namespaceNameProblem(name) {
+  if (!name) return 'Give the namespace a name.';
+  const problem = nameProblem(name);
+  if (problem) return problem;
+  if (name === 'Library') return 'Library is the OSTW library’s namespace. Pick another name.';
+  return null;
+}
+
+async function renameNamespace(buffer, ns, name) {
+  name = name.trim();
+  const own = ns.name.split('.').at(-1);
+  if (name === own) { render(); return; }
+  const problem = namespaceNameProblem(name);
+  if (problem) { toast(problem, 6000); render(); return; }
+  // The last part of its name: Round in "namespace Shapes.Round".
+  const range = [ns.nameR[2], ns.nameR[3] - own.length, ns.nameR[2], ns.nameR[3]];
+  await renameSymbol(buffer, range, own, name, `namespace ${ns.name}`);
+}
+
+/** Moves an item at the top of the file into one of its namespace blocks, or out of them. */
+async function moveItemToNamespace(buffer, item) {
+  const blocks = namespaceBlocks(buffer);
+  const inside = blocks.filter(block => contains(block.r, item.r[0], item.r[1]));
+  const outermost = inside.length ? inside.reduce((outer, block) => (contains(outer.r, block.r[0], block.r[1]) ? outer : block)) : null;
+  const top = (buffer.parse.namespaces || []).find(ns => ns.fileScoped)?.name ?? null;
+  const current = inside.length ? inside.reduce((inner, block) => (contains(inner.r, block.r[0], block.r[1]) ? block : inner)) : null;
+  const choices = [...(inside.length ? [['', top ? `${top} (the whole file’s)` : 'None: the file’s top level']] : []),
+    ...blocks.filter(block => block !== current).map(block => [String(blocks.indexOf(block)), block.name])];
+  if (!choices.length) { toast('This file has no other namespace to move it to.'); return; }
+  const what = item.name ?? kindName(item);
+  // Code doesn't name a rule or a listener: those run the same, and read the names of the namespace they are in.
+  const named = item.k !== 'rule' && item.k !== 'listener';
+  const answer = await askFields({
+    title: `Move ${what} to a namespace`,
+    message: named
+      ? `Code elsewhere then writes ${current ? 'its new' : 'the'} namespace’s name before ${what}, or has a using of it. Problems lists anything that needs changing; Undo moves it back.`
+      : `It runs the same, and its code can then write that namespace’s names alone. Problems lists anything that needs changing; Undo moves it back.`,
+    okLabel: 'Move',
+    fields: [{ key: 'to', label: 'Namespace', value: choices[0][0], choices }],
+  });
+  if (!answer) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const fresh = Object.values(outlineOf(buffer)).flat().find(other => String(other.r) === String(item.r)) ?? item;
+  const into = answer.to === '' ? null : blocks[Number(answer.to)];
+  const text = edits.moveToNamespace(buffer.index, fresh, into, into ? null : outermost);
+  if (text === null) { toast('It shares its lines with other code, so it can’t be moved here. Move it in the code.', 6000); return; }
+  await applyText(buffer, text);
+  // Its page again, wherever it is now.
+  const lists = outlineOf(buffer);
+  for (const [list, found] of Object.entries(lists)) {
+    const ordinal = found.findIndex(other => other.k === item.k && other.name === item.name && (other.ns ?? null) === (into?.name ?? (top && !into ? top : null)));
+    if (ordinal >= 0 && list !== 'variables' && list !== 'imports') { select({ list, ordinal }); break; }
+  }
+  toast(`Moved ${what} to ${into ? `namespace ${into.name}` : top ?? 'the file’s top level'}.`, 6000);
 }
 
 function renderImports(main, buffer, imports) {

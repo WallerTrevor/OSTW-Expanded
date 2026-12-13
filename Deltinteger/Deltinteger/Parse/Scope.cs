@@ -118,10 +118,60 @@ namespace Deltin.Deltinteger.Parse
         public bool CatchConflict { get; set; }
         public bool TagPlayerVariables { get; set; }
 
+        /// <summary>A view of a namespace's names, seen from one file (Namespaces.cs): the names are the namespace's (what
+        /// is added here is added to it), the scopes around are the file's.</summary>
+        public NamespaceInfo Namespace { get; private init; }
+        /// <summary>A namespace's view, a file's top level's or a using's: past one that found a name, the variables of
+        /// another with that name are hidden, and their names don't conflict with what is declared before them.</summary>
+        public bool NamespaceLayer { get; private init; }
+        /// <summary>The view a using brings: its namespace's names, not its namespaces.</summary>
+        public bool IsUsing { get; private init; }
+
         public Scope() { }
         private Scope(Scope parent)
         {
             Parent = parent;
+        }
+
+        /// <summary>A scope with the names of <paramref name="storage"/>, shared (both see what is added to either), around
+        /// which is <paramref name="parent"/>.</summary>
+        private Scope(Scope parent, Scope storage)
+        {
+            Parent = parent;
+            // The groups by name are shared too, so they are made now (a view adding the first one would make its own).
+            storage.GroupByName();
+            _variables = storage._variables;
+            _methods = storage._methods;
+            _types = storage._types;
+            _variablesByName = storage._variablesByName;
+            _methodsByName = storage._methodsByName;
+            ErrorName = storage.ErrorName;
+            PrivateCatch = storage.PrivateCatch;
+        }
+
+        /// <summary>A namespace's names, seen from one file (Namespaces.cs).</summary>
+        public static Scope View(Scope parent, Scope storage, NamespaceInfo info, bool isUsing = false, string errorName = null)
+        {
+            var view = new Scope(parent, storage) { Namespace = info, NamespaceLayer = true, IsUsing = isUsing };
+            if (errorName is not null)
+                view.ErrorName = errorName;
+            return view;
+        }
+
+        void GroupByName()
+        {
+            if (_variablesByName is null)
+            {
+                _variablesByName = new Dictionary<string, List<IVariableInstance>>();
+                foreach (var variable in _variables)
+                    AddToGroup(_variablesByName, variable);
+            }
+            if (_methodsByName is null)
+            {
+                _methodsByName = new Dictionary<string, List<IMethod>>();
+                foreach (var method in _methods)
+                    AddToGroup(_methodsByName, method);
+            }
         }
         public Scope(string name)
         {
@@ -249,15 +299,22 @@ namespace Deltin.Deltinteger.Parse
             var functions = new List<IMethod>();
             var variables = new List<IVariableInstance>();
 
+            // Past a namespace (or a file's top level, or a using) that found the name, another namespace's variables with
+            // it are hidden: the project's own pfHop is the one meant, not ambiguous with the library's (Namespaces.cs).
+            bool passedLayer = false;
+
             Scope current = this;
             while (current != null)
             {
+                bool hideVariables = current.NamespaceLayer && passedLayer && (variables.Count > 0 || functions.Count > 0);
+
                 // Add functions with the same name.
                 AddNamed(current._methods, current._methodsByName, name, functions);
 
                 // Set the variable if it was not set yet.
                 int firstNew = variables.Count;
-                AddNamed(current._variables, current._variablesByName, name, variables);
+                if (!hideVariables)
+                    AddNamed(current._variables, current._variablesByName, name, variables);
                 if (methodGroupsOnly)
                 {
                     // Keep only method groups and lambdas, checking them in order.
@@ -267,6 +324,9 @@ namespace Deltin.Deltinteger.Parse
                             variables[kept++] = variables[i];
                     variables.RemoveRange(kept, variables.Count - kept);
                 }
+
+                if (current.NamespaceLayer)
+                    passedLayer = true;
 
                 // Go to the parent scope.
                 current = current.Parent;
@@ -317,8 +377,11 @@ namespace Deltin.Deltinteger.Parse
 
             // Get the functions.
             var batches = new List<FunctionBatch>();
+            bool namespaces = false;
             IterateParents(scope =>
             {
+                namespaces |= scope.Namespace is not null;
+
                 // Iterate through each function.
                 foreach (var func in scope._methods)
                     // If the function is scoped at pos,
@@ -373,6 +436,10 @@ namespace Deltin.Deltinteger.Parse
             // Get the batch completion.
             foreach (var batch in batches)
                 completions.Add(batch.GetCompletion(deltinScript));
+
+            // The namespaces that can be named here (Namespaces.cs).
+            if (namespaces)
+                completions.AddRange(deltinScript.Namespaces.Completion(this));
 
             return completions.ToArray();
         }

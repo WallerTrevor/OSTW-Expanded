@@ -40,6 +40,11 @@ namespace Deltin.Deltinteger.Parse
             getter.CheckAttribute(diagnostics, attributes.In, AttributeType.In);
             getter.CheckAttribute(diagnostics, attributes.Static, AttributeType.Static);
             getter.CheckAttribute(diagnostics, attributes.Virtual, AttributeType.Virtual);
+            getter.CheckAttribute(diagnostics, attributes.Abstract, AttributeType.Abstract);
+            getter.CheckAttribute(diagnostics, attributes.Sealed, AttributeType.Sealed);
+            getter.CheckAttribute(diagnostics, attributes.Readonly, AttributeType.Readonly);
+            getter.CheckAttribute(diagnostics, attributes.Const, AttributeType.Const);
+            getter.CheckAttribute(diagnostics, attributes.This, AttributeType.This);
         }
 
         void CheckAttribute(FileDiagnostics diagnostics, Token attribute, AttributeType type)
@@ -93,6 +98,10 @@ namespace Deltin.Deltinteger.Parse
         public bool IsOverride { get; private set; }
         public bool IsRecursive { get; private set; }
         public bool Ref { get; private set; }
+        /// <summary>'abstract': no body; the classes that extend its class give it one (ClassModifiers.cs).</summary>
+        public bool IsAbstract { get; private set; }
+        /// <summary>'sealed' on an override: the classes that extend its class can't override it again.</summary>
+        public bool IsSealed { get; private set; }
         private readonly AttributeType[] _disallowedAttributes;
 
         public GenericAttributeAppender(params AttributeType[] disallow)
@@ -130,6 +139,20 @@ namespace Deltin.Deltinteger.Parse
 
                 // Apply Ref
                 case AttributeType.Ref: Ref = true; break;
+
+                // Class modifiers (ClassModifiers.cs). A method can't be readonly or const: those are for variables.
+                case AttributeType.Abstract: IsAbstract = true; break;
+                case AttributeType.Sealed: IsSealed = true; break;
+                case AttributeType.Readonly:
+                    diagnostics.Error(ClassModifiers.ReadonlyPlace, attribute.Range);
+                    return false;
+                case AttributeType.Const:
+                    diagnostics.Error(ClassModifiers.ConstPlace, attribute.Range);
+                    return false;
+                // Only a parameter can be 'this' (ExtensionMethods.cs); the parser reads it nowhere else.
+                case AttributeType.This:
+                    diagnostics.Error(ExtensionMethods.ThisPlace, attribute.Range);
+                    return false;
 
                 // Apply Variables
 
@@ -171,6 +194,11 @@ namespace Deltin.Deltinteger.Parse
         Static,
         Override,
         Virtual,
-        Recursive
+        Recursive,
+        Abstract,
+        Sealed,
+        Readonly,
+        Const,
+        This
     }
 }

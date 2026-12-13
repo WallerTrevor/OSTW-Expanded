@@ -1240,6 +1240,17 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
                 // Get the type name.
                 var identifier = ParseExpected(TokenType.Identifier, TokenType.Define);
+
+                // A type in a namespace: Library.Set<Number>, Shapes.Round.Circle (Namespaces.cs). The parts before
+                // the last are the namespace's.
+                var qualifier = new List<Token>();
+                while (identifier is not null && identifier.TokenType != TokenType.Define && Is(TokenType.Dot) && Is(TokenType.Identifier, 1))
+                {
+                    qualifier.Add(identifier);
+                    Consume();
+                    identifier = Consume();
+                }
+
                 var typeArgs = new List<IParseType>();
 
                 // Get the type arguments.
@@ -1257,7 +1268,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 // Get the array indices
                 int arrayCount = ParseTypeArray();
 
-                IParseType result = EndNodeWithoutPopping(new ParseType(identifier, typeArgs, arrayCount) { Nullable = nullable });
+                IParseType result = EndNodeWithoutPopping(new ParseType(identifier, typeArgs, arrayCount) { Nullable = nullable, Qualifier = qualifier });
 
                 // Get pipe
                 while (ParseOptional(TokenType.Pipe))
@@ -1425,7 +1436,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
             return parsedAny && Is(TokenType.Equal);
         });
 
-        bool IsStartOfParameter() => Is(TokenType.Ref) || Is(TokenType.In) || Is(TokenType.At) || Kind.IsStartOfType();
+        bool IsStartOfParameter() => Is(TokenType.Ref) || Is(TokenType.In) || Is(TokenType.This) || Is(TokenType.At) || Kind.IsStartOfType();
 
         bool IsStartOfExpression() => Kind.IsStartOfExpression() || Kind.IsBinaryOperator();
 
@@ -1537,7 +1548,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
             var parameters = new List<VariableDeclaration>();
             if (IsStartOfParameter())
             {
-                do parameters.Add(ParseDeclaration(false));
+                do parameters.Add(ParseDeclaration(false, parameter: true));
                 while (ParseOptional(TokenType.Comma));
             }
             return parameters;
@@ -1637,6 +1648,10 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     }
                     // Get the optional subroutine name.
                     else subroutine = ParseSubroutineName(false);
+
+                    // No body: an abstract method (ClassModifiers.cs says when one can be).
+                    if (ParseOptional(TokenType.Semicolon, out var semicolon))
+                        return EndNode(new FunctionContext(attributes, type, identifier, typeArgs, parameters, null, globalvar, playervar, subroutine, metaComment) { Semicolon = semicolon });
 
                     // Get the function's block.
                     Block block = ParseBlock();
@@ -1825,12 +1840,13 @@ namespace Deltin.Deltinteger.Compiler.Parse
             return new(name, target);
         }
 
-        VariableDeclaration ParseDeclaration(bool parseSemicolon)
+        /// <summary>A variable, or with <paramref name="parameter"/> a parameter, which may start with 'this' (ExtensionMethods.cs).</summary>
+        VariableDeclaration ParseDeclaration(bool parseSemicolon, bool parameter = false)
         {
             StartNode();
             var metaComment = ParseMetaComment();
             var tags = ParseTags();
-            var attributes = ParseAttributes();
+            var attributes = ParseAttributes(parameter);
             var type = ParseType();
             var identifier = ParseExpected(TokenType.Identifier);
 
@@ -2155,10 +2171,38 @@ namespace Deltin.Deltinteger.Compiler.Parse
             return new(context, Lexer.CurrentController.GetTokenList(), Errors, NodeCaptures, _content);
         }
 
-        /// <summary>Parses a single import, rule, variable, class, etc.</summary>
-        /// <returns>Determines whether an element was parsed.</returns>
+        /// <summary>The namespace being parsed: the block the parser is in, or the file's <c>namespace X;</c>.</summary>
+        NamespaceSyntax _namespace;
+
+        /// <summary>Parses a single import, rule, variable, class, etc., and marks what it adds with the namespace it is
+        /// written in.</summary>
         void ParseScriptRootElement(RootContext context)
         {
+            var namespaceSyntax = _namespace;
+            int items = context.RootItems.Count, hooks = context.Hooks.Count;
+
+            ParseScriptRootElementIn(context);
+
+            if (namespaceSyntax is null)
+                return;
+            // A namespace block's own elements were marked with it already.
+            for (int i = items; i < context.RootItems.Count; i++)
+                if (context.RootItems[i].Namespace is null)
+                    context.RootItems[i] = context.RootItems[i] with { Namespace = namespaceSyntax };
+            for (int i = hooks; i < context.Hooks.Count; i++)
+                context.HookNamespaces.TryAdd(context.Hooks[i], namespaceSyntax);
+        }
+
+        /// <summary>Parses a single import, rule, variable, class, etc.</summary>
+        void ParseScriptRootElementIn(RootContext context)
+        {
+            // abstract class, sealed class: the words come before 'class' (and 'single'), so they are looked past here.
+            if (IsModifiedClass())
+            {
+                context.RootItems.Add(new(ParseClassOrStruct()));
+                return;
+            }
+
             switch (NextNonDecorativeToken())
             {
                 // Class
@@ -2206,6 +2250,9 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
                 // Import
                 case TokenType.Import:
+                    // Imports are for the whole file: one in a namespace block still imports, with an error.
+                    if (_namespace is { FileScoped: false })
+                        AddError(IParserError.New(CurrentOrLast.Range, "Put imports at the top of the file, outside namespace blocks"));
                     context.RootItems.Add(new(ParseImport()));
                     break;
 
@@ -2230,8 +2277,14 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
                 // Others
                 default:
+                    // Namespace: namespace Name { ... } or namespace Name;
+                    if (IsNamespace())
+                        ParseNamespace(context);
+                    // Using: using Name;
+                    else if (IsUsing())
+                        context.Usings.Add(ParseUsing());
                     // Event: event Name(parameters);
-                    if (IsEventDeclaration())
+                    else if (IsEventDeclaration())
                         context.RootItems.Add(new(ParseEventDeclaration()));
                     // Listener: on Name { ... }
                     else if (IsListener())
@@ -2331,6 +2384,90 @@ namespace Deltin.Deltinteger.Compiler.Parse
             int length = 0;
             while (Is(TokenType.ActionComment, length)) length++;
             return length;
+        }
+
+        /// <summary>'namespace' followed by a name and then '{', '.' or ';': <c>namespace Shapes { ... }</c>,
+        /// <c>namespace Shapes;</c>. ("namespace x;" would otherwise declare a variable of a type named namespace.)</summary>
+        bool IsNamespace()
+        {
+            int start = MetaCommentLength();
+            return IsWord("namespace", start) && Is(TokenType.Identifier, start + 1) &&
+                (Is(TokenType.CurlyBracket_Open, start + 2) || Is(TokenType.Dot, start + 2) || Is(TokenType.Semicolon, start + 2) || Is(TokenType.EOF, start + 2));
+        }
+
+        /// <summary>Parses a namespace: <c>namespace Name { ... }</c>, whose elements are parsed into the file's like
+        /// any others and marked with it, or <c>namespace Name;</c>, which marks the rest of the file.</summary>
+        void ParseNamespace(RootContext context)
+        {
+            StartNode();
+            var metaComment = ParseMetaComment();
+            var keyword = ParseExpected(TokenType.Identifier);
+            var name = ParseDottedName();
+            var outer = _namespace;
+
+            // namespace Name;
+            if (Is(TokenType.Semicolon) || IsFinished)
+            {
+                ParseSemicolon();
+                var fileScoped = EndNode(new NamespaceSyntax(metaComment, keyword, name, outer, true));
+                context.Namespaces.Add(fileScoped);
+
+                if (outer is { FileScoped: true })
+                    AddError(IParserError.New(fileScoped.Range, "A file can have only one 'namespace Name;'"));
+                else if (outer is not null)
+                    AddError(IParserError.New(fileScoped.Range, "'namespace Name;' is for a whole file: inside a namespace block, write namespace Name { ... }"));
+                else if (context.RootItems.Any(item => !item.IsImport) || context.Hooks.Count > 0)
+                    AddError(IParserError.New(fileScoped.Range, "Put 'namespace Name;' before the file's other code (only imports and usings can come first)"));
+
+                _namespace = fileScoped;
+                return;
+            }
+
+            // namespace Name { ... }
+            var block = new NamespaceSyntax(metaComment, keyword, name, outer, false);
+            context.Namespaces.Add(block);
+            block.Open = ParseExpected(TokenType.CurlyBracket_Open);
+            _namespace = block;
+            while (!Is(TokenType.CurlyBracket_Close) && !IsFinished)
+                ParseScriptRootElement(context);
+            _namespace = outer;
+            block.Close = ParseExpected(TokenType.CurlyBracket_Close);
+            EndNode(block);
+        }
+
+        /// <summary>'using' followed by a name and then '.' or ';': <c>using Shapes;</c>.</summary>
+        bool IsUsing() => IsWord("using") && Is(TokenType.Identifier, 1) &&
+            (Is(TokenType.Semicolon, 2) || Is(TokenType.Dot, 2) || Is(TokenType.EOF, 2));
+
+        /// <summary>Parses <c>using Name;</c>.</summary>
+        UsingSyntax ParseUsing()
+        {
+            StartNode();
+            var keyword = ParseExpected(TokenType.Identifier);
+            var name = ParseDottedName();
+            ParseSemicolon();
+            var inside = _namespace is { FileScoped: false } ? _namespace : null;
+            var syntax = EndNode(new UsingSyntax(keyword, name, inside));
+
+            // It still counts, for the whole file.
+            if (inside is not null)
+                AddError(IParserError.New(syntax.Range, "Put using at the top of the file, outside namespace blocks"));
+            return syntax;
+        }
+
+        /// <summary>A name with dots: Shapes.Round.</summary>
+        List<Token> ParseDottedName()
+        {
+            var name = new List<Token>();
+            do
+            {
+                var part = ParseExpected(TokenType.Identifier);
+                if (part is null)
+                    break;
+                name.Add(part);
+            }
+            while (ParseOptional(TokenType.Dot));
+            return name;
         }
 
         /// <summary>'event' followed by a name: <c>event ZombieKilled(...)</c>.</summary>
@@ -2623,7 +2760,15 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
             var doc = ParseMetaComment();
 
-            var single = ParseOptional(TokenType.Single);
+            // 'single', 'abstract' and 'sealed', in any order (ClassModifiers.cs says which go together).
+            Token single = null, @abstract = null, @sealed = null;
+            while (true)
+            {
+                if (Is(TokenType.Single) && single is null) single = Consume();
+                else if (IsWord("abstract") && @abstract is null) @abstract = Consume();
+                else if (IsWord("sealed") && @sealed is null) @sealed = Consume();
+                else break;
+            }
 
             var declareToken = ParseExpected(TokenType.Class, TokenType.Struct);
 
@@ -2641,7 +2786,11 @@ namespace Deltin.Deltinteger.Compiler.Parse
             // Start the class group.
             ParseExpected(TokenType.CurlyBracket_Open);
 
-            ClassContext context = new ClassContext(declareToken, identifier, generics, inheritToken, inheriting, single, doc);
+            ClassContext context = new ClassContext(declareToken, identifier, generics, inheritToken, inheriting, single, doc)
+            {
+                Abstract = @abstract,
+                Sealed = @sealed
+            };
 
             // Get the class elements.
             while (!Is(TokenType.CurlyBracket_Close) && !IsFinished)
@@ -2682,6 +2831,19 @@ namespace Deltin.Deltinteger.Compiler.Parse
             ParseExpected(TokenType.CurlyBracket_Close);
 
             return EndTokenCapture(context);
+        }
+
+        /// <summary>'abstract' or 'sealed' (with 'single', in any order) and then 'class' or 'struct'.</summary>
+        bool IsModifiedClass()
+        {
+            int position = MetaCommentLength();
+            bool anyWord = false;
+            while (Is(TokenType.Single, position) || IsWord("abstract", position) || IsWord("sealed", position))
+            {
+                anyWord |= !Is(TokenType.Single, position);
+                position++;
+            }
+            return anyWord && (Is(TokenType.Class, position) || Is(TokenType.Struct, position));
         }
 
         /// <summary>'record' followed by a name and '(' or type arguments: <c>record Stats(Number Hp)</c>.</summary>
@@ -2807,7 +2969,8 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
         /// <summary>Parses a list of attributes.</summary>
         /// <returns>The resulting attribute tokens.</returns>
-        AttributeTokens ParseAttributes()
+        /// <summary>The words before a declaration. In a parameter list, 'this' is one too: it starts no expression there.</summary>
+        AttributeTokens ParseAttributes(bool parameter = false)
         {
             AttributeTokens tokens = new AttributeTokens();
 
@@ -2826,12 +2989,39 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 else if (ParseOptional(TokenType.Ref, out token)) tokens.Ref = token;
                 else if (ParseOptional(TokenType.In, out token)) tokens.In = token;
                 else if (ParseOptional(TokenType.Persist, out token)) tokens.Persist = token;
+                else if (parameter && ParseOptional(TokenType.This, out token)) tokens.This = token;
+                else if (IsModifierWord("abstract")) tokens.Abstract = token = Consume();
+                else if (IsModifierWord("sealed")) tokens.Sealed = token = Consume();
+                else if (IsModifierWord("readonly")) tokens.Readonly = token = Consume();
+                // 'const' before a lambda type ("const () => void action") is the type's: a constant lambda.
+                else if (Is(TokenType.Const) && !IsConstLambdaType()) tokens.Const = token = Consume();
                 else break;
                 tokens.AllAttributes.Add(token);
             }
 
             return tokens;
         }
+
+        /// <summary>
+        /// The word ('abstract', 'sealed', 'readonly') used as a modifier: followed by what a declaration goes on with, a
+        /// type, another modifier, or 'class'. Anywhere else it is a name, as it was before these modifiers.
+        /// </summary>
+        bool IsModifierWord(string word) => IsWord(word) && (Lexer.ScanTokenAt(Token + 1)?.TokenType switch
+        {
+            TokenType.Identifier or TokenType.Define or TokenType.Void or TokenType.Const or
+            TokenType.Class or TokenType.Struct or TokenType.Single or
+            TokenType.Public or TokenType.Private or TokenType.Protected or TokenType.Static or TokenType.Override or
+            TokenType.Virtual or TokenType.Recursive or TokenType.GlobalVar or TokenType.PlayerVar or TokenType.Ref or
+            TokenType.In or TokenType.Persist => true,
+            _ => false
+        });
+
+        /// <summary>'const' starts a lambda's type: "const () => void" or "const Number => Number".</summary>
+        bool IsConstLambdaType() => Lookahead(() =>
+        {
+            Consume();
+            return Is(TokenType.Parentheses_Open) || ParseType() is LambdaType;
+        });
 
         /// <summary>Parses an if condition. The block is not included.</summary>
         /// <param name="condition">The resulting condition.</param>

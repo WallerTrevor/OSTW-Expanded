@@ -94,6 +94,8 @@ input, select, textarea {
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--error); flex: none; }
 .dot.warning { background: var(--warning); }
 .kind-tag { font-size: 10px; font-weight: 700; letter-spacing: .05em; color: var(--accent-ink); background: var(--user); border-radius: 3px; padding: 1px 5px; flex: none; }
+/* The namespace an item is in (Shapes). */
+.ns-tag { font-size: 10px; color: var(--enum); border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .empty-note { color: var(--faint); padding: 6px 14px; font-size: 13px; }
 
 /* Rule editor */
@@ -102,6 +104,7 @@ input, select, textarea {
 .rule-head .rename { font-size: 18px; font-weight: 600; min-width: 320px; }
 .badge { font-size: 11px; font-weight: 700; border-radius: 3px; padding: 2px 6px; background: #2e4870; color: var(--text); }
 .badge.off { background: var(--error-ground); color: #ffb3c1; }
+.badge.ns-badge { color: var(--enum); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; margin-bottom: 12px; }
 .card-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px;
@@ -298,6 +301,11 @@ input, select, textarea {
   color: var(--muted); font-size: 11px; line-height: 16px; vertical-align: 1px;
 }
 .member-tag.on { border-color: var(--value); color: var(--value); }
+.member-tag.warn { border-color: var(--warning); color: var(--warning); }
+/* A class that doesn't override an abstract method it gets yet: what it must add, with a button that adds it. */
+.needs-overrides { color: var(--warning); }
+.needs-overrides button { margin-left: 6px; font-size: 12px; padding: 2px 8px; min-height: 0; }
+.rule-head select.class-kind { margin-left: 4px; }
 select.access, select.kind { font-size: 12px; padding: 2px 4px; min-height: 0; color: var(--muted); }
 .access-text { color: var(--faint); font-size: 12px; min-width: 64px; }
 .badge-link { border: 0; cursor: pointer; min-height: 0; }
@@ -305,6 +313,9 @@ select.access, select.kind { font-size: 12px; padding: 2px 4px; min-height: 0; c
 .back-link { background: none; border: 0; color: var(--accent); padding: 0; min-height: 0; margin-bottom: 6px; font-size: 13px; }
 .back-link:hover { text-decoration: underline; }
 .class-note { font-size: 12px; margin: -4px 2px 12px; }
+/* How a function outside classes is called: plainly, or on a value (an extension method). */
+.called-row { margin: -4px 2px 12px; font-size: 12px; }
+.called-row select.called { font-family: ui-monospace, Menlo, Consolas, monospace; }
 .card-link { margin-left: auto; font-weight: 600; letter-spacing: 0; font-size: 12px; }
 .inherited { opacity: .92; }
 .inherited .row .tools { display: flex; }

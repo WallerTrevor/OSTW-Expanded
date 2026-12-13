@@ -53,7 +53,29 @@ class UiSyntax
                     interfaceContext => items.Add(exporter.ExportInterface(interfaceContext)));
 
         var errors = parse?.ParserErrors.Select(error => new { message = error.Message(), r = R(error.Range) }).ToArray();
-        return new { items, errors };
+
+        // Namespaces (Parse/Namespaces.cs): the one each item is written in (by its place in items), the file's
+        // namespaces and its usings.
+        var itemNs = parse?.Syntax.RootItems.Select(item => item.Namespace?.FullNameText).ToArray();
+        var namespaces = parse?.Syntax.Namespaces.Select(syntax => new
+        {
+            name = syntax.FullNameText,
+            r = R(syntax.Range),
+            keywordR = R(syntax.Keyword?.Range),
+            nameR = R(Span(syntax.Name.FirstOrDefault()?.Range, syntax.Name.LastOrDefault()?.Range)),
+            fileScoped = syntax.FileScoped ? true : (bool?)null,
+            openR = R(syntax.Open?.Range),
+            closeR = R(syntax.Close?.Range),
+            doc = syntax.MetaComment?.GetContents()
+        }).ToArray();
+        var usings = parse?.Syntax.Usings.Select(syntax => new
+        {
+            name = syntax.NameText,
+            r = R(syntax.Range),
+            nameR = R(Span(syntax.Name.FirstOrDefault()?.Range, syntax.Name.LastOrDefault()?.Range)),
+            inside = syntax.Inside is null ? (bool?)null : true
+        }).ToArray();
+        return new { items, errors, itemNs, namespaces, usings };
     }
 
     // ~ Root items ~
@@ -108,6 +130,10 @@ class UiSyntax
         r = R(classContext.Range),
         kind = classContext.DeclaringToken?.Text,
         single = classContext.Single is null ? (bool?)null : true,
+        // 'abstract' or 'sealed' before 'class', with where it is written so the editor can change it (ClassModifiers.cs).
+        modifier = (classContext.Abstract ?? classContext.Sealed)?.Text,
+        modifierR = R((classContext.Abstract ?? classContext.Sealed)?.Range),
+        keywordR = R(classContext.DeclaringToken?.Range),
         name = classContext.Identifier?.Text,
         nameR = R(classContext.Identifier?.Range),
         generics = classContext.Generics?.Select(generic => generic.Identifier?.Text).ToArray(),
@@ -378,7 +404,9 @@ class UiSyntax
         nameR = R(parameter.Identifier?.Range),
         type = TypeText(parameter.Type),
         def = parameter.InitialValue is null ? null : Summary(parameter.InitialValue.Range),
-        attrs = Attributes(parameter.Attributes)
+        attrs = Attributes(parameter.Attributes),
+        // Where "this" (an extension method's first parameter) is written: the editor removes it there.
+        attrsR = AttributeRanges(parameter.Attributes)
     };
 
     static string[]? Attributes(AttributeTokens? attributes) =>

@@ -714,6 +714,46 @@ export function setKindWord(index, member, from, to) {
   return replace(text, position, position, to + ' ');
 }
 
+/**
+ * Sets which of `words` (static, readonly, const...) a member has: those in `wanted`, in the order of `words`, after its
+ * public, protected or private (else first). The others of `words` it has go. Null when nothing changes.
+ */
+export function setModifiers(index, member, words, wanted) {
+  const text = index.text;
+  const attrs = member.attrs || [];
+  const want = words.filter(word => wanted.includes(word));
+  if (attrs.filter(word => words.includes(word)).join(' ') === want.join(' ')) return null;
+  const changes = [];
+  for (let i = 0; i < attrs.length; i++) {
+    if (!words.includes(attrs[i])) continue;
+    const range = member.attrsR?.[i];
+    if (!range) return null;
+    const end = index.end(range);
+    changes.push([index.start(range), end + /^[ \t]*/.exec(text.slice(end))[0].length, '']);
+  }
+  if (want.length) {
+    const after = member.accessR ? index.end(member.accessR) : -1;
+    const position = after >= 0 ? after + /^[ \t]*/.exec(text.slice(after))[0].length : memberStart(index, member);
+    // After the removals in the list: one may start where this goes, and applyEdits keeps the order of equal starts.
+    changes.push([position, position, want.join(' ') + ' ']);
+  }
+  return applyEdits(text, changes);
+}
+
+/** Sets the word before a class's 'class': "abstract", "sealed", or '' for neither. Null when nothing changes. */
+export function setClassModifier(index, item, word) {
+  const text = index.text;
+  if ((item.modifier ?? '') === word) return null;
+  if (item.modifierR) {
+    if (word) return replaceRange(index, item.modifierR, word);
+    const end = index.end(item.modifierR);
+    return replace(text, index.start(item.modifierR), end + /^[ \t]*/.exec(text.slice(end))[0].length, '');
+  }
+  if (!item.keywordR) return null;
+  const at = index.start(item.keywordR);
+  return replace(text, at, at, word + ' ');
+}
+
 /** Sets the value a field starts with ("= 30"), or removes it when code is empty. Null when nothing changes. */
 export function setFieldValue(index, field, code) {
   const text = index.text;
@@ -849,4 +889,147 @@ export function machineAddExit(index, state) {
 /** Removes a state's exit actions: the word exit and its block. */
 export function machineRemoveExit(index, state) {
   return replace(index.text, index.end(state.body.r), index.end(state.exitBody.r), '');
+}
+
+// ~ Extension methods ~
+// "void Heal(this Player player, Number amount)" is also called on a value: player.Heal(5) is Heal(player, 5). Taking
+// "this" away leaves only the plain call, so the calls on a value are written as plain calls first.
+
+/** The whole first word of a parameter list to take out: "this" and the spaces after it, as [start, end]. */
+export function wordAndSpaces(index, range) {
+  const text = index.text;
+  let end = index.end(range);
+  while (end < text.length && (text[end] === ' ' || text[end] === '\t')) end++;
+  return [index.start(range), end];
+}
+
+/**
+ * Turns calls of an extension method on a value ("player.Heal(5)", "(a + b).Doubled()") into plain calls ("Heal(player,
+ * 5)", "Doubled(a + b)"), in a file's text, for the method's name at `ranges` (the compiler's links to it). A call
+ * inside the value or the values given is turned too: log.Doubled().Doubled() is Doubled(Doubled(log)). `extra` edits
+ * ([start, end, insert], outside those calls) are made with them. Returns { text, count, missed }: count is how many
+ * calls changed, and missed the ranges right after a dot that the parse did not show as calls (left as they were).
+ */
+export function plainCalls(index, parse, ranges, extra = []) {
+  const text = index.text;
+  const wanted = new Set(ranges.map(range => index.start(range)));
+  const spots = extra.map(([start, end, insert]) => ({ start, end, rewrite: () => insert }));
+  const matched = new Set();
+  let count = 0;
+  const visit = node => {
+    if (Array.isArray(node)) { node.forEach(visit); return; }
+    if (!node || typeof node !== 'object') return;
+    const call = node.right;
+    if (node.k === 'dot' && node.r && call?.k === 'call' && call.r && call.target?.k === 'id' && call.target.r && wanted.has(index.start(call.target.r))) {
+      // A value in brackets goes in without them: (a + b).Doubled() is Doubled(a + b).
+      const value = node.left?.k === 'group' && node.left.value?.r ? node.left.value : node.left;
+      const open = text.indexOf('(', index.end(call.target.r));
+      if (value?.r && open >= 0 && open < index.end(call.r)) {
+        const spot = { start: index.start(node.r), end: index.end(node.r) };
+        const hasValues = (call.args || []).length > 0;
+        spot.rewrite = () => {
+          const rest = within(open + 1, spot.end);
+          return text.slice(index.start(call.r), open + 1) + within(index.start(value.r), index.end(value.r))
+            + (hasValues ? ', ' + rest.replace(/^[ \t]+/, '') : rest);
+        };
+        spots.push(spot);
+        matched.add(index.start(call.target.r));
+        count++;
+      }
+    }
+    for (const child of Object.values(node)) if (child && typeof child === 'object') visit(child);
+  };
+  // The text from start to end with the outermost spots inside it rewritten (which rewrite those inside them).
+  const within = (start, end) => {
+    const inside = spots.filter(spot => spot.start >= start && spot.end <= end);
+    const outermost = inside.filter(spot => !inside.some(other => other !== spot && other.start <= spot.start && other.end >= spot.end))
+      .sort((a, b) => a.start - b.start);
+    let result = '', at = start;
+    for (const spot of outermost) {
+      result += text.slice(at, spot.start) + spot.rewrite();
+      at = spot.end;
+    }
+    return result + text.slice(at, end);
+  };
+  visit(parse?.items ?? []);
+  // A use right after a dot is a call on a value: one the parse did not show would break once "this" goes.
+  const missed = ranges.filter(range => {
+    const start = index.start(range);
+    if (matched.has(start)) return false;
+    let at = start - 1;
+    while (at >= 0 && /\s/.test(text[at])) at--;
+    return text[at] === '.';
+  });
+  return { text: within(0, text.length), count, missed };
+}
+
+// ~ Namespaces ~
+// "namespace Shapes { ... }" keeps the names in it apart from the rest of the project; "using Shapes;" at the top of a
+// file lets that file write them without "Shapes.".
+
+/** Adds "using Name;" on a line of its own: after the line of `afterRange` (the file's last using or import), or first
+ * in the file. */
+export function addUsing(index, afterRange, name) {
+  const eol = index.eol, text = index.text, line = `using ${name};`;
+  if (!afterRange) return line + eol + (text.trim() ? eol : '') + text.replace(/^(\r?\n)+/, '');
+  const span = lineSpan(index, afterRange, null);
+  if (span.whole && span.end > 0 && text[span.end - 1] === '\n') return replace(text, span.end, span.end, line + eol);
+  return replace(text, span.end, span.end, eol + line);
+}
+
+/** Removes a using's line. */
+export function removeUsing(index, using) {
+  return deleteSpan(index, using.r, null);
+}
+
+/** A namespace block to add at the end of the file. */
+export function newNamespace(eol, name) {
+  return `namespace ${name}${eol}{${eol}}`;
+}
+
+/** The first line of an item, its doc comment (# or // lines just above it) included. */
+function itemFirstLine(index, item) {
+  let first = [item.cmR, item.disabledR, item.ruleR, item.r].filter(Boolean)
+    .reduce((earliest, range) => (range[0] < earliest[0] || (range[0] === earliest[0] && range[1] < earliest[1]) ? range : earliest));
+  let line = first[0];
+  while (line > 0 && /^\s*(#|\/\/)/.test(index.lineText(line - 1))) line--;
+  return [line, line === first[0] ? first[1] : index.indentOf(line).length];
+}
+
+/**
+ * Moves a top-level item (a rule, an event, a class...) into a namespace block, as its last item (`into`: { keywordR,
+ * closeR }), or out of the blocks it is in, to just after the outermost of them (`into` null, `outermost` that block).
+ * Its lines (its doc comment's too) are indented for where they go. Null when the item doesn't have its lines to itself.
+ */
+export function moveToNamespace(index, item, into, outermost = null) {
+  const text = index.text, eol = index.eol;
+  const [firstLine, firstCharacter] = itemFirstLine(index, item);
+  const span = lineSpan(index, [firstLine, firstCharacter, item.r[2], item.r[3]], null);
+  if (!span.whole || (!into && !outermost)) return null;
+  const lines = text.slice(span.start, span.end).replace(/(\r?\n)+$/, '').split(/\r?\n/);
+  const oldIndent = index.indentOf(firstLine);
+  const indent = into ? index.indentOf(into.keywordR[0]) + STEP : index.indentOf(outermost.keywordR[0]);
+  const moved = lines.map(line => !line.trim() ? '' : line.startsWith(oldIndent) ? indent + line.slice(oldIndent.length) : indent + line.trimStart()).join(eol);
+
+  let at, insert;
+  if (into) {
+    const closeLine = into.closeR[0];
+    if (index.startsLine(closeLine, into.closeR[1])) {
+      // Before the line of its closing brace, after a blank line unless it is empty.
+      at = index.lineStart(closeLine);
+      const previous = closeLine > 0 ? index.lineText(closeLine - 1).trim() : '';
+      insert = (previous === '' || previous.endsWith('{') ? '' : eol) + moved + eol;
+    } else {
+      at = index.start(into.closeR);
+      insert = eol + moved + eol + index.indentOf(into.keywordR[0]);
+    }
+  } else {
+    at = index.lineEndWithBreak(outermost.closeR[2]);
+    insert = at === text.length && !text.endsWith('\n') ? eol + eol + moved : eol + moved + eol;
+  }
+  // The blank line after it goes with it.
+  let end = span.end;
+  const following = /^[ \t]*\r?\n/.exec(text.slice(end, end + 20));
+  if (following && at !== end) end += following[0].length;
+  return applyEdits(text, [[span.start, end, ''], [at, at, insert]]);
 }

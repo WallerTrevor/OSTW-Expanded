@@ -590,6 +590,10 @@ namespace Deltin.Deltinteger.Parse.Overload
             // No parameters set, set range for first parameter to callRange.
             if (parameter == 0 && OrderedParameters.All(p => p?.GivenExpression == null))
                 OrderedParameters[0].ExpressionRange = targetRange;
+            // An extension method called with nothing in the parentheses: only the value it is called on is given, before
+            // them (ExtensionMethods.cs), so the parentheses are the second parameter's.
+            else if (parameter == 1 && context.Count == 1 && context[0].Expression is ReceiverSyntax)
+                OrderedParameters[1].ExpressionRange = targetRange;
             // If this is the last contextual parameter and the context contains comma, set the expression range so signature help works with the last comma when there is no set expression.
             else if (LastContextualParameterIndex == parameter && parameter < context.Count && context[parameter].NextComma != null)
                 // Set the range to be the end of the comma to the start of the call range.

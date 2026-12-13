@@ -26,7 +26,9 @@ namespace Deltin.Deltinteger.Parse.Functions.Builder.User
             _function = function;
             _typeArgLinker = typeArgs;
             _calleeThisTypeLinker = calleeThisTypeLinker;
-            _allVirtualOptions.Add(function);
+            // An abstract method has no body: only its overrides run (ClassModifiers.cs).
+            if (!function.Provider.IsAbstract)
+                _allVirtualOptions.Add(function);
 
             Attributes.IsRecursive = function.Attributes.Recursive;
 
@@ -114,10 +116,23 @@ namespace Deltin.Deltinteger.Parse.Functions.Builder.User
 
         public object StackIdentifier() => _function.Provider;
 
-        public void Build(ActionSet actionSet) => new MethodContentBuilder(
-            actionSet: actionSet,
-            functions: from virtualOption in _allVirtualOptions select new UserFunctionBuilder(virtualOption, _calleeThisTypeLinker)
-        );
+        public void Build(ActionSet actionSet)
+        {
+            // An abstract method no class that is made overrides: nothing runs.
+            if (_allVirtualOptions.Count == 0)
+                return;
+
+            // An abstract method with one override: it runs for every object, with its own class's fields.
+            if (_function.Provider.IsAbstract && _allVirtualOptions.Count == 1 && _allVirtualOptions[0].GetContainingType(_calleeThisTypeLinker) is ClassType only)
+            {
+                actionSet = actionSet.ContainVariableAssigner();
+                only.AddObjectVariablesToAssigner(actionSet.ToWorkshop, new(actionSet.CurrentObject), actionSet.IndexAssigner);
+            }
+
+            new MethodContentBuilder(
+                actionSet: actionSet,
+                functions: from virtualOption in _allVirtualOptions select new UserFunctionBuilder(virtualOption, _calleeThisTypeLinker));
+        }
 
         class UserFunctionBuilder : IVirtualMethodHandler
         {
@@ -130,7 +145,14 @@ namespace Deltin.Deltinteger.Parse.Functions.Builder.User
                 _containingType = method.GetContainingType(calleeThisTypeLinker) as ClassType;
             }
 
-            public void Build(ActionSet actionSet) => actionSet.CompileStatement(_method.Provider.Block);
+            public void Build(ActionSet actionSet)
+            {
+                // A macro that overrides a method (or an abstract one) among methods with bodies: its value is returned.
+                if (_method.Provider.Block is null && _method.Provider.MacroValue is not null)
+                    actionSet.ReturnHandler.ReturnValue(_method.Provider.MacroValue.Parse(actionSet));
+                else
+                    actionSet.CompileStatement(_method.Provider.Block);
+            }
             public ClassType ContainingType() => _containingType;
         }
 

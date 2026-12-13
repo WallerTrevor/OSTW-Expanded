@@ -8,7 +8,8 @@ Create a script that will be converted to an Overwatch Workshop.
 
 [Wiki](https://github.com/ItsDeltin/Overwatch-Script-To-Workshop/wiki)
 
-## Built-in OSTW library
+<details>
+<summary><b>Built-in OSTW library</b></summary>
 
 This fork comes with the [OSTW library](https://github.com/WallerTrevor/OSTW-library): over a thousand ready-made macros and methods (math, vectors, HUDs, bots, waves, shops, weapons and more). Import it from any script, wherever the script is saved:
 
@@ -83,7 +84,10 @@ rule: "Round over" if (round.HasEnded)
 
 Each use compiles to what you would write by hand: `dash.Start(4)` is `Set Player Variable(Event Player, dash_ReadyAt, Add(Total Time Elapsed, 4))`, and the condition `dash.IsReady` is `Total Time Elapsed >= Player Variable(Event Player, dash_ReadyAt)`. A cooldown starts ready, a timer stopped with no time left, and a stopwatch stopped at 0. A timer can be stopped and resumed (`Stop`, `Resume`) and given or taken time (`Add`). `Text` shows the time as a clock: "1:05" for a timer (rounded up, as countdowns are) and "1:05.3" for a stopwatch. It is spelled out in workshop elements each time it is used, about 80 for a timer and 115 for a stopwatch, so where elements are short, show the seconds (`round.Remaining`) instead. Arrays of them and class fields work too (`playervar Cooldown[] abilities;` then `abilities[2].Start(8);`). The members are listed in [`time/timers.ostw`](Deltinteger/Deltinteger/Modules/OSTW%20library/time/timers.ostw), and the visual editor shows them in workshop wording ("Start Cooldown", "Has Timer Ended").
 
-## Events
+</details>
+
+<details>
+<summary><b>Events</b></summary>
 
 `event` names something that happens in a mode, and `on` adds actions that run when it happens. Fire an event by calling it like a method:
 
@@ -119,7 +123,10 @@ event RoundStarted(Number round) "Round Started";
 
 Parameters work like a method's: `ref`, `in` and default values. Each one is kept in a variable, except an `in` parameter (used as given) and a `ref` parameter (it changes the variable it was given, so a subroutine event cannot have one). A subroutine event keeps them in global variables, or in player variables when it says `playervar` before its subroutine name. `event` and `on` are keywords only at the top level of a file, so variables named `on` or `event` still work. The visual editor lists events and listeners in the outline, shows firing as "Fire ZombieKilled(…)", and offers it in the action picker.
 
-## Sequences
+</details>
+
+<details>
+<summary><b>Sequences</b></summary>
 
 `sequence` declares actions that run over time once started: a burn that hurts a player every half second, a countdown, a boss's attack pattern. `Wait` in a sequence pauses only the sequence, not the rule that started it:
 
@@ -177,7 +184,10 @@ A `playervar` sequence keeps its parameters and local variables in player variab
 
 `sequence` is a keyword only at the top level of a file. The visual editor lists sequences in the outline, with a page for each: whom it runs for, its values and its actions. A Start reads as "Start Burn(Event Player, 5, 3)", and the pickers offer Start, Stop and Is Running.
 
-## Machines
+</details>
+
+<details>
+<summary><b>Machines</b></summary>
 
 `machine` declares states that run one at a time: an enemy that idles, then chases, then attacks; a round that warms up, plays, then ends. Each state has its own actions. Entering a state runs them, and `GoTo` moves to another state:
 
@@ -258,7 +268,10 @@ In the workshop a machine is a subroutine and a rule of its own (one rule per pl
 
 `machine`, `state` and `exit` are keywords only where a machine is declared, so they still work as names elsewhere. The visual editor lists machines in the outline. Each machine has a page (whom it runs for, its states in order) and so does each state (its actions and exit actions). Rules read "Start Brain(Event Player)", "Brain Go To(Event Player, Brain.Chase)" and "Brain State(Event Player) == Brain.Chase". The pickers offer each of these, and a state's page offers "Go to …" and "Stop" for its own machine.
 
-## Interfaces
+</details>
+
+<details>
+<summary><b>Interfaces</b></summary>
 
 `interface` names methods that several classes have, each with actions of its own: a zombie and a barrel can both take damage. A class implements an interface by naming it after `:` and having each of its methods. Code can then keep any of those objects in a variable of the interface's type, and calling a method runs the one of the object's class:
 
@@ -335,7 +348,10 @@ A call generates actions, so it can't be in a rule's condition. A method that en
 
 `interface` is a keyword only where an interface is declared, so it still works as a name elsewhere. The visual editor lists interfaces under Advanced. An interface's page lists its methods (add, rename, delete), those of the interfaces it includes, and the classes that implement it with what each still needs: "Add missing methods" adds them with no actions yet. A class's page has an IMPLEMENTS card, where "+ Implement an interface" names one after the class's `:` and adds the methods it needs, and its methods say which interface they implement. Renaming an interface's method renames the classes' methods and every call too.
 
-## Properties
+</details>
+
+<details>
+<summary><b>Properties</b></summary>
 
 A property reads like a field, and assigning it runs actions: a health that stays from 0 to 100, a score that updates a HUD when it changes. `get:` is the value it gives when it is read, and `set` holds the actions that run when it is assigned, with the new value as `value`:
 
@@ -381,7 +397,10 @@ End;
 
 A set that reads `value` more than once, or after it has changed something, first keeps it in a variable, one for each place the property is assigned, as a method's parameter is. To share one variable, give the set a subroutine name, which compiles it once: `set "Set Zombie Health" { ... }`. Who can assign a property can be narrower than who can read it: `private set { ... }`. A property with only a get is a macro: `public Number Twice { get: health * 2; }` is `public Number Twice: health * 2;`. For now, a struct's property and a generic class's can't have a set, and a property with a set can't be virtual. The visual editor lists properties on the class page and opens a set's actions like a method's; assigning one reads "Modify Health(Global.zombie, Subtract, 30)".
 
-## Records
+</details>
+
+<details>
+<summary><b>Records</b></summary>
 
 A record is a group of values that belong together and never change: `record Stats(Number Hp, Number Speed = 5);`. `new Stats(100)` makes one, with its values in order (`Speed` is 5 when left out; named values work too, as in `new Stats(Speed: 2, Hp: 50)`). `stats with { Hp = 50 }` makes a copy with some values changed, and `==` and `!=` compare every value:
 
@@ -413,7 +432,10 @@ A record is a struct, so it is a variable for each value (`stats_Hp` and `stats_
 
 A record can have members after its values, as a struct can (`record Stats(Number Hp) { public Stats Healed: this with { Hp = 100 }; }`), type arguments (`record Pair<T>(T First, T Second);`), and other records as values. Arrays of records, player variables and class fields work as they do for structs, and `with` copies any struct. A value with a default is also where a variable of the record starts: `globalvar Stats stats;` starts with `Speed` at 5, which the "Initial Global" rule sets. The visual editor has a page for each record (its values, "+ Add value", its members) and shows a copy as "Global.stats with {Hp: 50}".
 
-## Switch expressions and complete switches
+</details>
+
+<details>
+<summary><b>Switch expressions and complete switches</b></summary>
 
 A switch expression picks a value: the result of the first arm whose value matches. `or` joins values, and `_` matches anything:
 
@@ -449,7 +471,10 @@ A switch expression is a value, so it works anywhere a value does, rule conditio
 
 A switch over one of the project's enums must handle every member: a switch statement without a case for each member, or a `default`, is an error that names the missing members, and so is a switch expression without an arm for each, or `_`. A switch expression over anything else needs `_`. Workshop enums such as `Hero` are not checked: a switch picks a few heroes, and the others are meant to do nothing. In the visual editor, a switch that misses members has an "Add missing cases" button, and a switch expression reads "Switch(Global.part, BossPart.Cannon → 10, BossPart.Shield or BossPart.Core → 20)".
 
-## Null safety
+</details>
+
+<details>
+<summary><b>Null safety</b></summary>
 
 `?` after a type says its values may be null: `playervar Player? target;`. Such a value must be checked before it is used as if it couldn't be, and the compiler warns where it isn't:
 
@@ -477,7 +502,10 @@ Without the `if (target == null) return;`, `target.marks += 1` warns "target may
 
 Only players, classes and interfaces can be marked `?`. The checks are warnings, as in C#, so a check the compiler can't follow doesn't stop a mode from compiling. Code without `?` compiles and warns as it always did. The visual editor shows the warnings on rows, `?` in types, and "May be null" in "+ Add … variable".
 
-## Tags
+</details>
+
+<details>
+<summary><b>Tags</b></summary>
 
 A tag is a word with `@` before a `globalvar`, a `playervar` or a macro, that does a common workshop job for it:
 
@@ -513,6 +541,190 @@ rule: "Reward" Event.OnFinalBlow
 
 `@Hud` and `@Inspect` go on globalvars and playervars, and `@Setting` on macros outside classes too; a tag anywhere else, an unknown tag or a tag given twice is an error. In the visual editor, tags show as chips on the Variables page ("lobby setting", "on screen", "logged"), and a variable's "Tags…" adds, changes or takes them away.
 
-## Examples
+</details>
+
+<details>
+<summary><b>Class modifiers</b></summary>
+
+A class can be `abstract` or `sealed`, a method `abstract` or a `sealed override`, and a variable `readonly` or `const`:
+
+```
+const Number MaxZombies = 20;
+readonly globalvar Number startWave = 1;
+
+abstract class Enemy
+{
+    public readonly Number spawnTime;
+    public Number health = 100;
+    public const Number Bounty = 10;
+
+    # How fast it moves: each kind of enemy says.
+    public abstract Number Speed();
+    public abstract void Attack(Player target);
+}
+
+class Zombie : Enemy
+{
+    public constructor()
+    {
+        spawnTime = TotalTimeElapsed();
+    }
+
+    public override Number Speed(): 4;
+    public override void Attack(Player target) { Damage(target, null, 10); }
+}
+
+sealed class Runner : Enemy
+{
+    public sealed override Number Speed(): 9;
+    public override void Attack(Player target) { Damage(target, null, 5); }
+}
+```
+
+- **`abstract class Enemy`** can't be made with `new Enemy()`: code makes the classes that extend it, and keeps any of them in an `Enemy` variable. Only an abstract class has abstract methods.
+- **`public abstract Number Speed();`** has no body. Each class that extends Enemy must override it, unless it is abstract too, and the compiler says which override is missing and how to write it. Calling `enemy.Speed()` runs the override of the object's class, as with `virtual`. When every override is a macro (`: 4;`), the call is a value with no actions, so it works in a rule's conditions. When only one class overrides it, the call goes straight to that override.
+- **`sealed class Runner`** can't be extended, and a **`sealed override`** can't be overridden again by the classes below it.
+- **`readonly`** goes on a field, a `globalvar` or a `playervar`. Only its starting value sets it, plus, for a field, the constructors of its class and of the classes that extend it (`spawnTime = TotalTimeElapsed();`, or `this.spawnTime`). Setting it anywhere else is an error. The constructors of the classes that extend it can set it because in OSTW, `new Zombie()` runs only Zombie's constructor, not Enemy's. For the same reason, a constructor in an abstract class never runs, and the compiler warns about one. A readonly struct field is set where the struct is made (`{ Position: ... }`).
+- **`const`** is a value fixed when the code compiles: a number, string, `true` or `false`, enum member, or a Vector of those, or a sum of other consts. It takes no variable, and each use is its value, which the compiler adds up where it can (`MaxZombies * 2 + 1` is 41). A const field belongs to its class, so code reads it as `Enemy.Bounty`. A value worked out when the game starts (`TotalTimeElapsed()`, `HostPlayer()`) can't be const: use `readonly globalvar` for it.
+
+The words are new only in these places, so old code that uses `abstract`, `sealed` or `readonly` as a name still compiles. In the visual editor:
+
+- a class's head has a drop-down for class, abstract class or sealed class;
+- a field's kind can be each object, readonly, static, static readonly, or const;
+- an override's kind can be override or sealed override;
+- an abstract class's "+ Add method" can add an abstract method;
+- a class that lacks an abstract method's override says so, with "Override them";
+- readonly and const show as chips on the Variables page.
+
+</details>
+
+<details>
+<summary><b>Extension methods</b></summary>
+
+`this` before a function's first parameter lets code call the function on a value of that parameter's type, as if the type had the method:
+
+```
+playervar Number score;
+globalvar Number[] spawnTimes;
+
+# Heals a player by an amount, and says so.
+void Heal(this Player player, Number amount)
+{
+    Heal(player, null, amount);
+    SmallMessage(player, <"+<0> health", amount>);
+}
+
+Number Doubled(this Number value): value * 2;
+Number Latest(this Number[] times): LastOf(times);
+
+rule: "Heal on spawn" Event.OngoingPlayer
+{
+    EventPlayer().Heal(50);
+    score = score.Doubled().Doubled();
+    score += spawnTimes.Latest();
+}
+```
+
+- **`EventPlayer().Heal(50)` is the call `Heal(EventPlayer(), 50)`**, with the value before the dot given first. It compiles to the same workshop code, and the value before the dot is worked out once. `Heal(EventPlayer(), 50)` still works.
+- **Where `this` goes:** only on the first parameter of a function or macro outside classes and structs, and not with `ref` or a default value. A method of a class or struct is already called on one of its objects. The compiler says what is wrong when `this` is anywhere else.
+- **What it works on:** players, numbers and the other workshop types, the project's classes, structs and enums, and arrays. With a type argument, `T First<T>(this T[] list)` works on any array. Calls can be chained: `score.Doubled().Doubled()`. A value of a type the function doesn't take is an error: "Heal is called on a Player, not on a Number".
+- **A type's own method wins.** When `Zombie` has a `Bite` method, `zombie.Bite(3)` calls that one, and the compiler warns where the extension method is declared: "Zombie already has Bite: target.Bite(…) calls that one, so call this one as Bite(target, …)".
+- **Null safety:** on a `Player?`, a function whose first parameter is `this Player?` needs no check, and one whose first parameter is `this Player` warns as any other use does.
+
+Subroutines and `async` work as they do for any function. In the visual editor:
+
+- a row reads the way the workshop runs it, with the value first: "Heal(Event Player, 50)";
+- the outline says what each one is called on ("on a Player");
+- a function's page has a "Called:" drop-down: on a value (it adds `this`) or plainly only. Changing it to plainly only rewrites each call on a value as a plain call, across files, as one undo step;
+- the picker lists them under "Functions on values".
+
+</details>
+
+<details>
+<summary><b>Namespaces</b></summary>
+
+A namespace keeps names apart, so two parts of a mode can each have a `count` or a `Spawn` of their own, and a project's own `Set` or `Clamp` doesn't clash with the library's. `namespace Name { ... }` puts what is inside in it; `namespace Name;` at the top of a file puts the whole file in it. Code outside writes the namespace's name first, and `using Name;` at the top of a file lets that file write the names alone:
+
+```
+import "!OSTW library/library.ostw";
+import "effects.ostw";
+using Shapes;
+
+globalvar Number total;
+globalvar Number clamped;
+globalvar Library.Set<Number> sizes;
+
+// The project's own Clamp: Clamp here is this one, Library.Clamp the library's.
+Number Clamp(Number value): Min(value, 10);
+
+namespace Shapes
+{
+    globalvar Number count;
+    enum Kind { Circle, Square }
+
+    # Fired when a shape is made.
+    event Made(Kind kind);
+
+    Number Area(Kind kind, Number size): kind == Kind.Circle ? size * size * 3 : size * size;
+
+    namespace Round
+    {
+        Number Rim(Number size): size * 6;
+    }
+}
+
+rule: "Make shapes" Event.OngoingPlayer
+{
+    total += Area(Kind.Square, 2);           // Shapes's, through "using Shapes;"
+    total += Shapes.Round.Rim(1);            // a using doesn't bring the namespaces in it
+    Shapes.count += 1;
+    Effects.count += 1;                      // another namespace's count
+    Made(Kind.Circle);
+    clamped = Clamp(25) + Library.Clamp(25, 0, 5);
+    sizes.Add(total);
+}
+```
+
+`effects.ostw`:
+
+```
+// Everything in this file is in Effects.
+namespace Effects;
+using Shapes;
+
+globalvar Number count;
+
+on Made
+{
+    count += 1;
+}
+
+void Flash(this Player player)
+{
+    SmallMessage(player, "Flash");
+}
+```
+
+- **Writing a name:** `Shapes.count`, `Shapes.Area(...)`, `Shapes.Kind.Circle`, `new Shapes.Box(4)` and types such as `Shapes.Box box` work anywhere. Inside the namespace (or a namespace in it), and in a file with `using Shapes;`, the name alone works too. A dotted name such as `namespace Shapes.Round` makes a namespace in a namespace.
+- **The nearest name wins:** the namespace the code is in, then the ones around it, then the project's top level, then the file's usings (the first one first), then the library. The same name in two namespaces is two things, and doesn't conflict.
+- **The library is the namespace `Library`.** Its names still work without `Library.`, but the project's own names come first: with its own `Clamp`, `Clamp(...)` is the project's and `Library.Clamp(...)` the library's; with its own `Set`, `Library.Set<Number>` is the library's collection. The library's own code never sees the project's names, so a project's `Clamp` can't change what the library does. Nothing changes in the library's files, and a project that has none of the library's names compiles exactly as before.
+- **Everything can go in a namespace:** rules, variables, functions, classes, structs, enums, events and listeners, sequences, machines, interfaces, records, properties and extension methods. An extension method is called on a value only where its namespace is seen.
+- **Warnings:** when two usings bring the same name ("Thing is in both Alpha and Beta: here it means Alpha's (its using comes first). Write Beta.Thing for the other"), and when a namespace has the name of a type, variable or function around it (then `Name.Something` reads that).
+- **Limits:** player variables are read on players, so `EventPlayer().count` reads the `count` of any namespace. A listener names its event alone (`on Made`), so it goes in the event's namespace or in a file with a using of it. A using brings a namespace's names, not the namespaces in it (`Shapes.Round.Rim`, not `Round.Rim`). A project can't have a namespace called `Library`.
+
+In the visual editor:
+
+- the outline tags each item that is in a namespace with its name, and its page says "in namespace Shapes";
+- a row reads a variable the way the code writes it ("Modify Global Variable(Shapes.count, Add, 1)"), and an event, sequence or machine by its whole name ("Fire Shapes.Made(Kind.Circle)");
+- the picker writes a name alone where that reaches it ("Fire Made" inside Shapes or with its using) and with its namespace elsewhere ("Fire Shapes.Made"), and offers only the functions on values whose namespace the code sees;
+- the Namespaces page of each file lists its namespaces (with Rename, which changes every file) and its usings (with "+ Add using" and Remove), and has "+ Add namespace";
+- an item's page has "Move to namespace…" when its file has namespace blocks: it moves the item into one, or out of them.
+
+</details>
+
+<details>
+<summary><b>Examples</b></summary>
 
 [Lava](https://github.com/ItsDeltin/Lava): A collection of minigames including soccer, volleyball, and a randomly generated maze.
+
+</details>

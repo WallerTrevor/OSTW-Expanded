@@ -84,6 +84,15 @@ namespace Deltin.Deltinteger.Parse
                             ? $"'{recordValue.Name}' is a value of the record {record.GetName()}, which can't change: make a changed copy with 'with' instead, such as stats = stats with {{ {recordValue.Name} = ... }}"
                             : $"'{recordValue.Name}' is a value of this record, which can't change: give back a changed copy instead, such as this with {{ {recordValue.Name} = ... }}", VariableRange);
 
+                    // A const: its value is known when the code compiles (ClassModifiers.cs).
+                    else if (SetVariable.Calling is VariableInstance { Var.IsConst: true } constant)
+                        errorHandler.Error($"{constant.Name} is const: its value can't change", VariableRange);
+
+                    // A readonly variable: its starting value and, for a field, the constructors of its class and of the classes that
+                    // extend it set it.
+                    else if (SetVariable.Calling is VariableInstance { Var.Readonly: true } readonlyVariable && !ClassModifiers.CanSetReadonly(parseInfo, readonlyVariable, Tree))
+                        errorHandler.Error(ClassModifiers.ReadonlyMessage(readonlyVariable), VariableRange);
+
                     // The variable can never be set.
                     else if (!SetVariable.Calling.Attributes.CanBeSet)
                         errorHandler.Error($"The variable '{SetVariable.Calling.Name}' cannot be set", VariableRange);

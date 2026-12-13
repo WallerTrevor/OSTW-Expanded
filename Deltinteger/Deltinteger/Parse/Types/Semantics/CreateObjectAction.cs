@@ -28,6 +28,12 @@ namespace Deltin.Deltinteger.Parse
             
             DocRange nameRange = context.Type.GenericToken.Range;
 
+            // An abstract class is made only through the classes that extend it (ClassModifiers.cs).
+            if (CreatingObjectOf is ClassType { Provider: DefinedClassInitializer { IsAbstract: true } abstractClass })
+                parseInfo.Error(ClassModifiers.ConcreteSubclass(parseInfo.TranslateInfo, abstractClass) is string subclass
+                    ? $"{abstractClass.Name} is abstract, so it can't be made with new: make one of the classes that extend it, as in new {subclass}()"
+                    : $"{abstractClass.Name} is abstract, so it can't be made with new: make a class that extends it, and make that", nameRange);
+
             // Get the constructor to use.
             OverloadChooser = new OverloadChooser(
                 CreatingObjectOf.Constructors.Select(c => new ConstructorOverload(c)).ToArray(),

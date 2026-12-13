@@ -225,6 +225,9 @@ public static class NullSafety
     /// <summary>Reading through part <paramref name="index"/> of a dotted value: target in target.score.</summary>
     public static void CheckReadThrough(ParseInfo parseInfo, IExpression[] parts, int index, DocRange range)
     {
+        // An extension method whose first parameter takes null (this Player? player) is called on the value, not through it.
+        if (index + 1 < parts.Length && parts[index + 1] is CallMethodAction { Extension.TakesNull: true })
+            return;
         var what = PartMaybeNull(parts, index, parseInfo.NullFlow);
         if (what is not null)
             parseInfo.Script.Diagnostics.Warning($"{what} may be null here: {HowToCheck(what)}", range);

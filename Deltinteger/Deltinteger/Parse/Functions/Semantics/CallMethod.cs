@@ -11,13 +11,24 @@ namespace Deltin.Deltinteger.Parse
     {
         public IMethod CallingMethod => Result?.Function;
         public IInvokeResult Result { get; }
+        /// <summary>A call of an extension method on the value before the dot (ExtensionMethods.cs), or null.</summary>
+        public ExtensionCall Extension { get; }
         readonly ParseInfo _parseInfo;
         readonly bool _usedAsExpression;
 
-        public CallMethodAction(ParseInfo parseInfo, Scope scope, FunctionExpression methodContext, bool usedAsExpression, Scope getter)
+        /// <param name="receiver">The part before the dot when this call follows one: value.Name(...).</param>
+        public CallMethodAction(ParseInfo parseInfo, Scope scope, FunctionExpression methodContext, bool usedAsExpression, Scope getter, ITreeContextPart receiver = null)
         {
             _parseInfo = parseInfo;
             _usedAsExpression = usedAsExpression;
+
+            // value.Name(...) whose type has no method Name: an extension method called on the value.
+            if (receiver is not null && ExtensionMethods.TryCall(parseInfo, scope, getter ?? scope, methodContext, receiver, usedAsExpression) is ExtensionCall extension)
+            {
+                Extension = extension;
+                Result = extension.Result;
+                return;
+            }
 
             // Get the invoke target.
             var resolveInvoke = new ResolveInvokeInfo();

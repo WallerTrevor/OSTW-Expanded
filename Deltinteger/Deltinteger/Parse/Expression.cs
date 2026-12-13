@@ -303,14 +303,19 @@ namespace Deltin.Deltinteger.Parse
 
     public class RootAction : IExpression
     {
-        private DeltinScript DeltinScript { get; }
+        private readonly ParseInfo _parseInfo;
 
-        public RootAction(DeltinScript deltinScript)
+        public RootAction(ParseInfo parseInfo)
         {
-            DeltinScript = deltinScript;
+            _parseInfo = parseInfo;
         }
 
-        public Scope ReturningScope() => DeltinScript.RulesetScope;
+        /// <summary>The top level of the file's project (or of the library, for a library file: Namespaces.cs).</summary>
+        public Scope ReturningScope()
+        {
+            var namespaces = _parseInfo.TranslateInfo.Namespaces;
+            return namespaces.ScopeFor(_parseInfo.Script, namespaces.RootOf(_parseInfo.Script));
+        }
         public CodeType Type() => null;
         public IWorkshopTree Parse(ActionSet actionSet) => null;
     }

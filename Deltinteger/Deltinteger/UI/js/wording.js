@@ -47,6 +47,99 @@ export function defaultText(parameter) {
   return value;
 }
 
+// ~ Namespaces: "Shapes.count", "Shapes.Moved(3)", "Shapes.Burn.Start(EventPlayer())" ~
+// The project's events, sequences, machines, enums and global variables are known by their whole names: "Shapes.Moved"
+// for one in namespace Shapes, "Moved" for one at a project's top level or the library's. Code writes the whole name, or
+// the name alone from inside the namespace or in a file with "using Shapes;", as the compiler reads names
+// (Parse/Namespaces.cs): the namespace the code is in (context.namespace) and those around it, then the top level, then
+// the file's usings (context.usings).
+
+/** The namespace a namespace is in: "Shapes" for "Shapes.Round", null for "Shapes". */
+function outerNamespace(name) {
+  const at = name.lastIndexOf('.');
+  return at > 0 ? name.slice(0, at) : null;
+}
+
+/** The whole names code could mean by a name, nearest first: in Shapes.Round, Shapes.Round.Moved, Shapes.Moved, Moved,
+ * then Used.Moved for each of the file's usings. */
+export function namesFor(name, context) {
+  const names = [];
+  for (let ns = context?.namespace || null; ns; ns = outerNamespace(ns)) names.push(ns + '.' + name);
+  names.push(name);
+  for (const used of context?.usings || []) names.push(used + '.' + name);
+  return names;
+}
+
+/** The whole name a name means among keys (a Map or Set of whole names), or null. */
+export function wholeName(keys, name, context) {
+  if (!keys?.size || typeof name !== 'string') return null;
+  for (const whole of namesFor(name, context)) if (keys.has(whole)) return whole;
+  return null;
+}
+
+/** What a name means in a map keyed by whole names, or undefined. */
+export function lookup(map, name, context) {
+  const whole = wholeName(map, name, context);
+  return whole === null ? undefined : map.get(whole);
+}
+
+/** Whether code in the context sees a namespace's names without its name: in it or one in it, or with using. */
+export function namespaceSeen(ns, context) {
+  if (!ns) return true;
+  for (let own = context?.namespace || null; own; own = outerNamespace(own)) if (own === ns) return true;
+  return (context?.usings || []).includes(ns);
+}
+
+/** The name code in the context writes for one of a map's entries ({ name: its whole name, short, ns }): its name
+ * alone where that finds it, else its whole name. */
+export function writtenName(map, info, context) {
+  if (!info?.ns || !info.short) return info?.name;
+  return lookup(map, info.short, context) === info ? info.short : info.name;
+}
+
+/** The whole name of the namespace a name means where the code is (one in the namespace it is in or around it, or at
+ * the top level), or null. A variable or a type of the name wins, as in the compiler. */
+function namespaceNamed(name, context) {
+  const symbols = context?.symbols;
+  if (!symbols?.namespaces?.size || context.locals?.has(name)) return null;
+  if (wholeName(symbols.globals, name, context) || symbols.players?.has(name) || wholeName(symbols.enums, name, context) || symbols.classFields?.has(name)) return null;
+  for (let ns = context.namespace || null; ns; ns = outerNamespace(ns)) if (symbols.namespaces.has(ns + '.' + name)) return ns + '.' + name;
+  return symbols.namespaces.has(name) ? name : null;
+}
+
+/**
+ * A dot chain that starts with a namespace ("Shapes.Burn.Start(EventPlayer())") with the namespace folded into the name
+ * after it (Shapes.Burn, then .Start(...)), so the rest of the wording finds it by its whole name the way it finds a
+ * name without one. Any other node is given back as it is.
+ */
+export function unqualify(node, context) {
+  if (node?.k !== 'dot' || !context?.symbols?.namespaces?.size) return node;
+  // a.b.c is dot(dot(a, b), c): the dots from the first, and the name they start with.
+  const dots = [];
+  let first = node;
+  while (first?.k === 'dot') { dots.unshift(first); first = first.left; }
+  if (first?.k !== 'id' || first.index) return node;
+  let ns = namespaceNamed(first.name, context);
+  if (!ns) return node;
+  let at = 0;
+  // A namespace in it: Shapes.Round.
+  for (; at < dots.length; at++) {
+    const right = dots[at].right;
+    if (right?.k !== 'id' || right.index || !context.symbols.namespaces.has(ns + '.' + right.name)) break;
+    ns += '.' + right.name;
+  }
+  if (at >= dots.length) return node;
+  const next = dots[at].right;
+  const from = range => first.r && range ? [first.r[0], first.r[1], range[2], range[3]] : range;
+  let folded;
+  if (next?.k === 'id') folded = { ...next, name: ns + '.' + next.name, r: from(next.r) };
+  else if (next?.k === 'call' && next.target?.k === 'id' && !next.target.index) {
+    folded = { ...next, target: { ...next.target, name: ns + '.' + next.target.name, r: from(next.target.r) }, r: from(next.r) };
+  } else return node;
+  for (const dot of dots.slice(at + 1)) folded = { ...dot, left: folded };
+  return folded;
+}
+
 function code(context, node) {
   let text = context.index.slice(node.r).replace(/\s+/g, ' ');
   if (text.length > MAX_CODE_SHOWN) text = text.slice(0, MAX_CODE_SHOWN) + '…';
@@ -56,6 +149,7 @@ function code(context, node) {
 /** The expression in workshop wording, as DOM. */
 export function expressionWords(node, context) {
   if (!node) return span('w-missing', 'missing');
+  if (node.k === 'dot') node = unqualify(node, context);
   switch (node.k) {
     case 'call': return callWords(node, context);
     case 'id': return identifierWords(node, context);
@@ -124,6 +218,10 @@ function callWords(node, context) {
     if (inner) return machineWords(inner, context);
     const fired = firedEvent(node, context);
     if (fired) return firedWords(fired, args, context);
+    // One of the project's functions called on a value, called plainly: Heal(Event Player, 50). The workshop's
+    // element of the name (its Heal) is the one meant when it takes that many values.
+    const plain = plainExtension(target.name, args, context);
+    if (plain) return extensionWords(plain, args, context);
     const element = context.vocabulary.element(target.name);
     if (element) return elementCallWords(element, args, context);
     return span('', span('w-user', target.name), '(', join(args.map(argument => argumentWords(argument, context))), ')');
@@ -139,8 +237,9 @@ function callWords(node, context) {
  * symbols().events, or null. A workshop element of the same name wins when the values given do not fit the event.
  */
 export function firedEvent(node, context) {
+  node = unqualify(node, context);
   if (node?.k !== 'call' || node.target?.k !== 'id') return null;
-  const info = context?.symbols?.events?.get(node.target.name);
+  const info = lookup(context?.symbols?.events, node.target.name, context);
   if (!info) return null;
   const params = info.params || [];
   const given = (node.args || []).length;
@@ -178,12 +277,13 @@ const SEQUENCE_MEMBERS = new Set(['Start', 'Stop', 'IsRunning']);
  * symbols().sequences ({ name, params, playervar, doc }), or null.
  */
 export function sequenceUse(node, context) {
+  node = unqualify(node, context);
   if (node?.k !== 'dot' || node.left?.k !== 'id' || node.left.index) return null;
   const right = node.right;
   if (right?.k !== 'call' || right.target?.k !== 'id' || !SEQUENCE_MEMBERS.has(right.target.name)) return null;
   // A local variable of that name hides the sequence.
   if (context?.locals?.has(node.left.name)) return null;
-  const info = context?.symbols?.sequences?.get(node.left.name);
+  const info = lookup(context?.symbols?.sequences, node.left.name, context);
   return info ? { info, member: right.target.name, args: right.args || [] } : null;
 }
 
@@ -230,10 +330,11 @@ const MACHINE_MEMBERS = new Set(['Start', 'GoTo', 'Stop', 'Current', 'IsRunning'
  * ("Brain.Chase"): { info, state }, with info from symbols().machines ({ name, states, playervar, doc }). Else null.
  */
 export function machineUse(node, context) {
+  node = unqualify(node, context);
   if (node?.k !== 'dot' || node.left?.k !== 'id' || node.left.index) return null;
   // A local variable of that name hides the machine.
   if (context?.locals?.has(node.left.name)) return null;
-  const info = context?.symbols?.machines?.get(node.left.name);
+  const info = lookup(context?.symbols?.machines, node.left.name, context);
   if (!info) return null;
   const right = node.right;
   if (right?.k === 'id' && !right.index && info.states.includes(right.name)) return { info, state: right.name };
@@ -401,11 +502,12 @@ function indexedType(type, index) {
  */
 export function typeOf(node, context) {
   const symbols = context.symbols;
+  node = unqualify(node, context);
   // A value said not to be null is its value.
   if (node?.k === 'nonNull') return typeOf(node.value, context);
   if (node?.k === 'id') {
     const type = context.locals?.has(node.name) ? context.localTypes?.get(node.name) ?? null
-      : symbols.globalTypes?.get(node.name) ?? symbols.playerTypes?.get(node.name) ?? null;
+      : lookup(symbols.globalTypes, node.name, context) ?? symbols.playerTypes?.get(node.name) ?? null;
     return withoutNull(indexedType(type, node.index));
   }
   if (node?.k === 'dot' && node.right?.k === 'id') {
@@ -428,6 +530,7 @@ export function collectionOf(node, context) {
 /** A collection's or timer's member in use ("spawns.Add(v)", "spawns.Count", "dash.Start(4)"): { collection,
  * operation, args }, or null. */
 export function collectionUse(node, context) {
+  node = unqualify(node, context);
   if (node?.k !== 'dot') return null;
   const right = node.right;
   const called = right?.k === 'call' && right.target?.k === 'id';
@@ -437,6 +540,86 @@ export function collectionUse(node, context) {
   const args = called ? right.args || [] : [];
   const operation = operationFor(collection.kind, called ? right.target.name : right.name, called, args.length);
   return operation ? { collection, operation, args } : null;
+}
+
+// An extension method is one of the project's functions whose first parameter is "this": "void Heal(this Player player,
+// Number amount)". Code calls it on a value, EventPlayer().Heal(50), which is the call Heal(EventPlayer(), 50): a row
+// shows it so, the way the workshop runs it, with the value it is called on first.
+
+/** Whether one of an extension method's overloads takes this many values, counting the one it is called on. */
+function takesCount(info, count) {
+  const parameters = [info.thisName, ...(info.params || [])];
+  const required = 1 + (info.params || []).filter(parameter => !parameter.def).length;
+  return count >= required && count <= parameters.length;
+}
+
+/**
+ * An extension method called on a value ("EventPlayer().Heal(50)"): { info, args }, with info from
+ * symbols().extensions ({ name, thisType, thisName, params, ret, doc }), or null. A method the value's class has of
+ * the name wins, as it does in the compiler.
+ */
+export function extensionUse(node, context) {
+  node = unqualify(node, context);
+  if (node?.k !== 'dot') return null;
+  const right = node.right;
+  if (right?.k !== 'call' || right.target?.k !== 'id') return null;
+  const overloads = seenExtensions(right.target.name, context);
+  if (!overloads?.length) return null;
+  const type = node.left?.k === 'this' ? context.thisClass ?? null : typeOf(node.left, context);
+  if (type && context.symbols.classMembers?.get(type)?.has(right.target.name)) return null;
+  const args = right.args || [];
+  const fits = info => takesCount(info, args.length + 1);
+  const info = overloads.find(candidate => fits(candidate) && type && withoutNull(candidate.thisType) === type)
+    ?? overloads.find(fits) ?? overloads[0];
+  return { info, args };
+}
+
+/** An extension method called plainly ("Heal(EventPlayer(), 50)"): its info, when the project's function takes that many
+ * values and the workshop's element of the name (if any) doesn't. Else null. */
+function plainExtension(name, args, context) {
+  const overloads = seenExtensions(name, context);
+  if (!overloads?.length || args.length === 0) return null;
+  const info = overloads.find(candidate => takesCount(candidate, args.length));
+  if (!info) return null;
+  const element = context.vocabulary.element(name);
+  const elementTakes = element?.params?.length ?? -1;
+  return element && elementTakes === args.length ? null : info;
+}
+
+/** An extension method's overloads that code in the context can call: those whose namespace it sees, the nearest
+ * first (the one in its own namespace before one at the top level). */
+function seenExtensions(name, context) {
+  const overloads = (context?.symbols?.extensions?.get(name) || []).filter(info => namespaceSeen(info.ns, context));
+  if (overloads.length < 2) return overloads;
+  // How near each is: its namespace's place in the order the code reads names from (namesFor's).
+  const order = namesFor('', context);
+  const distance = info => order.indexOf(info.ns ? info.ns + '.' : '');
+  return [...overloads].sort((a, b) => distance(a) - distance(b));
+}
+
+/** "Heal(Event Player, 50)": an extension method's call, the value it is called on first. */
+function extensionWords(info, args, context) {
+  const parameters = [{ name: info.thisName }, ...(info.params || [])];
+  return span('', span('w-user', info.name), valuesWords(parameters, args, context) ?? '()');
+}
+
+/** "a Player", "an Enemy". */
+export function article(word) {
+  return (/^[aeiou]/i.test(word || '') ? 'an ' : 'a ') + word;
+}
+
+/** Help for an extension method's call, in the shape of a workshop element's: { name, doc, params }. */
+export function extensionHelp(info) {
+  const type = friendlyType(info.thisType);
+  return {
+    name: info.name,
+    doc: [info.doc, `One of this project's functions, called on ${article(type)}: in value.${info.name}(…), ${info.thisName} is the value before the dot.`]
+      .filter(Boolean).join(' '),
+    params: [
+      { name: info.thisName, doc: `the ${type} it is called on: the value before the dot` },
+      ...(info.params || []).map(parameter => ({ name: parameter.name, doc: [friendlyType(parameter.type), parameter.def ? 'can be left out' : null].filter(Boolean).join(', ') })),
+    ],
+  };
 }
 
 /** "<0> points", score  reads as the workshop's  Custom String("{0} points", Global.score). */
@@ -452,7 +635,7 @@ function identifierWords(node, context) {
   // In a machine's state, its machine's states go by their names alone: GoTo(Chase).
   if (!local && !node.index && context.machine?.states.includes(node.name)) return span('w-enum', node.name);
   const scope = local ? null
-    : context.symbols.globals.has(node.name) ? 'Global.'
+    : wholeName(context.symbols.globals, node.name, context) ? 'Global.'
     : context.symbols.players.has(node.name) ? 'Event Player.' : null;
   const name = scope ? span('', span('w-scope', scope), span('w-var', node.name)) : span('w-var', node.name);
   if (!node.index) return name;
@@ -472,12 +655,19 @@ function dotWords(node, context) {
     const parts = [expressionWords(node.left, context), ...use.args.map(argument => argumentWords(argument, context))];
     return span('', span('w-fn', use.operation.name), '(', join(parts), ')');
   }
+  // One of the project's functions called on a value, as the workshop runs it, the value first: Heal(Event Player, 50).
+  const extension = extensionUse(node, context);
+  if (extension) {
+    // Its brackets were for the dot: (a + b).Doubled() reads Doubled(a + b).
+    const value = node.left?.k === 'group' && node.left.value ? node.left.value : node.left;
+    return extensionWords(extension.info, [{ v: value }, ...extension.args], context);
+  }
   // Enumerator member: Button.PrimaryFire -> Primary Fire
   if (node.left?.k === 'id' && node.right?.k === 'id' && !node.left.index && !node.right.index) {
     const member = context.vocabulary.enumMember(node.left.name, node.right.name);
     if (member) return span('w-enum', member.name);
     // One of the project's own enums: BossPart.Cannon.
-    if (context.symbols.enums?.get(node.left.name)?.has(node.right.name)) {
+    if (lookup(context.symbols.enums, node.left.name, context)?.has(node.right.name)) {
       return span('w-enum', span('w-scope', node.left.name + '.'), node.right.name);
     }
   }
@@ -501,10 +691,11 @@ export function conditionWords(node, context) {
 
 /** Describes what an assignment changes, in workshop terms. */
 function variableTarget(target, context) {
-  // name, name[index], player.name, player.name[index]
+  // name, name[index], player.name, player.name[index], and Shapes.name (a global variable in namespace Shapes)
   let player = null, name = null, index = null;
   let node = target;
   if (node?.k === 'index') { index = node.index; node = node.array; }
+  node = unqualify(node, context);
   if (node?.k === 'id') {
     name = node.name;
     if (node.index?.length === 1) index = node.index[0];
@@ -516,7 +707,7 @@ function variableTarget(target, context) {
 
   if (player) return { scope: 'Player', player, name, index };
   if (context.locals?.has(name)) return { scope: null, name, index };
-  if (context.symbols.globals.has(name)) return { scope: 'Global', name, index };
+  if (wholeName(context.symbols.globals, name, context)) return { scope: 'Global', name, index };
   if (context.symbols.players.has(name)) return { scope: 'Player', player: null, name, index };
   return { scope: null, name, index };
 }
@@ -712,12 +903,16 @@ export function mainElement(node, vocabulary, context = null) {
     if (property) return propertyHelp(property, node.k === 'assign' && node.op === '=' ? 'Set' : 'Modify');
     let value = expression;
     if (value?.k === 'binary' && COMPARISONS.has(value.op)) value = value.left;
+    value = unqualify(value, context);
     const use = collectionUse(value, context);
     if (use) return helpEntry(use.operation, use.collection);
     const sequence = sequenceUse(value, context);
     if (sequence) return sequenceHelp(sequence);
     const machine = machineUse(value, context) ?? innerMachineUse(value, context);
     if (machine?.member) return machineHelp(machine);
+    const extension = extensionUse(value, context)?.info
+      ?? (value?.k === 'call' && value.target?.k === 'id' ? plainExtension(value.target.name, value.args || [], context) : null);
+    if (extension) return extensionHelp(extension);
   }
   else if (node?.k === 'assign') return vocabulary.element(node.op === '=' ? 'SetGlobalVariable' : 'ModifyGlobalVariable')
     ?? vocabulary.actions.find(action => action.name === (node.op === '=' ? 'Set Global Variable' : 'Modify Global Variable'));

@@ -186,7 +186,8 @@ public class Importer
                         if (((JsonType)jsonVar.CodeType).ContainsDeepArrays())
                             script.Diagnostics.Error("JSON Arrays cannot include objects or arrays.", stringRange);
 
-                        _deltinScript.RulesetScope.AddVariable(jsonVar, script.Diagnostics, importFileContext.Identifier.Range);
+                        // At the top level of the file's project, or of the library for a library file (Namespaces.cs).
+                        _deltinScript.Namespaces.RootOf(script).Storage.AddVariable(jsonVar, script.Diagnostics, importFileContext.Identifier.Range);
                         _deltinScript.DefaultIndexAssigner.Add(jsonVar, Element.Null());
                         break;
                 }

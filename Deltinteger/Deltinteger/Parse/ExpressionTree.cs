@@ -150,7 +150,9 @@ namespace Deltin.Deltinteger.Parse
                         }
                         else continue;
 
-                        parseInfo.Script.AddCompletionRange(new CompletionRange(parseInfo.TranslateInfo, treeScope, parseInfo.ThisType, range, CompletionRangeKind.ClearRest));
+                        // The value's members, and the extension methods that can be called on it (ExtensionMethods.cs).
+                        var completion = new CompletionRange(parseInfo.TranslateInfo, treeScope, parseInfo.ThisType, range, CompletionRangeKind.ClearRest);
+                        parseInfo.Script.AddCompletionRange(ExtensionMethods.WithCompletion(parseInfo, scope, Tree[i], treeScope, completion));
                     }
                 }
         }
@@ -310,6 +312,8 @@ namespace Deltin.Deltinteger.Parse
         void OnResolve(Action<IExpression> resolved) => resolved.Invoke(GetExpression());
         Scope GetScope();
         void RetrievedScopeable(IScopeable scopeable) { }
+        /// <summary>An extension method was called on this part: it is a value (ExtensionMethods.cs).</summary>
+        void RetrievedExtensionReceiver() { }
         IExpression GetExpression();
         DocRange GetRange();
         bool CanBeSetDirectly();
@@ -354,9 +358,12 @@ namespace Deltin.Deltinteger.Parse
 
         public void Setup(TreeContextParseInfo tcParseInfo)
         {
-            _methodCall = new CallMethodAction(tcParseInfo.ParseInfo, tcParseInfo.Scope, _methodContext, tcParseInfo.UsedAsExpression, tcParseInfo.Getter);
+            _methodCall = new CallMethodAction(tcParseInfo.ParseInfo, tcParseInfo.Scope, _methodContext, tcParseInfo.UsedAsExpression, tcParseInfo.Getter, tcParseInfo.Parent);
 
-            if (_methodCall.Result != null)
+            // An extension method was called on the part before: it is a value (ExtensionMethods.cs).
+            if (_methodCall.Extension != null)
+                tcParseInfo.Parent?.RetrievedExtensionReceiver();
+            else if (_methodCall.Result != null)
                 tcParseInfo.Parent?.RetrievedScopeable(_methodCall.Result.TargetScopeable);
         }
 
@@ -386,9 +393,14 @@ namespace Deltin.Deltinteger.Parse
             _name = variable.Token.Text;
         }
 
+        /// <summary>A namespace's name: Shapes in Shapes.Draw() (Namespaces.cs).</summary>
+        public NamespaceInfo Namespace => (_chosenPath as NamespaceOption)?.Info;
+
         public void Setup(TreeContextParseInfo tcParseInfo)
         {
-            _canBeType = (_identifier.Index == null || _identifier.Index.Count == 0) && tcParseInfo.Parent == null;
+            // A type can be named at the start, or after a namespace's name (Shapes.Circle).
+            _canBeType = (_identifier.Index == null || _identifier.Index.Count == 0) &&
+                (tcParseInfo.Parent == null || tcParseInfo.Parent is VariableOrTypePart { Namespace: not null });
             _tcParseInfo = tcParseInfo;
             _potentialPaths = GetPotentialPaths(tcParseInfo);
 
@@ -398,7 +410,9 @@ namespace Deltin.Deltinteger.Parse
                 _chosenPath = _potentialPaths[0];
                 // This is the last expression in the tree, which means RetrievedScopeable will not be called. At this point, nothing can be done about ambiguities.
                 // If ParseInfo implements something like ExpectingCodeType, that can be used to further narrow down the chosen path.
-                if (tcParseInfo.IsLast)
+                // A namespace is the only path when it is one, and what comes after it may not tell it what it found (a
+                // type's name does not), so it is accepted now.
+                if (tcParseInfo.IsLast || _chosenPath is NamespaceOption)
                 {
                     CheckAmbiguitiesAndAccept();
                 }
@@ -409,10 +423,23 @@ namespace Deltin.Deltinteger.Parse
             }
         }
 
+        /// <summary>Whether anything has the name.</summary>
+        public bool Found => _potentialPaths?.Count > 0;
+
         void NoPathsError()
         {
+            // The part before has no meaning either: its error is enough.
+            if (_tcParseInfo.Parent is VariableOrTypePart { Found: false })
+                return;
+            var namespaces = _tcParseInfo.ParseInfo.TranslateInfo.Namespaces;
+            // After a namespace's name (Namespaces.cs).
+            if (_tcParseInfo.Parent is VariableOrTypePart { Namespace: NamespaceInfo info })
+                _tcParseInfo.ParseInfo.Script.Diagnostics.Error($"There's nothing called {_name} in {info.FullName}", _range);
+            // Library. without the library imported.
+            else if (_tcParseInfo.Parent == null && _name == namespaces.LibraryRoot.Name && !namespaces.UsesLibrary)
+                _tcParseInfo.ParseInfo.Script.Diagnostics.Error(namespaces.NotFound(null, _name), _range);
             // May resolve to type or variable.
-            if (_canBeType)
+            else if (_canBeType)
                 _tcParseInfo.ParseInfo.Script.Diagnostics.Error($"No variable or type by the name of '{_name}' exists in the current scope.", _range);
             // May resolve to only variable.
             else
@@ -437,7 +464,7 @@ namespace Deltin.Deltinteger.Parse
             }
 
             // Get the potential type.
-            // Currently, OSTW does not support nested types, so make sure there is no parent.
+            // Currently, OSTW does not support nested types, so make sure there is no parent (or a namespace's name).
             if (_canBeType)
             {
                 var typeErrorHandler = new DefaultTypeContextError(tcParseInfo.ParseInfo, _identifier, false);
@@ -447,12 +474,31 @@ namespace Deltin.Deltinteger.Parse
                     potentialPaths.Add(new TypeOption(typeErrorHandler, type, tcParseInfo.ParseInfo, _range));
             }
 
+            // A namespace's name, when nothing else has it (Namespaces.cs): at the start, or after a namespace's name.
+            if (potentialPaths.Count == 0 && _canBeType && (_identifier.TypeArgs == null || _identifier.TypeArgs.Count == 0))
+            {
+                var namespaces = tcParseInfo.ParseInfo.TranslateInfo.Namespaces;
+                var info = tcParseInfo.Parent is VariableOrTypePart { Namespace: NamespaceInfo outer }
+                    ? outer.Children.GetValueOrDefault(_name)
+                    : namespaces.Find(tcParseInfo.Scope, _name);
+                if (info != null)
+                    potentialPaths.Add(new NamespaceOption(info, tcParseInfo, _range));
+            }
+
             return potentialPaths;
+        }
+
+        /// <summary>An extension method was called on this: it is a variable, not a type (ExtensionMethods.cs).</summary>
+        public void RetrievedExtensionReceiver()
+        {
+            if (_chosenPath is NamespaceOption) return; // Accepted already.
+            _potentialPaths.RemoveAll(path => path is TypeOption);
+            CheckAmbiguitiesAndAccept();
         }
 
         public void RetrievedScopeable(IScopeable scopeable)
         {
-            if (scopeable == null) return;
+            if (scopeable == null || _chosenPath is NamespaceOption) return;
 
             // Narrow down the potential paths.
             for (int i = _potentialPaths.Count - 1; i >= 0; i--)
@@ -465,6 +511,10 @@ namespace Deltin.Deltinteger.Parse
 
         public Scope GetScope()
         {
+            // A namespace's names, types too (Namespaces.cs).
+            if (_chosenPath is NamespaceOption namespaceOption)
+                return namespaceOption.GetScope();
+
             // Get the name of the scope batch.
             var batchNameGroup = _potentialPaths.Select(pp => pp.GetScope()?.ErrorName).Where(name => name != null).Distinct(); // Gets all scope names in an enumerable with no duplicates.
             string name = "current scope"; // The default scope name.
@@ -565,6 +615,39 @@ namespace Deltin.Deltinteger.Parse
             public bool CanBeSetDirectly() => false; // Can't set types
             public bool CanBeSetReference() => true; // Static variables
         }
+        /// <summary>A namespace's name before a dot: what comes after is one of its names (Namespaces.cs).</summary>
+        class NamespaceOption : IPotentialPathOption
+        {
+            public NamespaceInfo Info { get; }
+            readonly TreeContextParseInfo _tcParseInfo;
+            readonly DocRange _range;
+            readonly NamespaceExpression _expression;
+
+            public NamespaceOption(NamespaceInfo info, TreeContextParseInfo tcParseInfo, DocRange range)
+            {
+                Info = info;
+                _tcParseInfo = tcParseInfo;
+                _range = range;
+                _expression = new NamespaceExpression(info);
+            }
+
+            public Scope GetScope() => Info.Members;
+            public IExpression GetExpression() => _expression;
+            public bool IsAmbiguousTo(IPotentialPathOption other) => false;
+            public void Accept()
+            {
+                var parseInfo = _tcParseInfo.ParseInfo;
+                parseInfo.TranslateInfo.Namespaces.Reference(parseInfo.Script, Info, _range);
+                if (_tcParseInfo.IsLast)
+                    parseInfo.Error(NamespaceAlone(Info), _range);
+            }
+            public bool CanBeSetDirectly() => false;
+            public bool CanBeSetReference() => true; // Its variables
+        }
+
+        /// <summary>The error for a namespace's name used as a value.</summary>
+        public static string NamespaceAlone(NamespaceInfo info) => $"{info.FullName} is a namespace: write {info.FullName}. and then one of its names";
+
         class VariableOption : IPotentialPathOption
         {
             private readonly ITreeContextPart _parent;

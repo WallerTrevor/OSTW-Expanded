@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Deltin.Deltinteger.Parse.Lambda;
 using Deltin.Deltinteger.Parse.Overload;
@@ -27,20 +28,28 @@ namespace Deltin.Deltinteger.Parse
 
             var groupCall = (CallMethodGroup)invokeInfo.Target;
             var group = groupCall.Group;
+            return Choose(invokeInfo, group.Functions, invokeInfo.Context.Parameters, groupCall.TypeArgs, new OverloadError("method '" + group.Name + "'"));
+        }
+
+        /// <summary>Chooses the function the values given fit, of <paramref name="functions"/>, and calls it. An extension
+        /// method's call is given the value it is called on first (ExtensionMethods.cs).</summary>
+        public static FunctionInvokeResult Choose(InvokeData invokeInfo, IMethod[] functions, List<ParameterValue> values, CodeType[] typeArgs, OverloadError errors)
+        {
+            var parseInfo = invokeInfo.ParseInfo;
 
             // Make an OverloadChooser to choose an Overload.
             var overloadChooser = new OverloadChooser(
-                group.Functions.Select(f => new MethodOverload(f, parseInfo.TranslateInfo)).ToArray(),
+                functions.Select(f => new MethodOverload(f, parseInfo.TranslateInfo)).ToArray(),
                 parseInfo,
                 invokeInfo.Scope,
                 invokeInfo.Getter,
                 invokeInfo.TargetRange,
                 invokeInfo.CallRange,
                 invokeInfo.FullRange,
-                new OverloadError("method '" + group.Name + "'")
+                errors
             );
             // Apply the parameters.
-            overloadChooser.Apply(invokeInfo.Context.Parameters, groupCall.TypeArgs.Length > 0, groupCall.TypeArgs);
+            overloadChooser.Apply(values, typeArgs.Length > 0, typeArgs);
 
             // Get the best function.
             var callingMethod = (IMethod)overloadChooser.Overload;

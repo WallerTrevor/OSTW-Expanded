@@ -13,6 +13,13 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public List<Token> GlobalvarReservations { get; } = new();
 
         public List<Hook> Hooks { get; } = new();
+
+        /// <summary>Every namespace written in the file, blocks and <c>namespace X;</c>, in order (Namespaces.cs).</summary>
+        public List<NamespaceSyntax> Namespaces { get; } = new();
+        /// <summary>The file's <c>using X;</c> lines, in order.</summary>
+        public List<UsingSyntax> Usings { get; } = new();
+        /// <summary>The namespace each hook written inside one is in.</summary>
+        public Dictionary<Hook, NamespaceSyntax> HookNamespaces { get; } = new();
     }
 
     public class Node : INodeRange
@@ -88,6 +95,9 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public bool Valid => Identifier;
         /// <summary>The '?' of a type whose values may be null: <c>Player?</c> (NullSafety.cs).</summary>
         public Token Nullable { get; init; }
+        /// <summary>The namespace the type is written with: Library in <c>Library.Set&lt;Number&gt;</c>, Shapes and Round
+        /// in <c>Shapes.Round.Circle</c> (Namespaces.cs). Empty when there is none.</summary>
+        public List<Token> Qualifier { get; init; } = new();
     }
 
     public class LambdaType : Node, IParseType
@@ -219,6 +229,10 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         /// <summary>A record's own syntax (<c>record Stats(Number Hp, Number Speed);</c>), or null. A record is a
         /// struct (DeclaringToken is a 'struct' token made for it) whose first declarations are its values' fields.</summary>
         public RecordSyntax Record { get; init; }
+        /// <summary>'abstract' before 'class': only the classes that extend it are made (ClassModifiers.cs).</summary>
+        public Token Abstract { get; init; }
+        /// <summary>'sealed' before 'class': no class can extend it.</summary>
+        public Token Sealed { get; init; }
 
         public ClassContext(Token declaringToken, Token identifier, List<TypeArgContext> generics, Token inheritToken, List<IParseType> inheriting, Token single, MetaComment doc)
         {
@@ -303,6 +317,10 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public Token Colon { get; }
         public Token EndToken { get; }
         public IParseExpression MacroValue { get; }
+
+        /// <summary>The ';' that ends a method without a body (an abstract method), or null. Block and MacroValue are
+        /// then both null.</summary>
+        public Token Semicolon { get; init; }
 
         public FunctionContext(AttributeTokens attributes, IParseType type, Token identifier, List<TypeArgContext> typeArgs, List<VariableDeclaration> parameters, Block block, Token globalvar, Token playervar, FunctionSubroutineSyntax subroutine, MetaComment metaComment)
         {
@@ -540,6 +558,15 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public Token Ref { get; set; }
         public Token In { get; set; }
         public Token Persist { get; set; }
+        // Class modifiers (ClassModifiers.cs). 'abstract', 'sealed' and 'readonly' are words, not keywords: they are
+        // modifiers only before what a declaration can go on with, so code that uses them as names still parses.
+        public Token Abstract { get; set; }
+        public Token Sealed { get; set; }
+        public Token Readonly { get; set; }
+        public Token Const { get; set; }
+        /// <summary>'this' before a function's first parameter: an extension method, called on that value as in
+        /// EventPlayer().Heal(50) (ExtensionMethods.cs). Read only in parameter lists, where 'this' starts no expression.</summary>
+        public Token This { get; set; }
         public List<Token> AllAttributes { get; } = new List<Token>();
     }
 

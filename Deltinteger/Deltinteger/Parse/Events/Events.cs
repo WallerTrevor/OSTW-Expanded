@@ -76,7 +76,7 @@ public class EventProvider : IApplyBlock, IGetContent, IDeclarationKey
         // The parameters, seen by every listener.
         _eventScope = rootScope.Child(true);
         MetaComment = ParsedMetaComment.FromMetaComment(context.MetaComment);
-        ParameterProviders = ParameterProvider.GetParameterProviders(parseInfo, _eventScope, context.Parameters, IsSubroutine, SubroutineDefaultGlobal, MetaComment);
+        ParameterProviders = ParameterProvider.GetParameterProviders(parseInfo, _eventScope, context.Parameters, IsSubroutine, SubroutineDefaultGlobal, MetaComment, ExtensionMethods.InEvent);
 
         RecursiveHandler = new RecursiveCallHandler(this, recursionAllowed: IsSubroutine, typeName: "event");
         CallInfo = new CallInfo(RecursiveHandler, parseInfo.Script, ContentReady);
@@ -318,16 +318,29 @@ public class EventsComponent : IComponent
 
     public void Init(DeltinScript deltinScript) => _deltinScript = deltinScript;
 
+    /// <summary>An event by its name, with its namespace's before it (Shapes.Touched) when it is in one.</summary>
     public EventProvider? Get(string name) => _events.GetValueOrDefault(name);
 
-    /// <summary>Declares an event (at the top of a file).</summary>
+    /// <summary>Declares an event (at the top of a file, or of a namespace).</summary>
     public void Declare(ParseInfo parseInfo, Scope rootScope, EventContext context)
     {
         var provider = new EventProvider(parseInfo, rootScope, context);
 
-        // Listeners name their event, so two events can't share a name even with different parameters.
-        if (!_events.TryAdd(provider.Name, provider))
+        // Listeners name their event, so two events can't share a name even with different parameters (in one
+        // namespace: Namespaces.cs).
+        if (!_events.TryAdd(NamespacesComponent.QualifiedName(rootScope, provider.Name), provider))
             parseInfo.Error($"There is already an event named '{provider.Name}'", context.Identifier.Range);
+    }
+
+    /// <summary>The event a listener's name means where it is written: the nearest, as for a method's name (the
+    /// listener's namespace, the namespaces around it, the file's top level, its usings, the library).</summary>
+    static EventProvider? Find(Scope rootScope, string name)
+    {
+        for (var scope = rootScope; scope is not null; scope = scope.Parent)
+            foreach (var method in scope.MethodsNamed(name))
+                if (method is EventInstance instance)
+                    return instance.Provider;
+        return null;
     }
 
     /// <summary>Attaches a listener to its event. Listeners are collected after every event is declared and before
@@ -344,7 +357,7 @@ public class EventsComponent : IComponent
             context.OnToken.Range.End + nameEnd,
             CompletionRangeKind.ClearRest));
 
-        var eventProvider = context.EventName is null ? null : Get(context.EventName.Text);
+        var eventProvider = context.EventName is null ? null : Find(rootScope, context.EventName.Text);
         if (eventProvider is not null)
         {
             var nameRange = context.EventName!.Range;
@@ -364,9 +377,13 @@ public class EventsComponent : IComponent
         {
             var name = context.EventName.Text;
             bool isMethod = rootScope.MethodsNamed(name).Length != 0;
+            // An event of that name in a namespace this one can't see without its name.
+            var elsewhere = isMethod ? null : _events.Where(pair => pair.Value.Name == name && pair.Key.Contains('.')).Select(pair => pair.Key).FirstOrDefault();
             parseInfo.Error(isMethod
                 ? $"'{name}' is a method, not an event: listeners are for events (event {name}(...);)"
-                : $"No event named '{name}'", context.EventName.Range);
+                : elsewhere is not null
+                    ? $"No event named '{name}' here: {elsewhere} is in another namespace (put the listener in it, or add using {elsewhere[..elsewhere.LastIndexOf('.')]};)"
+                    : $"No event named '{name}'", context.EventName.Range);
         }
         parseInfo.TranslateInfo.StagedInitiation.On(InitiationStage.Content, () =>
             new BlockAction(parseInfo.SetCallInfo(new CallInfo(parseInfo.Script)).SetReturnTracker(new ReturnTracker()), rootScope, context.Block));

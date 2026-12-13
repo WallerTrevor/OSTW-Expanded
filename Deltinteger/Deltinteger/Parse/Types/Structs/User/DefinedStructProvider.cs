@@ -60,6 +60,10 @@ namespace Deltin.Deltinteger.Parse
             _staticScope = _scope.Child(true);
             _objectScope = _staticScope.Child(true);
 
+            // No type extends a struct, so it is neither abstract nor sealed (ClassModifiers.cs).
+            if ((_context.Abstract ?? _context.Sealed) is { } modifier)
+                _parseInfo.Script.Diagnostics.Error($"A struct can't be {modifier.Text}: no type extends a struct", modifier.Range);
+
             // Only classes implement interfaces (a struct's other types after ':' are ignored, as they always were).
             foreach (var inheritContext in _context.Inheriting)
             {

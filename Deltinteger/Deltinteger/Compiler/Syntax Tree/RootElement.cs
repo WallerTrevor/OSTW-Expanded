@@ -37,6 +37,16 @@ public readonly struct RootElement
     public RootElement(MachineContext machine) => _machine = machine;
     public RootElement(InterfaceContext interfaceContext) => _interface = interfaceContext;
 
+    /// <summary>The namespace it is written in (Namespaces.cs), or null at the top of a file without
+    /// <c>namespace X;</c>.</summary>
+    public NamespaceSyntax? Namespace { get; init; }
+
+    public bool IsImport => _import is not null;
+
+    /// <summary>The item itself: its rule, class, declaration, event...</summary>
+    public object? Syntax => (object?)_import ?? _rule ?? (object?)_classContext ?? _enumContext ?? (object?)_declaration ?? _variables ??
+        (object?)_vanillaRule ?? _typeAlias ?? (object?)_vanillaSettings ?? _event ?? (object?)_listener ?? _sequence ?? (object?)_machine ?? _interface;
+
     public static void Iter(
         IEnumerable<RootElement> rootObjects,
         Action<Import>? import = null,

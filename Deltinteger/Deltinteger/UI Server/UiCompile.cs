@@ -58,8 +58,10 @@ static class UiCompile
             enums,
             events = ScriptEvents(script),
             sequences = ScriptSequences(script),
+            extensions = ScriptExtensions(script),
             machines = ScriptMachines(script),
             interfaces = ScriptInterfaces(script),
+            namespaces = ScriptNamespaces(script),
             // The compiled files in the order the compiler read them: the order rules and listeners run in.
             fileOrder = FileOrder(script),
             elementCount = script.ElementCount,
@@ -80,24 +82,53 @@ static class UiCompile
         {
             foreach (var file in script.Importer.ScriptFiles)
                 if (file.Context?.RootItems is not null)
-                    RootElement.Iter(file.Context.RootItems,
-                        declaration: declaration =>
-                        {
-                            if (declaration is not VariableDeclaration variable || variable.Identifier?.Text is not string name) return;
-                            if (variable.Attributes?.GlobalVar is not null) globals.Add(name);
-                            else if (variable.Attributes?.PlayerVar is not null) players.Add(name);
-                        },
-                        enumContext: enumContext =>
-                        {
-                            if (enumContext.Identifier?.Text is string name)
-                                enums[name] = enumContext.Values.Select(value => value.Identifier?.Text).OfType<string>().ToArray();
-                        });
+                    foreach (var item in file.Context.RootItems)
+                    {
+                        // One in a namespace goes by its whole name, Shapes.count. Player variables are read on players,
+                        // by their names alone, whatever namespace they are in.
+                        string? ns = item.Syntax is object syntax ? script.Namespaces?.EditorNamespace(syntax) : null;
+                        string Whole(string name) => ns is null ? name : ns + "." + name;
+                        item.Match(
+                            declaration: declaration =>
+                            {
+                                if (declaration is not VariableDeclaration variable || variable.Identifier?.Text is not string name) return;
+                                if (variable.Attributes?.GlobalVar is not null) globals.Add(Whole(name));
+                                else if (variable.Attributes?.PlayerVar is not null) players.Add(name);
+                            },
+                            enumContext: enumContext =>
+                            {
+                                if (enumContext.Identifier?.Text is string name)
+                                    enums[Whole(name)] = enumContext.Values.Select(value => value.Identifier?.Text).OfType<string>().ToArray();
+                            });
+                    }
         }
         catch (Exception)
         {
             // A script that failed partway through still gives what it has.
         }
         return (globals.ToArray(), players.ToArray(), enums);
+    }
+
+    /// <summary>An item's name as the editor knows it: with its namespace before it (Shapes.Moved), unless code anywhere can
+    /// write it by its name alone (at a project's top level, or the library's).</summary>
+    static string EditorKey(DeltinScript script, object syntax, string name) =>
+        script.Namespaces?.EditorNamespace(syntax) is string ns ? ns + "." + name : name;
+
+    /// <summary>Every namespace of the project, and the library's when it is imported: their whole names, where each is
+    /// first written, and whether it is the library's.</summary>
+    static object[] ScriptNamespaces(DeltinScript script)
+    {
+        try
+        {
+            return script.Namespaces?.AllNamespaces().Select(found => (object)new
+            {
+                name = found.Name,
+                file = found.File,
+                line = found.Line,
+                lib = found.Library ? true : (bool?)null
+            }).ToArray() ?? [];
+        }
+        catch (Exception) { return []; }
     }
 
     static string[] FileOrder(DeltinScript script)
@@ -115,8 +146,10 @@ static class UiCompile
         {
             if (!script.IsComponent<Parse.Events.EventsComponent>(out var component)) return events;
             foreach (var eventProvider in component.Events)
-                events[eventProvider.Name] = new
+                events[EditorKey(script, eventProvider.Context, eventProvider.Name)] = new
                 {
+                    name = eventProvider.Name,
+                    ns = script.Namespaces?.EditorNamespace(eventProvider.Context),
                     @params = eventProvider.ParameterProviders.Select((parameter, i) => new
                     {
                         name = parameter.Name,
@@ -152,8 +185,10 @@ static class UiCompile
         {
             if (!script.IsComponent<Parse.Sequences.SequencesComponent>(out var component)) return sequences;
             foreach (var sequence in component.Sequences)
-                sequences[sequence.Name] = new
+                sequences[EditorKey(script, sequence.Context, sequence.Name)] = new
                 {
+                    name = sequence.Name,
+                    ns = script.Namespaces?.EditorNamespace(sequence.Context),
                     @params = sequence.ParameterProviders.Select((parameter, i) => new
                     {
                         name = parameter.Name,
@@ -173,6 +208,51 @@ static class UiCompile
         return sequences;
     }
 
+    /// <summary>Every extension method in the compiled files, imports from outside the project folder included, by name
+    /// (one name can have overloads): the type it is called on and its other parameters, so the editor can word
+    /// EventPlayer().Heal(50) as the call Heal(Event Player, 50) and offer it in the picker.</summary>
+    static SortedDictionary<string, List<object>> ScriptExtensions(DeltinScript script)
+    {
+        var extensions = new SortedDictionary<string, List<object>>();
+        try
+        {
+            if (!script.IsComponent<ExtensionMethodsComponent>(out var component)) return extensions;
+            foreach (var method in component.Methods)
+            {
+                if (!extensions.TryGetValue(method.Name, out var overloads))
+                    extensions[method.Name] = overloads = new List<object>();
+                var parameters = method.Context.Parameters;
+                overloads.Add(new
+                {
+                    // Code calls it on a value only where its namespace's names are seen (in it, or with using).
+                    ns = script.Namespaces?.EditorNamespace(method.Context),
+                    thisType = method.ParameterProviders[0].Type?.GetName(),
+                    thisName = method.ParameterProviders[0].Name,
+                    // The parameters after the one it is called on.
+                    @params = method.ParameterProviders.Skip(1).Select((parameter, i) => new
+                    {
+                        name = parameter.Name,
+                        type = parameter.Type?.GetName(),
+                        // A parameter with a default value can be left out.
+                        def = parameters[i + 1].InitialValue is null ? null : "default"
+                    }).ToArray(),
+                    // What it gives back, or null for a void function.
+                    ret = method.ReturnType?.GetName(),
+                    macro = method.Context.MacroValue is not null,
+                    subroutine = method.SubroutineName,
+                    doc = method.Context.MetaComment?.GetContents(),
+                    file = method.DefinedAt.uri.LocalPath,
+                    line = method.Context.Identifier.Range.Start.Line
+                });
+            }
+        }
+        catch (Exception)
+        {
+            // A script that failed partway through still gives what it has.
+        }
+        return extensions;
+    }
+
     /// <summary>Every machine in the compiled files, imports from outside the project folder included: its states and
     /// whether it runs for each player, so the editor can word changing its state and offer it in the picker.</summary>
     static SortedDictionary<string, object> ScriptMachines(DeltinScript script)
@@ -182,8 +262,10 @@ static class UiCompile
         {
             if (!script.IsComponent<Parse.Machines.MachinesComponent>(out var component)) return machines;
             foreach (var machine in component.Machines)
-                machines[machine.Name] = new
+                machines[EditorKey(script, machine.Context, machine.Name)] = new
                 {
+                    name = machine.Name,
+                    ns = script.Namespaces?.EditorNamespace(machine.Context),
                     states = machine.States.Select(state => state.Name).ToArray(),
                     playervar = machine.IsPlayer,
                     doc = machine.Context.MetaComment?.GetContents(),
@@ -209,6 +291,7 @@ static class UiCompile
             foreach (var provider in component.Interfaces)
                 interfaces[provider.Name] = new
                 {
+                    ns = script.Namespaces?.EditorNamespace(provider.Context),
                     methods = provider.Methods.Select(method => new
                     {
                         name = method.Name,

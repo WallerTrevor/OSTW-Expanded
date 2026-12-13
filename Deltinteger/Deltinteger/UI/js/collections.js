@@ -137,6 +137,9 @@ function splitTypeArgs(text) {
  * collection types the project declares itself.
  */
 export function parseCollectionType(type, notCollections = null) {
+  // Library.Set<Number> is the library's Set, even in a project that has a Set of its own.
+  const library = /^\s*Library\s*\.\s*(\w.*)$/s.exec(type || '');
+  if (library) return parseCollectionType(library[1], null);
   const bare = /^\s*(\w+)\s*$/.exec(type || '');
   if (bare) return COLLECTIONS[bare[1]]?.args === 0 && !notCollections?.has(bare[1]) ? { kind: bare[1], args: [] } : null;
   const match = /^\s*(\w+)\s*<(.*)>\s*$/s.exec(type || '');

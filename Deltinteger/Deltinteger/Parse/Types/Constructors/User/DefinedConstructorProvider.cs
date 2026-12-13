@@ -35,7 +35,7 @@ namespace Deltin.Deltinteger.Parse.Types.Constructors
             DefinedAt = parseInfo.Script.GetLocation(context.ConstructorToken.Range);
 
             // Setup the parameters.
-            ParameterProviders = ParameterProvider.GetParameterProviders(_parseInfo, _scope, _context.Parameters, SubroutineName != null, true);
+            ParameterProviders = ParameterProvider.GetParameterProviders(_parseInfo, _scope, _context.Parameters, SubroutineName != null, true, thisRefused: ExtensionMethods.InConstructor);
             ParameterTypes = ParameterProviders.Select(p => p.Type).ToArray();
 
             parseInfo.TranslateInfo.StagedInitiation.On(this);

@@ -655,7 +655,7 @@ public class MachinesComponent : IComponent
     public void Declare(ParseInfo parseInfo, Scope rootScope, MachineContext context)
     {
         var provider = new MachineProvider(parseInfo, rootScope, context);
-        _machines.TryAdd(provider.Name, provider);
+        _machines.TryAdd(NamespacesComponent.QualifiedName(rootScope, provider.Name), provider);
         _bySyntax[context] = provider;
     }
 
@@ -665,13 +665,16 @@ public class MachinesComponent : IComponent
     {
         if (!_bySyntax.TryGetValue(context, out var provider))
             return;
+        // Another namespace's names don't conflict (Namespaces.cs).
+        bool passedLayer = false;
         for (var scope = rootScope; scope is not null; scope = scope.Parent)
         {
-            if (scope.HasVariableNamed(provider.Name) || scope.MethodsNamed(provider.Name).Length > 0)
+            if (!(scope.NamespaceLayer && passedLayer) && (scope.HasVariableNamed(provider.Name) || scope.MethodsNamed(provider.Name).Length > 0))
             {
                 parseInfo.Error($"The definition '{provider.Name}' already exists in the current scope", context.Identifier.Range);
                 return;
             }
+            passedLayer |= scope.NamespaceLayer;
             if (scope.CatchConflict)
                 return;
         }

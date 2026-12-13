@@ -35,7 +35,24 @@ namespace Deltin.Deltinteger.Parse
             }
             else
             {
-                var providers = scope.TypesFromName(typeContext.Identifier.GetText());
+                ICodeTypeInitializer[] providers;
+                // A type in a namespace: Library.Set<Number> (Namespaces.cs). Only the namespace's own types.
+                if (typeContext is ParseType { Qualifier.Count: > 0 } qualified)
+                {
+                    var namespaces = parseInfo.TranslateInfo.Namespaces;
+                    var info = namespaces.Resolve(parseInfo.Script, namespaces.RootOf(parseInfo.Script), scope, qualified.Qualifier);
+                    if (info is null)
+                        return parseInfo.TranslateInfo.Types.GetInstance<AnyType>();
+
+                    providers = info.Members.TypesFromName(typeContext.Identifier.GetText());
+                    if (providers.Length == 0)
+                    {
+                        parseInfo.Script.Diagnostics.Error($"There's no type called {typeContext.Identifier.GetText()} in {info.FullName}", typeContext.Identifier.Range);
+                        return parseInfo.TranslateInfo.Types.GetInstance<AnyType>();
+                    }
+                }
+                else
+                    providers = scope.TypesFromName(typeContext.Identifier.GetText());
 
                 // No types found.
                 if (providers.Length == 0)

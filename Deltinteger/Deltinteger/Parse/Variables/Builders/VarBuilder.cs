@@ -39,13 +39,16 @@ namespace Deltin.Deltinteger.Parse
             // Get then check components.
             ComponentCollection = new VariableComponentCollection(_diagnostics);
             _contextHandler.GetComponents(ComponentCollection, GetVariableSetKind());
+            ApplyModifiers();
             CheckComponents();
             // Tags go on globalvars, playervars and macros outside classes (Tags.cs).
             if (!AllowsTags)
                 RejectAttributes(new TagIdentifier(TagKind.Setting, TagKind.Hud, TagKind.Inspect));
             ComponentCollection.FinishedObtainingComponents();
 
-            _scope = _scopeHandler.GetScope(ComponentCollection.IsAttribute(AttributeType.Static));
+            // A const in a class or struct is one for the type (ClassModifiers.cs).
+            bool isStatic = ComponentCollection.IsAttribute(AttributeType.Static) || (ConstIsStatic && ComponentCollection.IsComponent<ConstComponent>());
+            _scope = _scopeHandler.GetScope(isStatic);
 
             // Create the varinfo.
             _varInfo = new VarInfo(_name, _contextHandler.GetDefineLocation(), _parseInfo);
@@ -65,6 +68,7 @@ namespace Deltin.Deltinteger.Parse
 
             // Apply attributes.
             ComponentCollection.Apply(_varInfo);
+            _varInfo.Static |= isStatic;
 
             Apply();
             TypeCheck();
@@ -76,7 +80,7 @@ namespace Deltin.Deltinteger.Parse
             // Add the variable to the operational scope.
             if (_nameRange != null)
                 _scopeHandler.CheckConflict(_parseInfo, new(_name), _nameRange);
-            _scopeHandler.Add(result.GetDefaultInstance(_scopeHandler.DefinedIn()), ComponentCollection.IsAttribute(AttributeType.Static));
+            _scopeHandler.Add(result.GetDefaultInstance(_scopeHandler.DefinedIn()), isStatic);
 
             // Done
             return result;
@@ -113,6 +117,30 @@ namespace Deltin.Deltinteger.Parse
         }
 
         protected abstract void CheckComponents();
+
+        /// <summary>Whether the variable can be const: a macro whose value is known when the code compiles.</summary>
+        protected virtual bool AllowsConst => false;
+        /// <summary>Whether the variable can be readonly: a field, a globalvar or a playervar.</summary>
+        protected virtual bool AllowsReadonly => false;
+        /// <summary>Whether a const is one for the type (in a class or a struct).</summary>
+        protected virtual bool ConstIsStatic => false;
+
+        /// <summary>
+        /// Class modifiers (ClassModifiers.cs): abstract and sealed are for classes and methods; const and readonly where
+        /// the variable can be one. Where it can, a const is a macro.
+        /// </summary>
+        void ApplyModifiers()
+        {
+            RejectAttributes(new AttributeComponentIdentifier(AttributeType.Abstract, AttributeType.Sealed));
+            if (!AllowsReadonly)
+                RejectAttributes(new ComponentIdentifier<ReadonlyComponent>());
+            if (!ComponentCollection.TryGetComponent(out ConstComponent constant))
+                return;
+            if (!AllowsConst)
+                RejectAttributes(new ComponentIdentifier<ConstComponent>());
+            else if (!ComponentCollection.IsComponent<MacroComponent>())
+                ComponentCollection.AddComponent(new MacroComponent(constant.Range));
+        }
         protected abstract void Apply();
 
         protected virtual void TypeCheck()

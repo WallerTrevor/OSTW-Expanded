@@ -52,13 +52,16 @@ namespace Deltin.Deltinteger.Parse
                 _restrictedCalls.Add(restrictedCall.CallType);
         }
 
+        /// <param name="thisRefused">Why the first parameter can't be 'this' here (ExtensionMethods.cs), or null when it
+        /// can: in a function outside classes and structs.</param>
         public static ParameterProvider[] GetParameterProviders(
             ParseInfo parseInfo,
             Scope methodScope,
             List<VariableDeclaration> context,
             bool subroutineParameter,
             bool subroutineParameterIsGlobal,
-            ParsedMetaComment metaComment = null)
+            ParsedMetaComment metaComment = null,
+            string thisRefused = ExtensionMethods.ThisPlace)
         {
             if (context == null) return new ParameterProvider[0];
 
@@ -83,7 +86,11 @@ namespace Deltin.Deltinteger.Parse
 
                 parameter.Var = newVar;
                 parameter.Type = newVar.CodeType;
-                parameter.Attributes = new ParameterAttributes(newVar.Ref, newVar.VariableType == VariableType.ElementReference);
+                parameter.Attributes = new ParameterAttributes(newVar.Ref, newVar.VariableType == VariableType.ElementReference)
+                {
+                    // The value an extension method is called on.
+                    This = context[i].Attributes?.This is not null && ExtensionMethods.CheckThis(parseInfo, context[i], i, thisRefused)
+                };
                 parameter.Description = documentation;
                 parameter.DefaultValue = newVar.InitialValue;
 
@@ -95,10 +102,10 @@ namespace Deltin.Deltinteger.Parse
 
         public string GetLabel(DeltinScript deltinScript, AnonymousLabelInfo labelInfo)
         {
-            string result = string.Empty;
+            string result = Attributes.This ? "this " : string.Empty;
 
-            if (Attributes.Ref) result = "ref ";
-            else if (Attributes.In) result = "in ";
+            if (Attributes.Ref) result += "ref ";
+            else if (Attributes.In) result += "in ";
 
             result += Type.GetName() + " " + Name;
             if (DefaultValue != null) result = "[" + result + "]";

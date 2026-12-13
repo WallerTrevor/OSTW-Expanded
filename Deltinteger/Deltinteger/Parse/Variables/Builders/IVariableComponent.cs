@@ -102,7 +102,13 @@ namespace Deltin.Deltinteger.Parse.Variables.Build
 
         bool IApplyAttribute.Apply(FileDiagnostics diagnostics, AttributeContext attributeContext)
         {
-            AddComponent(new AttributeComponent(attributeContext.Type, attributeContext.Range));
+            // const and readonly have components of their own (ClassModifiers.cs).
+            AddComponent(attributeContext.Type switch
+            {
+                AttributeType.Const => new ConstComponent(attributeContext.Range),
+                AttributeType.Readonly => new ReadonlyComponent(attributeContext.Range),
+                _ => new AttributeComponent(attributeContext.Type, attributeContext.Range)
+            });
             return true;
         }
     }
@@ -142,6 +148,10 @@ namespace Deltin.Deltinteger.Parse.Variables.Build
                 case AttributeType.Protected:
                 case AttributeType.Private:
                     return "Accessor not valid here.";
+
+                // Class modifiers (ClassModifiers.cs).
+                case AttributeType.Abstract: return ClassModifiers.AbstractPlace;
+                case AttributeType.Sealed: return ClassModifiers.SealedPlace;
 
                 // Use attribute name
                 default:

@@ -11,10 +11,11 @@ namespace Deltin.Deltinteger.Parse.Types;
 
 class CreateEnum
 {
-    public static TypeProvider CreateEnumFromContext(ParseInfo parseInfo, EnumContext enumContext)
+    /// <param name="rootScope">The scope of the namespace it is written in (Namespaces.cs).</param>
+    public static TypeProvider CreateEnumFromContext(ParseInfo parseInfo, Scope rootScope, EnumContext enumContext)
     {
         string name = enumContext.Identifier.GetText();
-        var scope = parseInfo.TranslateInfo.RulesetScope.Child();
+        var scope = rootScope.Child();
         var staticVariableCollection = parseInfo.TranslateInfo.GetComponent<StaticVariableCollection>();
 
         // Create the enum.

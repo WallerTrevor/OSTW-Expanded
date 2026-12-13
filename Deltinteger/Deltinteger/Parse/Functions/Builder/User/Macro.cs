@@ -11,14 +11,24 @@ namespace Deltin.Deltinteger.Parse.Functions.Builder.User
         {
             actionSet = actionSet.ContainVariableAssigner().PackThis();
 
-            // The list containing the macro and all of its overriders, recursively.
+            // The list containing the macro and all of its overriders, recursively. An abstract method has no value of
+            // its own: only its overrides are options (ClassModifiers.cs).
             var allOptions = new List<MacroOption>();
-            allOptions.Add(new MacroOption(macro, calleeThisTypeLinker));
+            if (!macro.Provider.IsAbstract)
+                allOptions.Add(new MacroOption(macro, calleeThisTypeLinker));
 
             // Add overriders to the list.
             var relations = new MethodClassRelations(actionSet.ToWorkshop, macro, calleeThisTypeLinker);
             if (relations.Overriders != null)
                 allOptions.AddRange(relations.Overriders.Select(overrider => new MacroOption(overrider, calleeThisTypeLinker)));
+
+            // An abstract method no class that is made overrides: null.
+            if (allOptions.Count == 0)
+                return Elements.Element.Null();
+
+            // An abstract method with one override: its value, for every object, read with its own class's fields.
+            if (macro.Provider.IsAbstract && allOptions.Count == 1)
+                allOptions[0].ContainingType()?.AddObjectVariablesToAssigner(actionSet.ToWorkshop, new(actionSet.CurrentObject), actionSet.IndexAssigner);
 
             // Add parameters to the assigner.
             for (int i = 0; i < macro.ParameterVars.Length; i++)

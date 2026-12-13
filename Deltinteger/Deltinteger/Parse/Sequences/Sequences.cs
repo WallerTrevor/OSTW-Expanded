@@ -60,7 +60,7 @@ public class SequenceProvider : IApplyBlock, IGetContent, IDeclarationKey
         // the sequence reads them long after the code that started it moved on.
         _scope = rootScope.Child(true);
         MetaComment = ParsedMetaComment.FromMetaComment(context.MetaComment);
-        ParameterProviders = ParameterProvider.GetParameterProviders(parseInfo, _scope, context.Parameters, true, !IsPlayer, MetaComment);
+        ParameterProviders = ParameterProvider.GetParameterProviders(parseInfo, _scope, context.Parameters, true, !IsPlayer, MetaComment, ExtensionMethods.InSequence);
         Parameters = new CodeParameter[ParameterProviders.Length];
         ParameterVars = new IVariableInstance[ParameterProviders.Length];
         for (int i = 0; i < Parameters.Length; i++)
@@ -460,6 +460,6 @@ public class SequencesComponent : IComponent
     public void Declare(ParseInfo parseInfo, Scope rootScope, SequenceContext context)
     {
         var provider = new SequenceProvider(parseInfo, rootScope, context);
-        _sequences.TryAdd(provider.Name, provider);
+        _sequences.TryAdd(NamespacesComponent.QualifiedName(rootScope, provider.Name), provider);
     }
 }

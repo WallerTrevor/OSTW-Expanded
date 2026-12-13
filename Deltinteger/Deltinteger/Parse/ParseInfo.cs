@@ -217,11 +217,13 @@ namespace Deltin.Deltinteger.Parse
                 case ExpressionGroup group: return GetExpression(scope, group.Expression);
                 case TypeCast typeCast: return new TypeConvertAction(this, scope, typeCast);
                 case ThisExpression @this: return new ThisAction(this, scope, @this);
-                case RootExpression root: return new RootAction(this.TranslateInfo);
+                case RootExpression root: return new RootAction(this);
                 case LambdaExpression lambda: return new Lambda.LambdaAction(this, scope, lambda);
                 case AsyncContext asyncContext: return AsyncInfo.ParseAsync(this, scope, asyncContext, usedAsValue);
                 case StructDeclarationContext structDeclaration: return new StructDeclarationExpression(this, scope, structDeclaration);
                 case ImportJsonSyntax importJson: return new ImportJson(this, importJson);
+                // The value an extension method is called on, already worked out (ExtensionMethods.cs).
+                case ReceiverSyntax receiver: return receiver.Value;
                 // Missing
                 case MissingElement missing: return new MissingElementAction(TranslateInfo);
                 default: throw new Exception($"Could not determine the expression type '{exprContext.GetType().Name}'.");
@@ -247,7 +249,14 @@ namespace Deltin.Deltinteger.Parse
             // Variable does not exist.
             if (variable == null)
             {
-                Script.Diagnostics.Error(string.Format("The variable {0} does not exist in the {1}.", name, scope.ErrorName), range);
+                // A namespace's name alone (Namespaces.cs).
+                if (TranslateInfo.Namespaces.Find(scope, name) is NamespaceInfo info)
+                {
+                    TranslateInfo.Namespaces.Reference(Script, info, range);
+                    Script.Diagnostics.Error(VariableOrTypePart.NamespaceAlone(info), range);
+                }
+                else
+                    Script.Diagnostics.Error(string.Format("The variable {0} does not exist in the {1}.", name, scope.ErrorName), range);
                 variable = new MissingVariable(TranslateInfo, name);
             }
 

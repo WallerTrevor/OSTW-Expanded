@@ -17,6 +17,12 @@ namespace Deltin.Deltinteger.Parse
         /// <summary>The interfaces it says it implements (class Zombie : Enemy, Damageable), read with its meta.</summary>
         public List<Interfaces.ImplementedInterface> Interfaces { get; } = new List<Interfaces.ImplementedInterface>();
         public ScriptFile Script => _parseInfo.Script;
+        /// <summary>The class as written.</summary>
+        public ClassContext Context => _typeContext;
+        /// <summary>'abstract class': only the classes that extend it are made (ClassModifiers.cs).</summary>
+        public bool IsAbstract => _typeContext.Abstract is not null;
+        /// <summary>'sealed class': no class can extend it.</summary>
+        public bool IsSealed => _typeContext.Sealed is not null;
 
         readonly ValueSolveSource _onReady = new ValueSolveSource();
 
@@ -57,8 +63,9 @@ namespace Deltin.Deltinteger.Parse
         public void GetMeta()
         {
             // Setup scopes.
-            _operationalStaticScope = _parseInfo.TranslateInfo.RulesetScope.Child(Name);
-            _operationalObjectScope = _parseInfo.TranslateInfo.RulesetScope.Child(Name);
+            // In the namespace it is written in (Namespaces.cs).
+            _operationalStaticScope = _scope.Child(Name);
+            _operationalObjectScope = _scope.Child(Name);
 
             // Add typeargs to scopes.
             foreach (var type in GenericTypes)
@@ -66,6 +73,9 @@ namespace Deltin.Deltinteger.Parse
                 _operationalStaticScope.AddType(new GenericCodeTypeInitializer(type));
                 _operationalObjectScope.AddType(new GenericCodeTypeInitializer(type));
             }
+
+            if (IsAbstract && IsSealed)
+                _parseInfo.Script.Diagnostics.Error("A class can't be both abstract and sealed: an abstract class is made only through the classes that extend it", _typeContext.Sealed.Range);
 
             // The class it extends (one at most) and the interfaces it implements, in any order.
             bool extendsAClass = false;
@@ -112,6 +122,13 @@ namespace Deltin.Deltinteger.Parse
                 Constructors = new IConstructorProvider<Constructor>[_typeContext.Constructors.Count];
                 for (int i = 0; i < Constructors.Length; i++)
                     Constructors[i] = new DefinedConstructorProvider(this, _parseInfo, _operationalObjectScope, _typeContext.Constructors[i]);
+
+                // new runs only the constructor of the class it makes, so an abstract class's own never run (ClassModifiers.cs).
+                if (IsAbstract)
+                    foreach (var constructor in _typeContext.Constructors)
+                        _parseInfo.Script.Diagnostics.Warning($"{Name} is abstract, so this constructor never runs: new runs only the constructor of the class it makes, " +
+                            $"not the ones of the classes it extends. Set the fields in the constructors of the classes that extend {Name}, or give them starting values",
+                            constructor.ConstructorToken.Range);
             }
             else
             {
@@ -170,6 +187,10 @@ namespace Deltin.Deltinteger.Parse
                 }
                 current = (current.Extends as ClassType)?.Provider;
             }
+
+            // A sealed class: still extended, so what this class gets from it is known and errors don't pile up.
+            if (classType.Provider is DefinedClassInitializer { IsSealed: true } sealedClass)
+                _parseInfo.Script.Diagnostics.Error($"{sealedClass.Name} is sealed, so {Name} can't extend it", range);
 
             Extends = classType;
 

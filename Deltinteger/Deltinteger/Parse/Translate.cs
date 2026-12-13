@@ -28,6 +28,9 @@ namespace Deltin.Deltinteger.Parse
         public Scope PlayerVariableScope { get; set; }
         public Scope GlobalScope { get; }
         public Scope RulesetScope { get; }
+        /// <summary>The project's namespaces and the bundled library's (Namespaces.cs). Code is analyzed in the scopes it
+        /// gives for its file and namespace, which see RulesetScope's names (the project's top level) and more.</summary>
+        public NamespacesComponent Namespaces { get; }
         public VarCollection VarCollection { get; }
         public SubroutineCollection SubroutineCollection { get; }
         public VarIndexAssigner DefaultIndexAssigner { get; } = new VarIndexAssigner();
@@ -70,6 +73,7 @@ namespace Deltin.Deltinteger.Parse
             RulesetScope = GlobalScope.Child();
             RulesetScope.PrivateCatch = true;
             Types.AddTypesToScope(GlobalScope);
+            Namespaces = AddComponent<NamespacesComponent>();
 
             var entryPoint = translateSettings.EntryPoint;
             if (SettingsSource is not null && Settings.EntryPoint is not null)
@@ -155,6 +159,8 @@ namespace Deltin.Deltinteger.Parse
         {
             AddComponent<RecursionCheckComponent>();
 
+            Namespaces.Build(Importer.ScriptFiles);
+
             CollectVanillaSettings();
             CollectTypes();
             CollectVariableReservations();
@@ -165,6 +171,7 @@ namespace Deltin.Deltinteger.Parse
 
             CollectFunctionDeclarations();
             CollectListeners();
+            Namespaces.CheckNames(Importer.ScriptFiles);
 
             StagedInitiation.Start();
 
@@ -177,26 +184,31 @@ namespace Deltin.Deltinteger.Parse
         void CollectTypes()
         {
             foreach (var script in Importer.ScriptFiles)
-                RootElement.Iter(script.Context.RootItems,
-                    classContext: classContext =>
-                    {
-                        var newType = IDefinedTypeInitializer.GetInitializer(new ParseInfo(script, this), RulesetScope, classContext);
-                        RulesetScope.AddType(newType);
-                        Types.AllTypes.Add(newType);
-                        Types.DefinedTypes.Add(newType);
-                    },
-                    enumContext: enumContext =>
-                    {
-                        var newEnum = CreateEnum.CreateEnumFromContext(new ParseInfo(script, this), enumContext);
-                        RulesetScope.AddType(newEnum);
-                        Types.AllTypes.Add(newEnum);
-                        Types.DefinedTypes.Add(newEnum);
-                    },
-                    // Machine: a type whose values are its states (with Start, GoTo, Stop, Current and IsRunning), so
-                    // variables can hold a state.
-                    machine: machineContext => GetComponent<Machines.MachinesComponent>().Declare(new ParseInfo(script, this), RulesetScope, machineContext),
-                    // Interface: a type whose values are objects of the classes that implement it.
-                    interfaceContext: interfaceContext => GetComponent<Interfaces.InterfacesComponent>().Declare(new ParseInfo(script, this), RulesetScope, interfaceContext));
+                foreach (var item in script.Context.RootItems)
+                {
+                    // The scope of the file's namespace it is written in (Namespaces.cs).
+                    var scope = Namespaces.ScopeFor(script, item.Namespace);
+                    item.Match(
+                        classContext: classContext =>
+                        {
+                            var newType = IDefinedTypeInitializer.GetInitializer(new ParseInfo(script, this), scope, classContext);
+                            scope.AddType(newType);
+                            Types.AllTypes.Add(newType);
+                            Types.DefinedTypes.Add(newType);
+                        },
+                        enumContext: enumContext =>
+                        {
+                            var newEnum = CreateEnum.CreateEnumFromContext(new ParseInfo(script, this), scope, enumContext);
+                            scope.AddType(newEnum);
+                            Types.AllTypes.Add(newEnum);
+                            Types.DefinedTypes.Add(newEnum);
+                        },
+                        // Machine: a type whose values are its states (with Start, GoTo, Stop, Current and IsRunning), so
+                        // variables can hold a state.
+                        machine: machineContext => GetComponent<Machines.MachinesComponent>().Declare(new ParseInfo(script, this), scope, machineContext),
+                        // Interface: a type whose values are objects of the classes that implement it.
+                        interfaceContext: interfaceContext => GetComponent<Interfaces.InterfacesComponent>().Declare(new ParseInfo(script, this), scope, interfaceContext));
+                }
         }
 
         void CollectVariableReservations()
@@ -229,16 +241,17 @@ namespace Deltin.Deltinteger.Parse
             foreach (ScriptFile script in Importer.ScriptFiles)
             {
                 var scopedVanillaVariables = new VanillaScope();
-                RootElement.Iter(script.Context.RootItems,
+                foreach (var item in script.Context.RootItems)
+                    item.Match(
                     declaration: declaration =>
                     {
                         if (declaration is VariableDeclaration variable)
                         {
                             var variableParseInfo = new ParseInfo(script, this) { ScopedVanillaVariables = scopedVanillaVariables };
-                            Var var = new RuleLevelVariable(RulesetScope, new DefineContextHandler(variableParseInfo, variable)).GetVar();
+                            Var var = new RuleLevelVariable(Namespaces.ScopeFor(script, item.Namespace), new DefineContextHandler(variableParseInfo, variable)).GetVar();
 
-                            // A property's set is a method of the top level.
-                            Properties.PropertySetters.Make(variableParseInfo, this, null, variable, var);
+                            // A property's set is a method of the top level (of its namespace).
+                            Properties.PropertySetters.Make(variableParseInfo, Namespaces.HandlerFor(script, item.Namespace), null, variable, var);
 
                             if (var.StoreType != StoreType.None)
                             {
@@ -276,12 +289,13 @@ namespace Deltin.Deltinteger.Parse
                 {
                     ScopedVanillaVariables = scopedSubroutines
                 };
-                RootElement.Iter(script.Context.RootItems,
+                foreach (var item in script.Context.RootItems)
+                    item.Match(
                     // OSTW function
                     declaration: declaration =>
                     {
                         if (declaration is FunctionContext function)
-                            DefinedMethodProvider.GetDefinedMethod(parseInfo, this, function, null);
+                            DefinedMethodProvider.GetDefinedMethod(parseInfo, Namespaces.HandlerFor(script, item.Namespace), function, null);
                     },
                     // Vanilla subroutine
                     variables: vanillaCollection =>
@@ -290,11 +304,11 @@ namespace Deltin.Deltinteger.Parse
                         analyzedSubroutineCollection.AddToScope(scopedSubroutines);
                     },
                     // Event: declared like a method (firing it is calling it).
-                    eventDeclaration: eventContext => GetComponent<Events.EventsComponent>().Declare(parseInfo, RulesetScope, eventContext),
+                    eventDeclaration: eventContext => GetComponent<Events.EventsComponent>().Declare(parseInfo, Namespaces.ScopeFor(script, item.Namespace), eventContext),
                     // Sequence: declared as a type, with Start, Stop and IsRunning.
-                    sequence: sequenceContext => GetComponent<Sequences.SequencesComponent>().Declare(parseInfo, RulesetScope, sequenceContext),
+                    sequence: sequenceContext => GetComponent<Sequences.SequencesComponent>().Declare(parseInfo, Namespaces.ScopeFor(script, item.Namespace), sequenceContext),
                     // Machine: declared with the types. Its name can't be a variable's or a method's either.
-                    machine: machineContext => GetComponent<Machines.MachinesComponent>().CheckName(parseInfo, RulesetScope, machineContext)
+                    machine: machineContext => GetComponent<Machines.MachinesComponent>().CheckName(parseInfo, Namespaces.ScopeFor(script, item.Namespace), machineContext)
                 );
             }
         }
@@ -304,15 +318,16 @@ namespace Deltin.Deltinteger.Parse
         void CollectListeners()
         {
             foreach (ScriptFile script in Importer.ScriptFiles)
-                RootElement.Iter(script.Context.RootItems, listener: listener =>
-                    GetComponent<Events.EventsComponent>().Listen(new ParseInfo(script, this), RulesetScope, listener));
+                foreach (var item in script.Context.RootItems)
+                    item.Match(listener: listener =>
+                        GetComponent<Events.EventsComponent>().Listen(new ParseInfo(script, this), Namespaces.ScopeFor(script, item.Namespace), listener));
         }
 
         void CollectHooks()
         {
             foreach (ScriptFile script in Importer.ScriptFiles)
                 foreach (var hookContext in script.Context.Hooks)
-                    HookVar.GetHook(new ParseInfo(script, this), RulesetScope, hookContext);
+                    HookVar.GetHook(new ParseInfo(script, this), Namespaces.ScopeFor(script, script.Context.HookNamespaces.GetValueOrDefault(hookContext)), hookContext);
         }
 
         void CollectRules()
@@ -322,11 +337,12 @@ namespace Deltin.Deltinteger.Parse
             {
                 var analyzeVanillaRules = new List<VanillaRule>();
                 var scopedVanillaVariables = new VanillaScope();
-                RootElement.Iter(script.Context.RootItems,
+                foreach (var item in script.Context.RootItems)
+                    item.Match(
                     // ostw
                     rule: rule =>
                     {
-                        rules.Add(new RuleAction(new ParseInfo(script, this), RulesetScope, rule));
+                        rules.Add(new RuleAction(new ParseInfo(script, this), Namespaces.ScopeFor(script, item.Namespace), rule));
                     },
                     // vanilla
                     vanillaRule: analyzeVanillaRules.Add,

@@ -32,6 +32,9 @@ namespace Deltin.Deltinteger.Parse
                 RejectAttributes(new ComponentIdentifier<MacroComponent>());
         }
 
+        // A local can be a macro, and so a const (ClassModifiers.cs), where a block declares it.
+        protected override bool AllowsConst => _canBeMacro;
+
         protected override void Apply()
         {
             _varInfo.WholeContext = false;

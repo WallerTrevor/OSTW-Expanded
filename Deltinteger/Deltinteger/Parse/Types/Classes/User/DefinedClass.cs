@@ -39,8 +39,9 @@ namespace Deltin.Deltinteger.Parse
             {
                 var instance = element.AddInstance(this, _typeLinker);
 
-                // Virtual function
-                if (element is DefinedMethodProvider provider && provider.Virtual)
+                // Virtual function. An override can be overridden again (unless sealed, which an override of it is told):
+                // a class that extends this one overrides this override, so a call on this class reaches it.
+                if (element is DefinedMethodProvider provider && (provider.Virtual || provider.OverridingFunction is not null))
                     Elements.AddVirtualFunction((IMethod)instance);
 
                 // Virtual variable

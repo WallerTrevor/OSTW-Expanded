@@ -26,7 +26,14 @@ namespace Deltin.Deltinteger.Parse
         public AccessLevel AccessLevel { get; }
         public bool Recursive { get; }
         public bool Virtual { get; }
+        /// <summary>No body: the classes that extend its class give it one, and it is virtual (ClassModifiers.cs).</summary>
+        public bool IsAbstract { get; }
+        /// <summary>A sealed override: the classes that extend its class can't override it again.</summary>
+        public bool Sealed { get; }
         public bool Ref { get; }
+        /// <summary>An extension method: its first parameter is 'this', so it is also called on a value of that
+        /// parameter's type, as in EventPlayer().Heal(50) (ExtensionMethods.cs).</summary>
+        public bool IsExtension { get; }
         public bool SubroutineDefaultGlobal { get; }
         public VanillaSubroutine? TargetVanillaSubroutine { get; }
 
@@ -95,7 +102,9 @@ namespace Deltin.Deltinteger.Parse
             // Set the attributes.
             Static = attributes.IsStatic;
             Recursive = attributes.IsRecursive;
-            Virtual = attributes.IsVirtual;
+            IsAbstract = attributes.IsAbstract;
+            Sealed = attributes.IsSealed;
+            Virtual = attributes.IsVirtual || IsAbstract;
             AccessLevel = attributes.Accessor;
             Ref = attributes.Ref;
 
@@ -162,8 +171,12 @@ namespace Deltin.Deltinteger.Parse
             MetaComment = ParsedMetaComment.FromMetaComment(context.MetaComment);
 
             // Setup the parameters.
-            ParameterProviders = ParameterProvider.GetParameterProviders(parseInfo, _methodScope, context.Parameters, IsSubroutine, SubroutineDefaultGlobal, MetaComment);
+            ParameterProviders = ParameterProvider.GetParameterProviders(parseInfo, _methodScope, context.Parameters, IsSubroutine, SubroutineDefaultGlobal, MetaComment,
+                thisRefused: ExtensionMethods.Refusal(Name, containingType));
             ParameterTypes = ParameterProviders.Select(p => p.Type).ToArray();
+            IsExtension = ParameterProviders.Length > 0 && ParameterProviders[0].Attributes.This;
+            if (IsExtension)
+                parseInfo.TranslateInfo.GetComponent<ExtensionMethodsComponent>().Add(parseInfo, this);
 
             // Override
             if (attributes.IsOverride)
@@ -171,7 +184,12 @@ namespace Deltin.Deltinteger.Parse
                 OverridingFunction = (DefinedMethodInstance)scopeProvider.GetOverridenFunction(parseInfo.TranslateInfo, new FunctionOverrideInfo(Name, ParameterTypes));
                 if (OverridingFunction == null)
                     SemanticsHelper.CouldNotOverride(parseInfo, nameRange, "method");
+                // A sealed override stops the classes that extend its class from overriding it again.
+                else if (OverridingFunction.Provider.Sealed)
+                    parseInfo.Error($"{OverridingFunction.Provider.ContainingType?.Name}.{Name} is sealed, so {containingType?.Name} can't override it", nameRange);
             }
+
+            CheckModifiers(parseInfo, context, containingType, attributes, nameRange);
 
             bool aspectOfDefinitionGeneratesActions = !context.Colon && (IsSubroutine || ParameterProviders.Any(pp => !(pp.Attributes.In || pp.Attributes.Ref)));
             if (aspectOfDefinitionGeneratesActions)
@@ -202,6 +220,41 @@ namespace Deltin.Deltinteger.Parse
 
             // Queue content for staged initiation.
             parseInfo.TranslateInfo.StagedInitiation.On(this);
+        }
+
+        /// <summary>abstract and sealed: where they can go, and what goes with them (ClassModifiers.cs).</summary>
+        void CheckModifiers(ParseInfo parseInfo, FunctionContext context, IDefinedTypeInitializer containingType, GenericAttributeAppender attributes, DocRange nameRange)
+        {
+            if (Sealed && !attributes.IsOverride)
+                parseInfo.Error($"Only an override can be sealed: sealed stops the classes that extend {containingType?.Name ?? "its class"} from overriding it again", context.Attributes.Sealed.Range);
+
+            if (!IsAbstract)
+            {
+                // Only an abstract method ends with ';' (the parser reads one so it can say so).
+                if (context.Semicolon)
+                    parseInfo.Error($"{Name} needs a body {{ ... }}: only an abstract method has none", nameRange);
+                return;
+            }
+
+            var abstractWord = context.Attributes.Abstract.Range;
+            if (containingType is not DefinedClassInitializer containingClass)
+                parseInfo.Error("Only a class's methods can be abstract: an abstract method gets its body from the classes that extend its class", abstractWord);
+            else if (!containingClass.IsAbstract)
+                parseInfo.Error($"{Name} is abstract, so {containingClass.Name} must be too: write abstract class {containingClass.Name}", abstractWord);
+
+            if (context.Block is not null || context.MacroValue is not null)
+                parseInfo.Error($"{Name} is abstract, so it has no body: end it with ; and give the body in the classes that extend {containingType?.Name ?? "its class"}", nameRange);
+            if (Static)
+                parseInfo.Error($"{Name} can't be both abstract and static: a static method belongs to no object whose class could give it a body", abstractWord);
+            if (attributes.IsVirtual)
+                parseInfo.Error("An abstract method is already virtual: remove virtual", context.Attributes.Virtual.Range);
+            if (attributes.IsOverride)
+                parseInfo.Error("An override can't be abstract: it gives the method it overrides a body", abstractWord);
+            if (AccessLevel == AccessLevel.Private)
+                parseInfo.Error($"{Name} is abstract, so the classes that extend {containingType?.Name ?? "its class"} must see it: make it public or protected", abstractWord);
+
+            // Once every class is known, each class that can be made must override it.
+            parseInfo.TranslateInfo.GetComponent<AbstractMethodsComponent>().Add(parseInfo, this);
         }
 
         public void GetContent()
@@ -317,10 +370,24 @@ namespace Deltin.Deltinteger.Parse
                 .MergeTypeLinker(methodCall.TypeArgs)
                 .MergeTypeLinker(InstanceInfo);
 
-            if (Provider.Block != null)
-                return WorkshopFunctionBuilder.Call(actionSet, methodCall, new UserFunctionController(actionSet.ToWorkshop, this, actionSet.ThisTypeLinker, calleeThisTypeLinker));
-            else
+            if (RunsAsMacro(actionSet, calleeThisTypeLinker))
                 return MacroBuilder.CallMacroFunction(actionSet, this, methodCall, calleeThisTypeLinker);
+            else
+                return WorkshopFunctionBuilder.Call(actionSet, methodCall, new UserFunctionController(actionSet.ToWorkshop, this, actionSet.ThisTypeLinker, calleeThisTypeLinker));
+        }
+
+        /// <summary>
+        /// Whether a call gives a value without actions: a macro, and a virtual macro or an abstract method (ClassModifiers.cs)
+        /// whose overrides are all macros. An override with a body, or a subroutine, makes the call run as actions; a macro
+        /// among them then gives its value as a return would.
+        /// </summary>
+        bool RunsAsMacro(ActionSet actionSet, InstanceAnonymousTypeLinker calleeThisTypeLinker)
+        {
+            if (Provider.Block != null || Provider.IsSubroutine)
+                return false;
+            if (!Provider.Virtual)
+                return true;
+            return new MethodClassRelations(actionSet.ToWorkshop, this, calleeThisTypeLinker).Overriders.All(overrider => overrider.Provider.Block is null);
         }
 
         public object Call(ParseInfo parseInfo, DocRange callRange)

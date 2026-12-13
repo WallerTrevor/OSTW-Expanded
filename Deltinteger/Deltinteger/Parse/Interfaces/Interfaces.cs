@@ -318,7 +318,7 @@ public class InterfaceMethod : IApplyBlock, IDeclarationKey
         var scope = rootScope.Child(true);
         if (!context.Type.IsVoid)
             ReturnType = TypeFromContext.GetCodeTypeFromContext(parseInfo, scope, context.Type);
-        ParameterProviders = ParameterProvider.GetParameterProviders(parseInfo, scope, context.Parameters, IsSubroutine, SubroutineDefaultGlobal, MetaComment);
+        ParameterProviders = ParameterProvider.GetParameterProviders(parseInfo, scope, context.Parameters, IsSubroutine, SubroutineDefaultGlobal, MetaComment, ExtensionMethods.InInterface);
         ParameterTypes = ParameterProviders.Select(parameter => parameter.Type).ToArray();
 
         // A subroutine is compiled once, so it can be called again while it runs (as with methods).
@@ -453,7 +453,8 @@ class InterfaceOption
                 continue;
 
             var (implementation, containingType) = InterfaceImplementation.Find(toWorkshop.DeltinScript, relation.Instance, method);
-            if (implementation is null || containingType is null)
+            // An abstract method: its class is never made, and the classes that extend it have their own (ClassModifiers.cs).
+            if (implementation is null || containingType is null || implementation.Provider.IsAbstract)
                 continue;
 
             var combo = toWorkshop.ClassInitializer.ComboFromClassType(containingType);
@@ -676,6 +677,10 @@ public static class InterfaceImplementation
             return $"{where} implements {interfaceName}.{method.Name}, so it can't be static";
         if (found.Provider.AccessLevel != AccessLevel.Public)
             return $"{where} implements {interfaceName}.{method.Name}, so it must be public";
+        // An abstract method: the classes that extend its class give the body, and one that doesn't is told so by the
+        // abstract check (ClassModifiers.cs).
+        if (found.Provider.IsAbstract)
+            return null;
         if (found.Provider.Context.Block is null)
             return $"{where} implements {interfaceName}.{method.Name}, so it needs a body {{ ... }}, not a macro's value";
 
@@ -756,7 +761,7 @@ public class InterfacesComponent : IComponent
         foreach (var provider in InterfaceImplementation.AllInterfaces(classType))
             foreach (var method in provider.AllMethods())
                 if (InterfaceImplementation.Problem(_deltinScript!, classType, method) is null &&
-                    InterfaceImplementation.Find(_deltinScript!, classType, method).Method is DefinedMethodInstance implementation)
+                    InterfaceImplementation.Find(_deltinScript!, classType, method).Method is DefinedMethodInstance { Provider.IsAbstract: false } implementation)
                     method.AddImplementation(_deltinScript!, implementation.Provider);
     }
 }

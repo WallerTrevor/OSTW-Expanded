@@ -55,8 +55,8 @@ namespace Deltin.Deltinteger.Parse
             if (_defineContext.InitialValue != null)
                 componentCollection.AddComponent(new InitialValueComponent(_defineContext.InitialValue, _defineContext.StartToken, _defineContext.EndToken));
 
-            // Macro
-            if (_defineContext.MacroSymbol)
+            // Macro (a const is one already: const Number X: 5;).
+            if (_defineContext.MacroSymbol && !componentCollection.IsComponent<MacroComponent>())
                 componentCollection.AddComponent(new MacroComponent(_defineContext.MacroSymbol.Range));
 
             // Property: a macro of its get's value, with a set.
