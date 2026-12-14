@@ -15,6 +15,8 @@ namespace Deltin.Deltinteger.Parse.Types.Constructors
         public CodeType[] ParameterTypes { get; private set; }
         public BlockAction Block { get; private set; }
         public ValueSolveSource ContentReady { get; } = new ValueSolveSource();
+        /// <summary>The '#' comment before it: its description, and its parameters' ("- `size`: ...").</summary>
+        public ParsedMetaComment Doc { get; }
 
         private readonly ParseInfo _parseInfo;
         private readonly Scope _scope;
@@ -33,9 +35,10 @@ namespace Deltin.Deltinteger.Parse.Types.Constructors
             CallInfo = new CallInfo(_recursiveCallHandler, parseInfo.Script, ContentReady);
             SubroutineName = context.SubroutineName?.Text.RemoveQuotes();
             DefinedAt = parseInfo.Script.GetLocation(context.ConstructorToken.Range);
+            Doc = ParsedMetaComment.FromMetaComment(context.Doc);
 
             // Setup the parameters.
-            ParameterProviders = ParameterProvider.GetParameterProviders(_parseInfo, _scope, _context.Parameters, SubroutineName != null, true, thisRefused: ExtensionMethods.InConstructor);
+            ParameterProviders = ParameterProvider.GetParameterProviders(_parseInfo, _scope, _context.Parameters, SubroutineName != null, true, metaComment: Doc, thisRefused: ExtensionMethods.InConstructor);
             ParameterTypes = ParameterProviders.Select(p => p.Type).ToArray();
 
             parseInfo.TranslateInfo.StagedInitiation.On(this);

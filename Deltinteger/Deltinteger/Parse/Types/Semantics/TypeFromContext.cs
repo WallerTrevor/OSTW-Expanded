@@ -16,6 +16,7 @@ namespace Deltin.Deltinteger.Parse
             else if (typeContext is LambdaType lambda) return GetCodeTypeFromContext(parseInfo, scope, lambda);
             else if (typeContext is GroupType groupType) return GetCodeTypeFromContext(parseInfo, scope, groupType);
             else if (typeContext is PipeTypeContext pipeType) return GetCodeTypeFromContext(parseInfo, scope, pipeType);
+            else if (typeContext is TupleTypeContext tupleType) return Tuples.TupleType.FromContext(parseInfo, scope, tupleType);
             else throw new NotImplementedException(typeContext.GetType().Name);
         }
 

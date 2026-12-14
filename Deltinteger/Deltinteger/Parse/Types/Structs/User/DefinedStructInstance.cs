@@ -11,6 +11,11 @@ namespace Deltin.Deltinteger.Parse
         {
             Provider = provider;
 
+            // Its operators come first (OperatorOverloads.cs); then the = every struct has, as StructInstance gives it.
+            Operations = new OperatorOverloads.StructOperations(this, genericsLinker);
+            Operations.AddAssignmentOperator();
+            Operations.DefaultAssignment = !provider.Parallel;
+
             Constructors = new Constructor[] {
                 new Constructor(this, Provider.DefinedAt, AccessLevel.Public)
             };

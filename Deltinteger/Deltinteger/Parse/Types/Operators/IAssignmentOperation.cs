@@ -112,6 +112,8 @@ namespace Deltin.Deltinteger.Parse
         }
 
         public void Set() => Variable.Set(ActionSet.SetNextComment(_comment), Value, Target);
+        /// <summary>Sets the variable to <paramref name="value"/>: what a struct's operator gives for += (OperatorOverloads.cs).</summary>
+        public void Set(IWorkshopTree value) => Variable.Set(ActionSet.SetNextComment(_comment), value, Target);
         public void Modify(Operation operation) => Variable.Modify(ActionSet.SetNextComment(_comment), operation, Value, Target);
         public void ModifyWithValueCast(Operation operation, Func<IWorkshopTree, IWorkshopTree> caster) => Variable.Modify(ActionSet.SetNextComment(_comment), operation, caster(Value), Target);
     }

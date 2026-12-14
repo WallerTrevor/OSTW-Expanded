@@ -20,6 +20,11 @@ namespace Deltin.Deltinteger.Parse
             this.actionSet = actionSet;
             this.recursive = recursive;
             this.extended = extended;
+
+            // A filtered or sorted struct array: its indexes are worked out once, and the loop goes through them.
+            if (array is IndexedStructArray indexed && !recursive)
+                array = indexed.KeepIndexes(actionSet);
+
             forIndex = actionSet.VarCollection.Assign(varName, actionSet.IsGlobal, extended);
 
             // Initialize recursive variable.
@@ -36,7 +41,7 @@ namespace Deltin.Deltinteger.Parse
             else if (extended)
                 actionSet.AddAction(forIndex.SetVariable(0));
 
-            var arrayLength = Element.CountOf(StructHelper.ExtractArbritraryValue(array));
+            var arrayLength = Element.CountOf(array is IndexedStructArray picked ? picked.IndexedArray : StructHelper.ExtractArbritraryValue(array));
 
             if (recursive || extended)
             {

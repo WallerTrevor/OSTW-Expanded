@@ -156,12 +156,13 @@ export function expressionWords(node, context) {
     case 'dot': return dotWords(node, context);
     case 'binary': {
       const operator = node.op === '&&' ? 'And' : node.op === '||' ? 'Or' : node.op;
-      return span('', expressionWords(node.left, context), span('w-op', ' ' + operator + ' '), expressionWords(node.right, context));
+      return span('', expressionWords(node.left, context), h('span', { class: 'w-op', title: structOperatorTitle(node, context) }, ' ' + operator + ' '),
+        expressionWords(node.right, context));
     }
     case 'unary':
       return node.op === '!'
-        ? span('', span('w-fn', 'Not'), '(', expressionWords(node.value, context), ')')
-        : span('', span('w-op', node.op), expressionWords(node.value, context));
+        ? span('', h('span', { class: 'w-fn', title: structOperatorTitle(node, context) }, 'Not'), '(', expressionWords(node.value, context), ')')
+        : span('', h('span', { class: 'w-op', title: structOperatorTitle(node, context) }, node.op), expressionWords(node.value, context));
     case 'ternary':
       return span('', span('w-fn', 'If-Then-Else'), '(', expressionWords(node.cond, context), ', ',
         expressionWords(node.then, context), ', ', expressionWords(node.else, context), ')');
@@ -172,6 +173,11 @@ export function expressionWords(node, context) {
     case 'this': return span('w-var', 'this');
     case 'root': return span('w-var', 'root');
     case 'group': return span('', '(', expressionWords(node.value, context), ')');
+    // A tuple value: (5, Event Player), or with names, (health: 5, at: Event Player).
+    case 'tuple':
+      return span('', '(', join((node.values || []).map(value => value.name
+        ? span('', span('w-arg-name', value.name + ': '), value.v ? expressionWords(value.v, context) : span('w-missing', '?'))
+        : value.v ? expressionWords(value.v, context) : span('w-missing', '?'))), ')');
     case 'index': return span('', expressionWords(node.array, context), '[', expressionWords(node.index, context), ']');
     case 'array':
       if (!node.values) return span('', span('w-fn', 'Array'), '(', span('w-default', node.count.toLocaleString() + ' values'), ')');
@@ -195,6 +201,22 @@ export function expressionWords(node, context) {
     case 'missing': return span('w-missing', 'missing');
     default: return code(context, node);
   }
+}
+
+/**
+ * What an operator on a project struct's value runs (OperatorOverloads.cs): "Vec2's operator +: {X: left.X + right.X,
+ * …}", shown on hover. Undefined for other operators, which do what the workshop's do.
+ */
+function structOperatorTitle(node, context) {
+  const operators = context.symbols?.structOperators;
+  if (!operators?.size) return undefined;
+  const sides = node.k === 'unary' ? [node.value] : [node.left, node.right];
+  for (const side of sides) {
+    const type = side ? typeOf(side, context) : null;
+    const found = type && (operators.get(type) || []).find(operator => operator.op === node.op && operator.params.length === sides.length);
+    if (found) return `${type}'s operator ${node.op}${found.value ? `: ${found.value}` : ' (its actions run here)'}`;
+  }
+  return undefined;
 }
 
 function join(parts) {
@@ -455,10 +477,25 @@ export function localNames(body, parameters = []) {
     if (!statement || typeof statement !== 'object') return;
     if (Array.isArray(statement)) { statement.forEach(visit); return; }
     if ((statement.k === 'define' || statement.k === 'foreach') && statement.name) names.add(statement.name);
+    // A tuple taken apart into new variables: define (health, at) = Find(), foreach ((Number id, Vector at) in pairs).
+    for (const target of patternNews(statement.targets)) names.add(target.name);
     for (const key of ['body', 'then', 'else', 'elseIfs', 'init', 'statements']) visit(statement[key]);
   };
   visit(body);
   return names;
+}
+
+/** The new variables a tuple taken apart makes (Destructuring.cs), in its parentheses and the ones in them. */
+export function patternNews(targets) {
+  const news = [];
+  const visit = list => {
+    for (const target of list || []) {
+      if (target?.k === 'new' && target.name) news.push(target);
+      else if (target?.k === 'nested') visit(target.targets);
+    }
+  };
+  visit(targets);
+  return news;
 }
 
 /**
@@ -472,6 +509,7 @@ export function localTypes(body, parameters = []) {
     if (!statement || typeof statement !== 'object') return;
     if (Array.isArray(statement)) { statement.forEach(visit); return; }
     if (statement.k === 'define' && statement.name && statement.type && statement.type !== 'define') types.set(statement.name, statement.type);
+    for (const target of patternNews(statement.targets)) if (target.type && target.type !== 'define') types.set(target.name, target.type);
     for (const key of ['body', 'then', 'else', 'elseIfs', 'init', 'statements']) visit(statement[key]);
   };
   visit(body);
@@ -684,7 +722,8 @@ function dotWords(node, context) {
 /** A condition as the in-game editor shows it: "Value  ==  Value". */
 export function conditionWords(node, context) {
   if (node?.k === 'binary' && COMPARISONS.has(node.op)) {
-    return span('', expressionWords(node.left, context), span('w-op', '  ' + node.op + '  '), expressionWords(node.right, context));
+    return span('', expressionWords(node.left, context), h('span', { class: 'w-op', title: structOperatorTitle(node, context) }, '  ' + node.op + '  '),
+      expressionWords(node.right, context));
   }
   return span('', expressionWords(node, context), span('w-op', '  ==  '), span('w-value', 'True'));
 }
@@ -794,6 +833,26 @@ function forWords(statement, context) {
   return span('', span('w-fn', 'For'), '(', span('w-code', header), ')');
 }
 
+/** Every target of a tuple taken apart, those in its inner parentheses too. */
+function patternTargets(targets) {
+  return (targets || []).flatMap(target => target?.k === 'nested' ? patternTargets(target.targets) : target ? [target] : []);
+}
+
+/** Where a tuple's values go, in words: "health, at", "Global.a, (Global.b, _)". A new variable among ones that exist
+ * says "(new)" after it. */
+function patternWords(targets, context, markNew, parentheses) {
+  const parts = (targets || []).map(target => {
+    switch (target?.k) {
+      case 'new': return markNew ? span('', span('w-var', target.name), span('w-default', ' (new)')) : span('w-var', target.name);
+      case 'set': return expressionWords(target.e, context);
+      case 'skip': return span('w-default', '_');
+      case 'nested': return patternWords(target.targets, context, markNew, true);
+      default: return span('w-missing', '?');
+    }
+  });
+  return parentheses ? span('', '(', join(parts), ')') : span('', join(parts));
+}
+
 /** Words for one statement that is a single action (not a block). */
 export function statementWords(statement, context) {
   switch (statement.k) {
@@ -807,13 +866,23 @@ export function statementWords(statement, context) {
       }
       if (statement.op === '=') return setWords('Set', statement.target, expressionWords(statement.value, context), context);
       const operation = MODIFY_OPERATIONS[statement.op];
-      if (operation) return setWords('Modify', statement.target, [span('w-enum', operation), ', ', expressionWords(statement.value, context)], context);
+      // spot += step on a struct with an operator + runs that operator: its hover says so, as on spot + step.
+      const modifyTitle = operation && structOperatorTitle({ k: 'binary', op: statement.op.slice(0, -1), left: statement.target, right: statement.value }, context);
+      if (operation) return setWords('Modify', statement.target, [h('span', { class: 'w-enum', title: modifyTitle }, operation), ', ', expressionWords(statement.value, context)], context);
       return span('', expressionWords(statement.target, context), span('w-op', ' ' + statement.op + ' '), expressionWords(statement.value, context));
     }
     case 'increment': {
       const property = propertyTarget(statement.target, context);
       const change = [span('w-enum', statement.dec ? 'Subtract' : 'Add'), ', ', span('w-value', '1')];
       return property ? propertyWords(property, 'Modify', change, context) : setWords('Modify', statement.target, change, context);
+    }
+    // A tuple taken apart: "Define health, at = Find()" makes new variables, "Set Global.a, Global.b = (Global.b,
+    // Global.a)" sets ones that exist; with both, the new ones say so.
+    case 'destructure': {
+      const all = patternTargets(statement.targets);
+      const making = all.length > 0 && all.every(target => target.k === 'new' || target.k === 'skip');
+      return span('', span('w-fn', making ? 'Define' : 'Set'), ' ', patternWords(statement.targets, context, !making, false),
+        span('w-op', ` ${statement.op || '='} `), statement.value ? expressionWords(statement.value, context) : span('w-missing', '?'));
     }
     case 'define': {
       // A collection says what it holds, and a timer what it is: "Define waiting (Queue of Player)", "(Cooldown)".
@@ -867,11 +936,14 @@ export function actionRows(block, context) {
         rows.push({ depth, structure: true, end: true, words: span('w-fn', 'End') });
         return;
       }
-      case 'foreach':
-        rows.push({ statement, depth, parentBody, words: span('', span('w-fn', 'For Each'), '(', span('w-var', statement.name || '?'), span('w-op', ' in '), expressionWords(statement.of, context), ')'), editRange: statement.of?.r });
+      case 'foreach': {
+        // Each value taken apart: For Each((id, at) in Global.pairs).
+        const each = statement.targets ? patternWords(statement.targets, context, false, true) : span('w-var', statement.name || '?');
+        rows.push({ statement, depth, parentBody, words: span('', span('w-fn', 'For Each'), '(', each, span('w-op', ' in '), expressionWords(statement.of, context), ')'), editRange: statement.of?.r });
         add(statement.body, depth + 1);
         rows.push({ depth, structure: true, end: true, words: span('w-fn', 'End') });
         return;
+      }
       case 'switch':
         rows.push({ statement, depth, parentBody, words: span('', span('w-fn', 'Switch'), '(', expressionWords(statement.value, context), ')'), editRange: statement.value?.r });
         for (const child of statement.body || []) {

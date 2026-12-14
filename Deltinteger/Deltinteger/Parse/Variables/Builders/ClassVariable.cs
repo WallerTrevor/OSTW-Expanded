@@ -23,11 +23,18 @@ namespace Deltin.Deltinteger.Parse
         protected override bool AllowsConst => true;
         protected override bool AllowsReadonly => true;
         protected override bool ConstIsStatic => true;
+        // An object's field can be owned: delete destroys what it holds (Destructors.cs). A struct's field can't: a struct
+        // is a value, which nothing deletes (structs make their fields with this builder too).
+        protected override bool AllowsOwned => _scopeHandler is DefinedClassInitializer;
 
         protected override void Apply()
         {
             if (!_varInfo.Static && _varInfo.Type != null && _varInfo.Type.IsConstant())
                 _diagnostics.Error("Non-static variables with workshop constant types are not allowed.", _typeRange);
+
+            // An owned field holds one entity (Destructors.cs).
+            if (_varInfo.Owned && _varInfo.Type is ArrayType)
+                _diagnostics.Error(Destructors.OwnedArray, _typeRange);
 
             _varInfo.WholeContext = true;
             _varInfo.CodeLensType = CodeLensSourceType.ClassVariable;

@@ -34,6 +34,7 @@ namespace Deltin.Deltinteger.Parse.Types.Constructors
 
             CallInfo = Provider.CallInfo;
             RestrictedValuesAreFatal = Provider.SubroutineName == null;
+            Documentation = provider.Doc?.Description;
         }
 
         public override void Parse(ActionSet actionSet, WorkshopParameter[] parameters)

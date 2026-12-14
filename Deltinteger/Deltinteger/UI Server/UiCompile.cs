@@ -62,6 +62,7 @@ static class UiCompile
             machines = ScriptMachines(script),
             interfaces = ScriptInterfaces(script),
             namespaces = ScriptNamespaces(script),
+            owned = ScriptOwned(script),
             // The compiled files in the order the compiler read them: the order rules and listeners run in.
             fileOrder = FileOrder(script),
             elementCount = script.ElementCount,
@@ -277,6 +278,32 @@ static class UiCompile
             // A script that failed partway through still gives what it has.
         }
         return machines;
+    }
+
+    /// <summary>The owned fields of the compiled files' classes (Destructors.cs), by "Class.field" (with the class's
+    /// namespace before it, if it has one): what each holds, learned from the create actions that set it, and the action
+    /// delete destroys it with. Null values for one no create action sets.</summary>
+    static SortedDictionary<string, object> ScriptOwned(DeltinScript script)
+    {
+        var owned = new SortedDictionary<string, object>();
+        try
+        {
+            foreach (var type in script.Types.DefinedTypes.OfType<DefinedClassInitializer>())
+            {
+                string? ns = script.Namespaces?.EditorNamespace(type.Context);
+                foreach (var field in type.DeclaredElements.OfType<Var>().Where(field => field.Owned))
+                    owned[(ns is null ? "" : ns + ".") + type.Name + "." + field.Name] = new
+                    {
+                        kind = field.OwnedKind?.Article,
+                        destroy = field.OwnedKind?.Destroy
+                    };
+            }
+        }
+        catch (Exception)
+        {
+            // A script that failed partway through still gives what it has.
+        }
+        return owned;
     }
 
     /// <summary>Every interface in the compiled files, imports from outside the project folder included: its own methods,

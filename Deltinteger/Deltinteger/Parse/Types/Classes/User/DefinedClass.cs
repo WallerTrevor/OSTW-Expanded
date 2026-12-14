@@ -12,6 +12,8 @@ namespace Deltin.Deltinteger.Parse
         readonly ParseInfo _parseInfo;
         readonly DefinedClassInitializer _definedInitializer;
         readonly InstanceAnonymousTypeLinker _typeLinker;
+        /// <summary>Its type arguments, for code of the class compiled for it (a destructor, Destructors.cs).</summary>
+        public InstanceAnonymousTypeLinker TypeLinker => _typeLinker;
 
         public DefinedClass(ParseInfo parseInfo, DefinedClassInitializer initializer, CodeType[] generics) : base(initializer.Name, initializer)
         {

@@ -24,10 +24,15 @@ namespace Deltin.Deltinteger.Parse
                 rightParseInfo = parseInfo.SetNullFlow((parseInfo.NullFlow ?? new NullFlow()).Branch(context.Operator.Text == "&&" ? whenTrue : whenFalse));
             }
             Right = rightParseInfo.GetExpression(scope, context.Right);
-            _defaultType = parseInfo.Types.Any();
+            // Without an operation (an error says so), the value's type is unknown: what uses it adds no error of its own.
+            _defaultType = parseInfo.Types.Unknown();
 
             string op = context.Operator.Text;
-            Operation = Left.Type()?.Operations.GetOperation(TypeOperation.TypeOperatorFromString(op), Right.Type()) ?? GetDefaultOperation(op, parseInfo.TranslateInfo.Types);
+            var typeOperator = TypeOperation.TypeOperatorFromString(op);
+            Operation = Left.Type()?.Operations.GetOperation(typeOperator, Right.Type());
+            // A struct's operator with the struct on its right, as in 2 * spot (OperatorOverloads.cs).
+            Operation = OperatorOverloads.WithRight(parseInfo, Operation, Left.Type(), typeOperator, Right.Type(), context.Operator.Token.Range);
+            Operation ??= GetDefaultOperation(op, parseInfo.TranslateInfo.Types);
 
             if (Operation == null)
                 parseInfo.Script.Diagnostics.Error("Operator '" + op + "' cannot be applied to the types '" + Left.Type().GetNameOrAny() + "' and '" + Right.Type().GetNameOrAny() + "'.", context.Operator.Token.Range);

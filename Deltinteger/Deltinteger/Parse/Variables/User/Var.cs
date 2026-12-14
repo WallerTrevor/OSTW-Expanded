@@ -44,6 +44,11 @@ namespace Deltin.Deltinteger.Parse
         public bool Readonly { get; }
         /// <summary>Declared const (ClassModifiers.cs).</summary>
         public bool IsConst { get; }
+        /// <summary>Declared owned (Destructors.cs): delete destroys the entity it holds.</summary>
+        public bool Owned { get; }
+        /// <summary>What an owned field holds, learned from the create actions that set it (Destructors.cs); null until
+        /// one does.</summary>
+        public Destructors.OwnedKind OwnedKind { get; set; }
         /// <summary>Declared with '?': its values may be null, and are checked before they are used (NullSafety.cs).</summary>
         public bool Nullable { get; }
         /// <summary>Its tags (Tags.cs): @Setting makes its value a lobby setting, @Hud shows it, @Inspect logs its assignments.</summary>
@@ -102,6 +107,7 @@ namespace Deltin.Deltinteger.Parse
             ReadOnly = varInfo.ReadOnly;
             Readonly = varInfo.Readonly;
             IsConst = varInfo.IsConst;
+            Owned = varInfo.Owned;
             Nullable = varInfo.Nullable;
             Tags = varInfo.Tags.ToArray();
             Virtual = varInfo.Virtual;
@@ -131,6 +137,10 @@ namespace Deltin.Deltinteger.Parse
             _variableTypeHandler = varInfo.VariableTypeHandler;
             if (!_inferType)
                 AddScriptData();
+
+            // An owned field that no create action sets is warned about (Destructors.cs).
+            if (Owned)
+                _parseInfo.TranslateInfo.GetComponent<OwnedFields>().Add(this, _parseInfo.Script.Diagnostics);
 
             // Only values that can be null and be checked can be declared with '?'.
             if (Nullable && CodeType is not null && !NullSafety.CanBeNull(CodeType) && DefinedAt is not null)
@@ -178,6 +188,10 @@ namespace Deltin.Deltinteger.Parse
                 // If the variable type is known, set the expected type.
                 if (CodeType != null)
                     initialValueParseInfo = initialValueParseInfo.SetExpectType(CodeType);
+
+                // A static variable is one for its type: its value is given no object (this in it crashed the compiler).
+                if (Static && parseInfo.TypeInitializer is { } owner)
+                    initialValueParseInfo = initialValueParseInfo.SetNoThis($"{Name} is static, so its value has no 'this': there is one {owner.Name}.{Name}, not one for each of its {(owner is DefinedStructInitializer ? "values" : "objects")}");
 
                 // Create CallInfo if it does not already exist in the current context.
                 if (parseInfo.CurrentCallInfo is null && CallInfo is not null)
@@ -230,6 +244,10 @@ namespace Deltin.Deltinteger.Parse
                 // A const's value is known when the code compiles (ClassModifiers.cs).
                 if (IsConst && ClassModifiers.ConstValueProblem(Name, InitialValueExpression, CodeType) is string constProblem)
                     parseInfo.Script.Diagnostics.Error(constProblem, _initialValueContext.Range);
+
+                // An owned field's starting value: what it holds (Destructors.cs).
+                if (Owned)
+                    Destructors.OnOwnedValue(parseInfo, this, InitialValueExpression, AssignmentOperator.Equal, _initialValueContext.Range);
             }
 
             else if (_inferType && CodeType == null)

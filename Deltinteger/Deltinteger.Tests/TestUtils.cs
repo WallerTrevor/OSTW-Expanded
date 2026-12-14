@@ -242,6 +242,15 @@ readonly record struct TickEmulationResult(EmulateScript Emulation, EmulationLog
         return this;
     }
 
+    /// <summary>How many entities (effects, texts...) the rules made and did not destroy: of a kind ("Effect",
+    /// "HUD Text"...), or of every kind.</summary>
+    public readonly TickEmulationResult AssertEntities(int count, string? kind = null)
+    {
+        Assert.AreEqual(count, Emulation.Entities.Count(kind),
+            $"Entities left{(kind is null ? "" : " (" + kind + ")")} after {Emulation.Ticks} ticks: [{string.Join(", ", Emulation.Entities.Describe())}]");
+        return this;
+    }
+
     public readonly TickEmulationResult AssertSearchLog(string text)
     {
         Assert.IsTrue(Log.Contains(text), $"Missing text '{text}' in output log");

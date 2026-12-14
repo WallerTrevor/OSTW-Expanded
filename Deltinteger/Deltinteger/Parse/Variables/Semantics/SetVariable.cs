@@ -32,6 +32,10 @@ namespace Deltin.Deltinteger.Parse
             CodeType variableType = variableExpression.Type(), valueType = _value.Type();
             AssignmentOperator op = AssignmentOperation.OperatorFromTokenType(assignmentToken.TokenType);
             _operation = variableType.Operations.GetOperation(op, valueType);
+            // += and the others with an operator of the value's struct (OperatorOverloads.cs).
+            _operation ??= OperatorOverloads.CompoundWithRight(variableType, op, valueType);
+            // Both structs having an operator for the two is an error, as it is for spot * twice.
+            OperatorOverloads.CheckBothSides(parseInfo, variableType, op, valueType, assignmentToken.Range);
 
             // No operators exist for the variable and value pair.
             if (_operation == null)
@@ -41,9 +45,12 @@ namespace Deltin.Deltinteger.Parse
                     && CodeTypeHelpers.IsCompatibleWithAny(variableType)
                     && CodeTypeHelpers.IsCompatibleWithAny(valueType))
                     _operation = new AssignmentOperation(op, parseInfo.Types.Any());
-                // Otherwise, add an error.
+                // Otherwise, add an error: with a struct's operator for the two, why it can't be used (OperatorOverloads.cs).
                 else
-                    parseInfo.Script.Diagnostics.Error("Operator '" + assignmentToken.Text + "' cannot be applied to the types '" + variableType.GetNameOrAny() + "' and '" + valueType.GetNameOrAny() + "'.", assignmentToken.Range);
+                {
+                    string why = OperatorOverloads.CompoundMismatch(parseInfo.TranslateInfo, variableType, op, valueType);
+                    parseInfo.Script.Diagnostics.Error("Operator '" + assignmentToken.Text + "' cannot be applied to the types '" + variableType.GetNameOrAny() + "' and '" + valueType.GetNameOrAny() + "'" + (why is null ? "" : ": " + why) + ".", assignmentToken.Range);
+                }
             }
 
             if (_operation != null)
@@ -55,6 +62,10 @@ namespace Deltin.Deltinteger.Parse
 
             // A value that may be null into a variable without '?'; then what the variable is known to be (NullSafety.cs).
             NullSafety.OnAssign(parseInfo, _variableResolve, _value, op == AssignmentOperator.Equal, assignmentContext.Value.Range);
+
+            // An owned field: what it holds, which delete destroys (Destructors.cs).
+            if (_variableResolve.SetVariable?.Calling is VariableInstance { Var.Owned: true } owned)
+                Destructors.OnOwnedValue(parseInfo, owned.Var, _value, op, assignmentContext.Value.Range);
 
             parseInfo.NotifyCreatesAction(assignmentContext.Range);
         }
@@ -112,6 +123,9 @@ namespace Deltin.Deltinteger.Parse
             // Get the variable.
             IExpression variableExpr = parseInfo.GetExpression(scope, increment.VariableExpression);
             _resolve = new VariableResolve(parseInfo, new VariableResolveOptions() { AllowProperty = true }, variableExpr, increment.VariableExpression.Range);
+            // An owned field holds an entity, not a count (Destructors.cs).
+            if (_resolve.SetVariable?.Calling is VariableInstance { Var.Owned: true } owned)
+                Destructors.OnOwnedValue(parseInfo, owned.Var, null, AssignmentOperator.AddEqual, increment.Range ?? increment.VariableExpression.Range);
             _property = Properties.PropertyAssignment.Create(parseInfo, _resolve, _decrement ? AssignmentOperator.SubtractEqual : AssignmentOperator.AddEqual,
                 new Properties.ParsedValue((Element)1, parseInfo.Types.Number()), increment.Range ?? increment.VariableExpression.Range, increment.VariableExpression.Range);
         }

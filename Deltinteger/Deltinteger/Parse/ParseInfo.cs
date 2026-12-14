@@ -24,6 +24,9 @@ namespace Deltin.Deltinteger.Parse
         public CodeType ReturnType { get; private set; }
         public CodeType ThisType => TypeInitializer?.WorkingInstance;
         public IDefinedTypeInitializer TypeInitializer { get; private set; }
+        /// <summary>Why 'this' can't be used here though there is a type: a static method, an operator, a static variable's
+        /// value. They are given no object.</summary>
+        public string NoThis { get; private set; }
         public VariableModifierGroup ContextualVariableModifiers { get; private set; }
         public ReturnTracker ReturnTracker { get; private set; }
         public VanillaScope ScopedVanillaVariables { get; init; }
@@ -65,6 +68,7 @@ namespace Deltin.Deltinteger.Parse
             SourceUsageResolver = other.SourceUsageResolver;
             ReturnType = other.ReturnType;
             TypeInitializer = other.TypeInitializer;
+            NoThis = other.NoThis;
             ContextualVariableModifiers = other.ContextualVariableModifiers;
             ReturnTracker = other.ReturnTracker;
             ScopedVanillaVariables = other.ScopedVanillaVariables;
@@ -109,6 +113,7 @@ namespace Deltin.Deltinteger.Parse
         public ParseInfo SetReturnNullable(bool nullable) => new ParseInfo(this) { ReturnNullable = nullable };
         public ParseInfo SetNullFlow(NullFlow flow) => new ParseInfo(this) { NullFlow = flow };
         public ParseInfo SetThisType(IDefinedTypeInitializer typeInitializer) => new ParseInfo(this) { TypeInitializer = typeInitializer };
+        public ParseInfo SetNoThis(string why) => new ParseInfo(this) { NoThis = why };
         public ParseInfo SetContextualModifierGroup(VariableModifierGroup modifierGroup) => new ParseInfo(this) { ContextualVariableModifiers = modifierGroup };
         public ParseInfo SetReturnTracker(ReturnTracker returnTracker) => new ParseInfo(this) { ReturnTracker = returnTracker };
         public ParseInfo SetIsInRefFunction(bool isInRefFunction) => new(this) { IsInRefFunction = isInRefFunction };
@@ -146,6 +151,7 @@ namespace Deltin.Deltinteger.Parse
                         return new DefineAction(newVar);
                     }
                 case Assignment assignment: return new SetVariableAction(this, scope, assignment);
+                case Destructuring destructuring: return new Destructure.DestructuringAction(this, scope, destructuring);
                 case Increment increment: return new IncrementAction(this, scope, increment);
                 case If @if: return new IfAction(this, scope, @if);
                 case While @while: return new WhileAction(this, scope, @while);
@@ -215,6 +221,7 @@ namespace Deltin.Deltinteger.Parse
                 case ValueInArray arrayIndex: return new ValueInArrayAction(this, scope, arrayIndex);
                 case CreateArray createArray: return new CreateArrayAction(this, scope, createArray);
                 case ExpressionGroup group: return GetExpression(scope, group.Expression);
+                case TupleExpression tuple: return new Tuples.TupleAction(this, scope, tuple);
                 case TypeCast typeCast: return new TypeConvertAction(this, scope, typeCast);
                 case ThisExpression @this: return new ThisAction(this, scope, @this);
                 case RootExpression root: return new RootAction(this);

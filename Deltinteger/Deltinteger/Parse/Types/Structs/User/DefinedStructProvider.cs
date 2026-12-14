@@ -18,6 +18,11 @@ namespace Deltin.Deltinteger.Parse
         public bool IsRecord => _context.Record is not null;
         public DeltinScript DeltinScript => _parseInfo.TranslateInfo;
         public CodeType BooleanType => _parseInfo.Types.Boolean();
+        /// <summary>The struct's operators (OperatorOverloads.cs). They are in no scope: the values on each side of an
+        /// operator find them.</summary>
+        public List<DefinedMethodProvider> Operators { get; } = new List<DefinedMethodProvider>();
+        /// <summary>GetMeta has run to its end: every operator is known.</summary>
+        public bool MetaDone { get; private set; }
         readonly ParseInfo _parseInfo;
         readonly ClassContext _context;
         readonly Scope _scope;
@@ -64,6 +69,9 @@ namespace Deltin.Deltinteger.Parse
             if ((_context.Abstract ?? _context.Sealed) is { } modifier)
                 _parseInfo.Script.Diagnostics.Error($"A struct can't be {modifier.Text}: no type extends a struct", modifier.Range);
 
+            // Nothing deletes a value, so it has no destructor (Destructors.cs).
+            Destructors.RejectInStruct(_parseInfo, _context);
+
             // Only classes implement interfaces (a struct's other types after ':' are ignored, as they always were).
             foreach (var inheritContext in _context.Inheriting)
             {
@@ -86,9 +94,12 @@ namespace Deltin.Deltinteger.Parse
             {
                 var element = ((IDefinedTypeInitializer)this).ApplyDeclaration(declaration, declarationParseInfo);
 
-                if (element is IMethodProvider method)
+                if (element is DefinedMethodProvider { IsOperator: true } op)
+                    Operators.Add(op);
+                else if (element is IMethodProvider method)
                     Methods.Add(method);
             }
+            OperatorOverloads.CheckDuplicates(_parseInfo, this, Operators);
 
             // A record's fields are its values: others in its body would be left out of new Name(...) and could change.
             if (IsRecord)
@@ -98,6 +109,8 @@ namespace Deltin.Deltinteger.Parse
 
             if (Variables.Count == 0)
                 _parseInfo.Script.Diagnostics.Error(IsRecord ? $"A record needs at least one value, such as record {Name}(Number Value)" : "Structs require at least 1 assignable variable", DefinedAt.range);
+
+            MetaDone = true;
         }
 
         public void GetContent()

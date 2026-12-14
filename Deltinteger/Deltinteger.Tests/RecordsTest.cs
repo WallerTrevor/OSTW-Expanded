@@ -206,7 +206,7 @@ public class RecordsTest
     [TestMethod("Records: their values can't change, and mistakes say what to do")]
     public void Mistakes()
     {
-        Compile(Stats + """
+        var mistakes = Compile(Stats + """
         globalvar Stats stats;
         class Zombie { public Number Hp; }
         globalvar Zombie zombie;
@@ -221,13 +221,18 @@ public class RecordsTest
             define copy = zombie with { Hp = 1 };
             define wrong = stats with { Armor = 1 };
             define typed = stats with { Hp = "a" };
+            define missing = nothingHere with { Hp = 1 };
         }
         """)
             .AssertSearchError("'Hp' is a value of the record Stats, which can't change: make a changed copy with 'with' instead")
             .AssertSearchError("'Speed' is a value of the record Stats, which can't change")
             .AssertSearchError("Only a struct or a record can be copied with 'with': Zombie is neither")
             .AssertSearchError("Unexpected struct variable 'Armor'")
-            .AssertSearchError("Expected value of type 'Number'");
+            .AssertSearchError("Expected value of type 'Number'")
+            .AssertSearchError("The variable nothingHere does not exist in the current scope.");
+        // A variable that doesn't exist has its own error only: not a second one that calls it Any.
+        Assert.IsFalse(mistakes.Diagnostics.Enumerate().Any(diagnostic => diagnostic.message.Contains("Any is neither")),
+            string.Join("\n", mistakes.Diagnostics.Enumerate().Select(diagnostic => diagnostic.message)));
 
         Compile("""
         record Empty();

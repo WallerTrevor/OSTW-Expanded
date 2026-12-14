@@ -22,8 +22,8 @@ namespace Deltin.Deltinteger.LanguageServer
             // Get the script from the uri, and get the 
             var keyRange = compilation?.ScriptFromUri(uri)?.Elements.KeyFromPosition(position);
 
-            // Script was not found, script not yet read, or no key was found.
-            if (keyRange?.key == null) return null;
+            // Script was not found, script not yet read, or no key was found. An operator is not a name (OperatorOverloads.cs).
+            if (keyRange?.key == null || keyRange.Value.key is DefinedMethodProvider { IsOperator: true }) return null;
 
             var locations = compilation.GetComponent<SymbolLinkComponent>().CallsFromDeclaration(keyRange.Value.key).Select(link => link.Location);
             return new RenameLink(keyRange?.key.Name, keyRange?.range, locations);

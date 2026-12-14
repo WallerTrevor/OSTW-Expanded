@@ -53,7 +53,7 @@ namespace Deltin.Deltinteger.Parse.Functions.Builder.User
             actionSet,
             _function.CodeType?.GetCodeType(actionSet.DeltinScript)
                                .GetRealType(_typeArgLinker)
-                               .GetGettableAssigner(new AssigningAttributes("returnValue_" + _function.Name, actionSet.IsGlobal, false))
+                               .GetGettableAssigner(new AssigningAttributes("returnValue_" + _function.Provider.WorkshopName, actionSet.IsGlobal, false))
                                .GetValue(new GettableAssignerValueInfo(actionSet)
                                {
                                    SetInitialValue = SetInitialValue.DoNotSet,
@@ -103,9 +103,9 @@ namespace Deltin.Deltinteger.Parse.Functions.Builder.User
                 new(new SubroutineBuilder(_toWorkshop.DeltinScript, new()
                 {
                     Controller = this,
-                    ElementName = _function.Name,
+                    ElementName = _function.Provider.WorkshopName,
                     RuleName = _function.Provider.SubroutineName,
-                    ObjectStackName = _function.Name + "Stack",
+                    ObjectStackName = _function.Provider.WorkshopName + "Stack",
                     VariableGlobalDefault = _function.Provider.SubroutineDefaultGlobal,
                     ContainingType = _function.GetContainingType(_calleeThisTypeLinker),
                     TypeLinker = _typeArgLinker,

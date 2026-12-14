@@ -177,6 +177,9 @@ namespace Deltin.Deltinteger.Parse
 
             CollectHooks();
             CollectRules();
+            // Owned fields no create action sets, in the types or the rules (Destructors.cs).
+            if (IsComponent(out OwnedFields ownedFields))
+                ownedFields.WarnUnset();
 
             GetComponent<SymbolLinkComponent>().Collect();
         }

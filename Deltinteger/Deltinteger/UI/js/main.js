@@ -416,11 +416,13 @@ function rememberSymbols(path, parse) {
   // The namespace each item is written in ("Shapes"), as the compiler read it: none at a file's top level.
   (parse.items || []).forEach((item, i) => { if (item && parse.itemNs?.[i]) item.ns = parse.itemNs[i]; });
   const globals = [], players = [], enums = [], types = [], structs = [], classes = [], variableTypes = [], events = [], listeners = [], sequences = [], machines = [], interfaces = [], properties = [];
-  const extensions = [], structMembers = [];
+  const extensions = [], structMembers = [], tupleFunctions = [], structOperators = [];
   for (const item of parse.items || []) {
     // One in a namespace is known by its whole name, Shapes.Moved, and short is its name alone (wording.js: namespaces).
     const name = wholeItemName(item), named = { name, short: item?.name, ns: item?.ns ?? null };
     if (isExtension(item)) extensions.push({ ...extensionInfo(item), ns: item.ns ?? null });
+    // A function that gives back a tuple: the picker keeps its values in a variable.
+    else if (item?.k === 'function' && item.name && tupleElements(item.ret)) tupleFunctions.push({ ...named, ret: item.ret, params: item.params || [], doc: item.doc ?? null });
     if (item?.k === 'interface' && item.name) { types.push(name); interfaces.push({ ...interfaceInfo(item), ns: item.ns ?? null }); }
     if (item?.k === 'machine' && item.name) machines.push({ ...named, states: (item.states || []).map(machineState => machineState.name).filter(Boolean), playervar: !!item.playervar, doc: item.doc ?? null, r: item.r });
     if (item?.k === 'sequence' && item.name) sequences.push({ ...named, params: item.params || [], playervar: !!item.playervar, doc: item.doc ?? null, r: item.r });
@@ -430,7 +432,9 @@ function rememberSymbols(path, parse) {
     if (item?.k === 'enum' && item.name) enums.push([name, (item.values || []).map(value => value.name)]);
     if (item?.k === 'class' && item.name) types.push(name);
     if (item?.k === 'class' && item.kind === 'struct' && item.name) structs.push([name, edits.structFields(item).map(field => [field.name, field.type])]);
-    if (item?.k === 'class' && item.kind === 'struct' && item.name) structMembers.push([name, (item.members || []).map(member => member.name).filter(Boolean)]);
+    if (item?.k === 'class' && item.kind === 'struct' && item.name) structMembers.push([name, (item.members || []).filter(member => !member.operator).map(member => member.name).filter(Boolean)]);
+    // A struct's or record's operators (OperatorOverloads.cs): the picker offers spot += … and spot == … with them.
+    if (item?.k === 'class' && item.kind === 'struct' && item.name && edits.typeOperators(item).length) structOperators.push([name, edits.typeOperators(item).map(operatorInfo)]);
     // Not spread: classInfo's base and interfaces are worked out when asked, once every file's interfaces are known.
     if (item?.k === 'class' && item.kind === 'class' && item.name) classes.push(Object.assign(classInfo(item), { ns: item.ns ?? null }));
     if (item?.k !== 'var') continue;
@@ -444,7 +448,7 @@ function rememberSymbols(path, parse) {
   const usings = (parse.usings || []).map(using => using.name).filter(Boolean);
   const namespaces = (parse.namespaces || []).map(written => written.name).filter(Boolean);
   state.projectSymbols.set(path, { globals, players, enums, types, structs, classes, variableTypes, events, listeners, sequences, machines, interfaces, properties,
-    extensions, structMembers, usings, namespaces });
+    extensions, structMembers, tupleFunctions, structOperators, usings, namespaces });
   state.symbolsVersion++;
 }
 
@@ -555,9 +559,20 @@ function collectSymbols() {
       for (let part = name; part; part = part.includes('.') ? part.slice(0, part.lastIndexOf('.')) : null) namespaces.add(part);
     }
   }
+  // The functions that give back tuples, by their whole names.
+  const tupleFunctions = new Map();
+  for (const entry of state.projectSymbols.values()) for (const info of entry.tupleFunctions || []) tupleFunctions.set(info.name, info);
+  // Each struct's operators, by its name and (in a namespace) its whole name.
+  const structOperators = new Map();
+  for (const entry of state.projectSymbols.values()) {
+    for (const [name, operators] of entry.structOperators || []) {
+      structOperators.set(name, operators);
+      if (name.includes('.')) structOperators.set(name.slice(name.lastIndexOf('.') + 1), operators);
+    }
+  }
   return { globals, players, enums, globalTypes, playerTypes, classFields, classProperties, classMembers, topProperties, notCollections,
     events: collectEvents(), sequences: collectSequences(), machines: collectMachines(), interfaces: collectInterfaces(),
-    extensions: collectExtensions(), namespaces };
+    extensions: collectExtensions(), namespaces, tupleFunctions, structOperators };
 }
 
 /**
@@ -1060,7 +1075,7 @@ function outlineOf(buffer) {
 }
 
 function openItem(lists) {
-  const { list, ordinal, member, ctor, set } = state.open;
+  const { list, ordinal, member, ctor, dtor, set } = state.open;
   // A property at the top of a file: its set (set is its place among the file's variables).
   if (list === 'variables' && set !== undefined) {
     const property = lists.variables[set];
@@ -1080,6 +1095,8 @@ function openItem(lists) {
     const found = item.constructors?.[ctor];
     return found ? { ...found, k: 'function', name: item.name, ctor: true } : item;
   }
+  // So does the destructor, which delete runs.
+  if (dtor !== undefined) return item.destructor ? { ...item.destructor, k: 'function', name: item.name, dtor: true } : item;
   return item;
 }
 
@@ -1687,6 +1704,84 @@ function collectionEntries(mode, nodeContext, { playerVariables = true, eventPla
   return ['Collections', 'Timers'].filter(title => groups.get(title)?.length).map(title => ({ title, entries: groups.get(title) }));
 }
 
+/**
+ * The picker's tuple entries: keeping what a function of the project gives back in a new variable, or taking it apart
+ * into one for each value (Destructuring.cs), then setting a tuple variable or one of its values, or comparing one of its
+ * values (Tuples.cs).
+ */
+function tupleEntries(mode, nodeContext, { playerVariables = true, eventPlayer = false } = {}) {
+  const known = nodeContext.symbols;
+  const locals = nodeContext.locals ?? new Set();
+  const entries = [];
+  const listed = elements => elements.map(element => `${element.name} (${typeName(element.type)})`).join(', ');
+  if (mode === 'action') {
+    for (const info of known.tupleFunctions.values()) {
+      if (!namespaceSeen(info.ns, nodeContext)) continue;
+      const elements = tupleElements(info.ret);
+      // A new local variable, named after the function: Strongest gives strongest, or strongest2 when that is taken.
+      const base = lowerFirst(info.short ?? info.name);
+      let name = base;
+      for (let number = 2; locals.has(name) || known.globals.has(name) || known.players.has(name); number++) name = base + number;
+      const required = (info.params || []).filter(parameter => !parameter.def);
+      entries.push({
+        name: `Keep what ${info.short ?? info.name} gives back`,
+        doc: [info.doc, `Runs ${info.short ?? info.name}, which gives back ${elements.length} values, and keeps them in a new variable, ${name}:`
+          + ` ${elements.map(element => `${name}.${element.name}`).join(', ')}.`,
+          required.length ? `Change the values it is given: ${required.map(parameter => parameter.name).join(', ')}.` : null].filter(Boolean).join(' '),
+        code: `define ${name} = ${info.short ?? info.name}(${required.map(parameter => tupleStart(parameter.type, known, eventPlayer)).join(', ')})`,
+        editAfter: true,
+      });
+      // Or each value in a new variable of its own, named as the tuple names it (Destructuring.cs): define (health, at) = F().
+      const chosen = new Set();
+      const names = elements.map((element, i) => {
+        const wanted = /^Item\d+$/.test(element.name) ? `value${i + 1}` : element.name;
+        let free = wanted;
+        for (let number = 2; locals.has(free) || known.globals.has(free) || known.players.has(free) || chosen.has(free); number++) free = wanted + number;
+        chosen.add(free);
+        return free;
+      });
+      entries.push({
+        name: `Take apart what ${info.short ?? info.name} gives back`,
+        doc: [info.doc, `Runs ${info.short ?? info.name}, which gives back ${elements.length} values, and keeps each in a new variable of its own:`
+          + ` ${names.map((name, i) => `${name} (${typeName(elements[i].type)})`).join(', ')}.`,
+          required.length ? `Change the values it is given: ${required.map(parameter => parameter.name).join(', ')}.` : null].filter(Boolean).join(' '),
+        code: `define (${names.join(', ')}) = ${info.short ?? info.name}(${required.map(parameter => tupleStart(parameter.type, known, eventPlayer)).join(', ')})`,
+        editAfter: true,
+      });
+    }
+  }
+  const variables = [...(nodeContext.localTypes || [])].map(([name, type]) => ({ name, type, shown: name }));
+  for (const [name, type] of known.globalTypes) if (!locals.has(name)) variables.push({ name, type, shown: 'Global.' + name });
+  if (playerVariables) for (const [name, type] of known.playerTypes) if (!locals.has(name)) variables.push({ name, type, shown: 'Event Player.' + name });
+  for (const variable of variables) {
+    const elements = tupleElements(variable.type);
+    if (!elements) continue;
+    if (mode === 'action') {
+      entries.push({
+        name: `Set ${variable.shown}`,
+        doc: `Sets every value of ${variable.shown}, a tuple: ${listed(elements)}.`,
+        code: `${variable.name} = ${tupleStart(variable.type, known, eventPlayer)}`,
+        editAfter: true,
+      });
+    }
+    for (const element of elements) {
+      const value = `${variable.name}.${element.name}`;
+      entries.push(mode === 'action'
+        ? { name: `Set ${variable.shown}.${element.name}`, doc: `Sets one value of ${variable.shown}: ${element.name}, ${article(typeName(element.type))}. The others keep theirs.`,
+          code: `${value} = ${tupleStart(element.type, known, eventPlayer)}`, editAfter: true }
+        : { name: `Compare ${variable.shown}.${element.name}`, doc: `Compares one value of ${variable.shown}: ${element.name}, ${article(typeName(element.type))}.`,
+          code: `${value} == ${tupleStart(element.type, known, eventPlayer)}`, editAfter: true });
+    }
+  }
+  return entries.length ? [{ title: 'Tuples', entries }] : [];
+}
+
+/** Code for a value of a type to start with, a tuple being a value for each of its types: "(0, Vector(0, 0, 0))". */
+function tupleStart(type, known, eventPlayer, depth = 0) {
+  const elements = tupleElements(type);
+  return elements && depth < 4 ? `(${elements.map(element => tupleStart(element.type, known, eventPlayer, depth + 1)).join(', ')})` : startingCode(type, known, eventPlayer);
+}
+
 /** Code for a value of a type to start a parameter with: what the workshop would start it as. In a rule that runs for
  * each player (eventPlayer), a player starts as Event Player. */
 function startingCode(type, known, eventPlayer) {
@@ -1887,7 +1982,9 @@ function addCondition(buffer, rule, nodeContext) {
     groups: [...sequenceEntries('condition', nodeContext, { eventPlayer: !ruleIsGlobal(rule) }),
       ...machineEntries('condition', nodeContext, { eventPlayer: !ruleIsGlobal(rule) }),
       ...extensionEntries('condition', nodeContext, { eventPlayer: !ruleIsGlobal(rule) }),
-      ...collectionEntries('condition', nodeContext, { playerVariables: !ruleIsGlobal(rule), eventPlayer: !ruleIsGlobal(rule) })],
+      ...collectionEntries('condition', nodeContext, { playerVariables: !ruleIsGlobal(rule), eventPlayer: !ruleIsGlobal(rule) }),
+      ...tupleEntries('condition', nodeContext, { playerVariables: !ruleIsGlobal(rule), eventPlayer: !ruleIsGlobal(rule) }),
+      ...operatorEntries('condition', nodeContext, { playerVariables: !ruleIsGlobal(rule) })],
     onPick: ({ code }) => applyText(buffer, edits.insertCondition(buffer.index, rule, code)),
   });
 }
@@ -1899,7 +1996,9 @@ function addAction(buffer, block, rows, nodeContext, { playerVariables = true, e
     groups: [...(ownMachine ? ownMachineEntries(nodeContext) : []),
       ...eventEntries(nodeContext, { eventPlayer }), ...sequenceEntries('action', nodeContext, { eventPlayer }),
       ...machineEntries('action', nodeContext, { eventPlayer }), ...extensionEntries('action', nodeContext, { eventPlayer }),
-      ...collectionEntries('action', nodeContext, { playerVariables, eventPlayer })],
+      ...collectionEntries('action', nodeContext, { playerVariables, eventPlayer }),
+      ...tupleEntries('action', nodeContext, { playerVariables, eventPlayer }),
+      ...operatorEntries('action', nodeContext, { playerVariables })],
     onPick: ({ code, editAfter }) => {
       const result = edits.insertStatement(buffer.index, block, active?.statement ?? null, code);
       applyText(buffer, result.text, { selectAt: result.at, edit: editAfter });
@@ -1910,8 +2009,8 @@ function addAction(buffer, block, rows, nodeContext, { playerVariables = true, e
 // ~ Subroutines, functions, classes, enums ~
 
 function renderFunction(main, buffer, item, problems) {
-  const { list, ordinal, member, ctor } = state.open;
-  const owner = list === 'advanced' && (member !== undefined || ctor !== undefined) ? outlineOf(buffer).advanced[ordinal] : null;
+  const { list, ordinal, member, ctor, dtor } = state.open;
+  const owner = list === 'advanced' && (member !== undefined || ctor !== undefined || dtor !== undefined) ? outlineOf(buffer).advanced[ordinal] : null;
   const locals = localNames(item.body, item.params || []);
   const types = localTypes(item.body, item.params || []);
   // Inside a class, its fields are the class's own (Ammo is this object's Ammo), not global variables.
@@ -1922,7 +2021,9 @@ function renderFunction(main, buffer, item, problems) {
   const functionContext = context(buffer, locals, { types, thisClass: owner?.name ?? null });
   const parameters = (item.params || []).map(parameter => `${(parameter.attrs || []).includes('this') ? 'this ' : ''}${parameter.type ? parameter.type + ' ' : ''}${parameter.name}`).join(', ');
   const heading = item.propertySet ? `Property: ${owner ? owner.name + '.' : ''}${item.name} (set)`
+    : item.operator ? `Operator: ${operatorShape(item)}${item.ret ? ` gives ${article(typeName(item.ret))}` : ''}`
     : item.ctor ? `Constructor: new ${item.name}(${parameters})`
+    : item.dtor ? `Destructor: when a ${item.name} is deleted`
     : owner ? `${item.macro ? 'Macro' : 'Method'}: ${owner.name}.${item.name}(${parameters})`
     : item.subroutine ? `Subroutine: ${item.subroutine}` : `${item.macro ? 'Macro' : 'Function'}: ${item.name}(${parameters})`;
   const tags = [...(item.attrs || []), ...(owner && item.subroutine ? [`subroutine "${item.subroutine}"`] : [])];
@@ -1939,7 +2040,14 @@ function renderFunction(main, buffer, item, problems) {
     main.append(h('p', { class: 'muted class-note' },
       `These actions run when ${item.name} is assigned: with =, with +=, -= and the like, and with ++ and --. value is the new value.`));
   }
-  if (!owner && !item.ctor && !item.propertySet) renderCalled(main, buffer, item);
+  if (item.dtor && owner) main.append(h('p', { class: 'muted class-note destructor-note' }, deletedNote(owner, true)));
+  if (item.operator) {
+    const names = (item.params || []).map(parameter => parameter.name).filter(Boolean);
+    main.append(h('p', { class: 'muted class-note operator-note' },
+      `These actions run each time code uses ${operatorShape(item)}: ${names.join(' and ')} ${names.length === 1 ? 'is the value' : 'are its two sides'}, and return gives what it is. `
+      + 'As actions, it can\'t be used in a condition: an operator with a value after : instead can.'));
+  }
+  if (!owner && !item.ctor && !item.dtor && !item.propertySet) renderCalled(main, buffer, item);
   if (!item.body && (item.attrs || []).includes('abstract')) {
     main.append(h('p', { class: 'muted class-note' },
       `${item.name} is abstract: it has no actions here. Each class that extends ${owner?.name ?? 'its class'} overrides it with its own, and running ${item.name} runs the one of the object's class.`));
@@ -2080,10 +2188,11 @@ function kindOf(member) {
 }
 
 // The words of a field's kind: static (one for the whole class), readonly (set by its starting value and the class's
-// constructors only) and const (a value known when the code compiles, with no variable).
-const FIELD_WORDS = ['static', 'readonly', 'const'];
+// constructors only), owned (delete destroys the entity it holds) and const (a value known when the code compiles,
+// with no variable).
+const FIELD_WORDS = ['static', 'readonly', 'owned', 'const'];
 
-/** A field's kind: '', "readonly", "static", "static readonly" or "const". */
+/** A field's kind: '', "readonly", "owned", "readonly owned", "static", "static readonly" or "const". */
 function fieldKindOf(field) {
   const attrs = field.attrs || [];
   return attrs.includes('const') ? 'const' : FIELD_WORDS.filter(word => attrs.includes(word)).join(' ');
@@ -2091,7 +2200,8 @@ function fieldKindOf(field) {
 
 /** The choices of a field's kind, for a drop-down. */
 function fieldKindChoices(item) {
-  return [['', `each ${item.name}`], ['readonly', `each ${item.name}, readonly`], ['static', 'static'], ['static readonly', 'static, readonly'], ['const', 'const']];
+  return [['', `each ${item.name}`], ['readonly', `each ${item.name}, readonly`], ['owned', `each ${item.name}, owned`],
+    ['readonly owned', `each ${item.name}, readonly, owned`], ['static', 'static'], ['static readonly', 'static, readonly'], ['const', 'const']];
 }
 
 function isAbstract(member) { return (member.attrs || []).includes('abstract'); }
@@ -2265,14 +2375,15 @@ function memberNameProblem(item, name, ignore = null) {
   return null;
 }
 
-/** Splits code at the commas that are not inside brackets: "Box<A, B> box, Number n" is two parts. */
+/** Splits code at the commas that are not inside brackets: "Box<A, B> box, Number n" is two parts. The > of a method
+ * type's => closes nothing: "(Number) => Number add, Number start" is two parts too. */
 function splitTopLevel(code) {
   const parts = [];
   let depth = 0, start = 0;
   for (let i = 0; i < code.length; i++) {
     const char = code[i];
     if ('<([{'.includes(char)) depth++;
-    else if ('>)]}'.includes(char)) depth--;
+    else if ('>)]}'.includes(char) && !(char === '>' && code[i - 1] === '=')) depth--;
     else if (char === ',' && depth === 0) { parts.push(code.slice(start, i)); start = i + 1; }
   }
   parts.push(code.slice(start));
@@ -2285,15 +2396,27 @@ function readParameters(code) {
   if (!code) return { code, types: '', problem: null };
   const types = [], names = new Set();
   for (const part of splitTopLevel(code)) {
-    const match = /^(?:(?:in|ref) )?([A-Za-z_]\w*(?: ?<.*>)?(?: ?\[\])*) ([A-Za-z_]\w*)(?: ?= ?\S.*)?$/.exec(part);
+    // A type: a name (in a namespace: Shapes.Circle), maybe with type arguments, or a tuple: (Number, Vector).
+    const match = /^(?:(?:in|ref) )?((?:\(.*\)|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?: ?<.*>)?)(?: ?\[\])*) ([A-Za-z_]\w*)(?: ?= ?\S.*)?$/.exec(part);
     if (!match) return { code, types, problem: `"${part}" is not a parameter: write its type and then its name, such as Number amount.` };
     const problem = nameProblem(match[2]);
     if (problem) return { code, types, problem };
     if (names.has(match[2])) return { code, types, problem: `Two parameters are called ${match[2]}.` };
     names.add(match[2]);
-    types.push(match[1].replace(/ /g, ''));
+    types.push(typeKey(match[1]));
   }
   return { code, types: types.join(', '), problem: null };
+}
+
+/**
+ * A type's text the same however it is spaced, and whatever a tuple calls its values: "(Number health, Vector at)" and
+ * "(Number,Vector)" are one type to the compiler, as are "Box<A, B>" and "Box<A,B>".
+ */
+function typeKey(type) {
+  return (type || '').replace(/\s+/g, ' ')
+    // A tuple's names: the word after a whole type ("Box<A, B> pair,"), but not the type after a method type's =>.
+    .replace(/(?<=[\w>\])])(?<!=>) [A-Za-z_]\w*(?= ?[,)])/g, '')
+    .replace(/ ?([<>\[\](),]) ?/g, '$1');
 }
 
 /** The class named `name` in the open file, as last read, with its place in the outline: { item, ordinal }. */
@@ -2309,7 +2432,8 @@ function blockAt(item, range) {
   const member = (item.members || []).findIndex(other => other.k === 'function' && inside(other));
   if (member >= 0) return { member };
   const ctor = (item.constructors || []).findIndex(inside);
-  return ctor >= 0 ? { ctor } : {};
+  if (ctor >= 0) return { ctor };
+  return item.destructor && inside(item.destructor) ? { dtor: 0 } : {};
 }
 
 /** Opens the method or constructor of a class that starts at an offset (one just added), else the class. */
@@ -2367,6 +2491,7 @@ function renderClass(main, buffer, item, problems) {
     ...fields.map((field, i) => ({ key: 'f' + i, range: field.r })),
     ...properties.map((property, i) => ({ key: 'p' + i, range: property.r })),
     ...constructors.map((ctor, i) => ({ key: 'k' + i, range: ctor.r })),
+    ...(item.destructor ? [{ key: 'd', range: item.destructor.r }] : []),
     ...methods.map((method, i) => ({ key: 'm' + i, range: method.r })),
     ...implementedNames(item).map((name, i) => ({ key: 'n' + i, range: item.inheritsR?.[inheritedNames(item).indexOf(name)] ?? null })),
   ];
@@ -2411,6 +2536,9 @@ function renderClass(main, buffer, item, problems) {
     constructors.length ? h('ul', { class: 'rows enum-rows class-rows' }, constructors.map((ctor, i) => constructorRow(buffer, item, ctor, i, problemsOf('k' + i))))
       : h('p', { class: 'empty-note' }, item.modifier === 'abstract' ? 'None.' : `None: code makes a ${item.name} with new ${item.name}().`),
     h('button', { type: 'button', class: 'add-row', onclick: () => addConstructor(buffer, item) }, '+ Add constructor')));
+
+  // What delete runs: a class's destructor and owned fields (a struct is a value, which nothing deletes).
+  if (item.kind === 'class') main.append(deletedCard(buffer, item, fields, problemsOf('d')));
 
   main.append(h('section', { class: 'card' },
     h('div', { class: 'card-head' }, `METHODS (${methods.length})`, span('card-note', 'Gives back · kind · who can use it')),
@@ -2573,6 +2701,7 @@ function fieldKindSelect(buffer, item, field) {
   return h('select', {
     class: 'kind', 'aria-label': `Kind of ${field.name}`,
     title: `static: one for the whole class, used as ${item.name}.${field.name} · readonly: only its starting value and the constructors of ${item.name} and the classes that extend it set it`
+      + ` · owned: it holds an effect, text or other entity that a create action made, and deleting the ${item.name} destroys it`
       + ` · const: a value fixed when the code compiles, which uses no variable`,
     onclick: event => event.stopPropagation(),
     onchange: event => setFieldKind(buffer, item, field, event.target.value),
@@ -2594,11 +2723,13 @@ async function setFieldKind(buffer, item, field, kind) {
   const label = fieldKindChoices(item).find(([word]) => word === kind)?.[1] ?? kind;
   const done = await changeChecked(buffer, text, `Make ${what} ${label}?`, `Checking what making ${what} ${label} would change…`,
     (kind.includes('readonly') && !current.includes('readonly') ? ` Only its starting value and the constructors of ${item.name} and the classes that extend it can set a readonly field.` : '')
+    + (kind.includes('owned') && !current.includes('owned') ? ` Deleting a ${item.name} then destroys what ${field.name} holds. Set it with a create action, such as ${field.name} = CreateEffect(…), or with null.` : '')
     + (kind === 'const' ? ' A const is a value fixed when the code compiles: nothing can set it, and its value can use only numbers, text, enums and other consts.' : '')
     + (isStatic && !wasStatic ? ` Code uses it through the class (${what}), not through one ${item.name}.` : '')
     + (wasStatic && !isStatic ? ` Code then uses ${field.name} through one ${item.name}, not through the class.` : ''));
   if (!done) return;
   if (kind === 'const') toast(`${what} is const: code uses its value as ${what}, and it takes no variable.`, 6000);
+  else if (kind.includes('owned') && !current.includes('owned')) toast(`${what} is owned: deleting a ${item.name} destroys what it holds.`, 6000);
   else if (kind.includes('readonly')) toast(`${what} is readonly: only its starting value and the constructors of ${item.name} and the classes that extend it set it.`, 6000);
 }
 
@@ -2979,6 +3110,103 @@ async function deleteMethod(buffer, item, method) {
   toast(`Deleted ${what}. Undo brings it back.`);
 }
 
+// ~ When deleted (Destructors.cs) ~
+// delete runs a class's destructor while the object's fields can still be read, then destroys what its owned fields
+// hold (an effect, a text...), then the class it extends does the same.
+
+/** What the compile learned an owned field holds: { kind: "an effect", destroy: "Destroy Effect" }, with null values
+ * when no create action sets it; undefined before a compile. */
+function ownedInfo(item, field) {
+  return state.compile?.owned?.[`${wholeItemName(item)}.${field.name}`];
+}
+
+/** When delete runs the destructor, and what follows: on the class's page, or on the destructor's. */
+function deletedNote(item, onDestructor) {
+  const base = baseName(item);
+  const then = `then what its owned fields hold is destroyed${base ? `, then ${base} does what it does when deleted` : ''}.`;
+  return onDestructor
+    ? `These actions run when code deletes a ${item.name} (delete ${lowerFirst(item.name)};), or an object of a class that extends it, while its fields can still be read: ${then}`
+    : `When code deletes a ${item.name} (delete ${lowerFirst(item.name)};), its destructor runs first, while its fields can still be read, ${then} A class that extends ${item.name} does its own first.`;
+}
+
+function lowerFirst(name) {
+  return name ? name[0].toLowerCase() + name.slice(1) : name;
+}
+
+/** The card of what delete runs for a class's objects: its destructor and its owned fields' destroy actions. */
+function deletedCard(buffer, item, fields, rowProblems) {
+  const owned = fields.filter(field => (field.attrs || []).includes('owned'));
+  const destructor = item.destructor;
+  const base = baseName(item);
+  const rows = [destructor ? destructorRow(buffer, item, destructor, rowProblems) : null, ...owned.map((field, i) => ownedRow(item, field, i + (destructor ? 2 : 1)))].filter(Boolean);
+  const how = 'A destructor runs actions when it is deleted; an owned field\'s entity is destroyed.';
+  return h('section', { class: 'card deleted-card' },
+    h('div', { class: 'card-head' }, 'WHEN DELETED', span('card-note', 'What delete runs, in order')),
+    rows.length ? h('ul', { class: 'rows enum-rows class-rows' }, rows)
+      // A class that extends another still runs what that one does when deleted.
+      : h('p', { class: 'empty-note' }, base
+        ? `Nothing of its own: deleting a ${item.name} does what ${base} does when deleted. ${how}`
+        : `Nothing: delete frees the ${item.name}, and the effects and texts it made stay. ${how}`),
+    rows.length ? h('p', { class: 'muted class-note' }, deletedNote(item, false)) : null,
+    destructor ? null : h('button', { type: 'button', class: 'add-row', onclick: () => addDestructor(buffer, item) }, '+ Add destructor'));
+}
+
+function destructorRow(buffer, item, destructor, rowProblems) {
+  const open = () => select({ list: 'advanced', ordinal: state.open.ordinal, dtor: 0 });
+  const count = destructor.body?.body?.length ?? 0;
+  return h('li', {
+    class: ['row', 'destructor-row', state.activeRow === 'd' && 'active', rowProblems && 'has-error'].filter(Boolean).join(' '),
+    onclick: () => activate('d', null),
+  },
+  span('number', '1'),
+  h('div', { class: 'enum-cells' },
+    h('span', { class: 'enum-name', ondblclick: open, title: 'Double-click to open' },
+      span('w-fn', 'destructor'), '()',
+      destructor.subroutine ? span('member-tag', `subroutine "${destructor.subroutine}"`) : null,
+      span('member-tag', count === 1 ? '1 action' : `${count} actions`)),
+    problemSummary(rowProblems)),
+  h('span', { class: 'tools' },
+    rowTool('Open', open),
+    rowTool('Delete', () => deleteDestructor(buffer, item), { class: 'danger' })));
+}
+
+/** An owned field, as delete destroys it: "Destroy Effect(glow)", with what it holds. */
+function ownedRow(item, field, number) {
+  const info = ownedInfo(item, field);
+  const holds = info === undefined ? span('member-tag', 'compiling…')
+    : info.kind ? span('member-tag', `holds ${info.kind}`)
+    : h('span', { class: 'member-tag warn owned-unset', title: `Set it with one, such as ${field.name} = CreateEffect(…): delete then destroys what it holds.` }, 'no create action sets it yet');
+  return h('li', { class: 'row owned-row' },
+    span('number', String(number)),
+    h('div', { class: 'enum-cells' },
+      h('span', { class: 'enum-name' }, span('w-fn', info?.destroy ?? 'Destroy'), '(', span('w-var', field.name), ')', holds)));
+}
+
+async function addDestructor(buffer, item) {
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const fresh = classNamed(buffer, item.name)?.item ?? item;
+  if (fresh.destructor) { toast(`${item.name} already has a destructor.`); return; }
+  const result = edits.classAddDestructor(buffer.index, fresh, edits.newMethod('destructor()'));
+  if (!result) { toast('Could not find where the destructor of this class goes. Add it in the code.', 6000); return; }
+  await applyText(buffer, result.text);
+  openBlockAt(buffer, item.name, result.at);
+  toast(`Added a destructor to ${item.name}: delete runs its actions. Add them here.`);
+}
+
+async function deleteDestructor(buffer, item) {
+  const destructor = item.destructor;
+  const before = buffer.text;
+  const answer = await ask({
+    title: `Delete the destructor of ${item.name}?`,
+    message: `delete then runs no actions of its own for a ${item.name}. What its owned fields hold is still destroyed.`,
+    buttons: [{ label: 'Cancel', value: 'cancel', autofocus: true }, { label: 'Delete', value: 'delete', class: 'danger' }] });
+  if (answer !== 'delete') { render(); return; }
+  if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
+  state.activeRow = null;
+  await applyText(buffer, edits.deleteMember(buffer.index, destructor));
+  toast(`Deleted the destructor. Undo brings it back.`);
+}
+
 async function deleteConstructor(buffer, item, i) {
   const ctor = item.constructors[i];
   const before = buffer.text;
@@ -3125,7 +3353,7 @@ async function addConstructor(buffer, item) {
     check: ({ params }) => {
       const read = readParameters(params);
       if (read.problem) return read.problem;
-      const same = (item.constructors || []).some(ctor => (ctor.params || []).map(parameter => parameter.type).join(', ') === read.types);
+      const same = (item.constructors || []).some(ctor => (ctor.params || []).map(parameter => typeKey(parameter.type)).join(', ') === read.types);
       return same ? `${item.name} already has a constructor that takes ${read.types ? 'these types of values' : 'no values'}.` : null;
     },
   });
@@ -3438,7 +3666,7 @@ async function addInterfaceMethod(buffer, item) {
       const problem = nameProblem(name) ?? readParameters(params).problem ?? (returns.trim() === 'void' || !returns.trim() ? null : typeProblem(returns.trim()));
       if (problem) return problem;
       const read = readParameters(params);
-      const same = interfaceMethodsOf(item.name).find(method => method.name === name && (method.params || []).map(parameter => parameter.type).join(', ') === read.types);
+      const same = interfaceMethodsOf(item.name).find(method => method.name === name && (method.params || []).map(parameter => typeKey(parameter.type)).join(', ') === read.types);
       return same ? `${same.from} already has a method ${name} that takes ${read.types ? 'these types of values' : 'no values'}.` : null;
     },
   });
@@ -4653,6 +4881,9 @@ async function removeExit(buffer, machine, i) {
 function startingValue(type, depth = 0) {
   type = type.trim();
   if (/\[\]$/.test(type)) return '[]';
+  // A tuple: a value for each of its types, "(0, Vector(0, 0, 0))". The names are the type's.
+  const tuple = tupleElements(type);
+  if (tuple && depth < 4) return `(${tuple.map(element => startingValue(element.type, depth + 1)).join(', ')})`;
   const simple = { Number: '0', Boolean: 'false', String: '""', Vector: 'Vector(0, 0, 0)' }[type];
   if (simple) return simple;
   const choices = symbols().enums.get(type);
@@ -4660,6 +4891,32 @@ function startingValue(type, depth = 0) {
   const fields = structFieldsNamed(type);
   if (fields?.length && depth < 4) return `{${fields.map(([name, fieldType]) => `${name}: ${startingValue(fieldType ?? '', depth + 1)}`).join(', ')}}`;
   return 'null';
+}
+
+/**
+ * The values of a tuple type: "(Number health, Vector)" gives [{ type: 'Number', name: 'health' }, { type: 'Vector',
+ * name: 'Item2' }], a value with no name being called by its position. Null for another type.
+ */
+function tupleElements(type) {
+  type = (type || '').trim();
+  if (!type.startsWith('(') || !type.endsWith(')') || closingParenthesis(type) !== type.length - 1) return null;
+  const parts = splitTopLevel(type.slice(1, -1));
+  if (parts.length < 2) return null;
+  // "Box<A, B> pair": the name is the last word, after a whole type (not the type after a method type's =>).
+  return parts.map((part, i) => {
+    const named = /^(.*[\w>\])])\s+([A-Za-z_]\w*)$/s.exec(part);
+    return named && !/=>\s*$/.test(named[1]) ? { type: named[1], name: named[2] } : { type: part, name: `Item${i + 1}` };
+  });
+}
+
+/** Where the parenthesis that opens `text` closes, or -1. */
+function closingParenthesis(text) {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')' && --depth === 0) return i;
+  }
+  return -1;
 }
 
 /** A project struct's fields as [name, type] pairs, or null when no project file declares a struct of that name. */
@@ -4702,7 +4959,7 @@ function fieldNameProblem(item, name, ignore = null) {
 function renderStruct(main, buffer, item) {
   const fields = edits.structFields(item);
   const ordinal = state.open.ordinal;
-  const others = (item.members || []).map((member, memberIndex) => ({ member, memberIndex })).filter(({ member }) => !fields.includes(member));
+  const others = (item.members || []).map((member, memberIndex) => ({ member, memberIndex })).filter(({ member }) => !fields.includes(member) && !member.operator);
   const title = state.editing === 'struct-name'
     ? inlineInput({ key: 'struct-name', value: item.name, label: 'Struct name', onCommit: name => renameType(buffer, item, name) })
     : h('h1', { title: 'Click to rename', onclick: () => startEditing('struct-name') }, 'Struct: ', item.name);
@@ -4725,6 +4982,7 @@ function renderStruct(main, buffer, item) {
   main.append(h('p', { class: 'muted enum-note' },
     `Code makes a ${item.name} with {${example}}, giving every field, and reads one as value.${fields[0]?.name ?? 'Field'}. `
     + `Renaming a field changes it everywhere it is used, in every file. Adding or deleting one also changes each {…} that makes a ${item.name}.`));
+  renderOperators(main, buffer, item);
 
   if (!others.length) return;
   main.append(h('section', { class: 'card' },
@@ -4753,7 +5011,7 @@ function recordValues(item) {
 function renderRecord(main, buffer, item, problems) {
   const values = recordValues(item);
   const ordinal = state.open.ordinal;
-  const others = (item.members || []).map((member, memberIndex) => ({ member, memberIndex })).filter(({ member }) => !member.recordField);
+  const others = (item.members || []).map((member, memberIndex) => ({ member, memberIndex })).filter(({ member }) => !member.recordField && !member.operator);
   const title = state.editing === 'record-name'
     ? inlineInput({ key: 'record-name', value: item.name, label: 'Record name', onCommit: name => renameType(buffer, item, name) })
     : h('h1', { title: 'Click to rename', onclick: () => startEditing('record-name') }, 'Record: ', item.name);
@@ -4792,6 +5050,7 @@ function renderRecord(main, buffer, item, problems) {
   main.append(h('p', { class: 'muted enum-note' },
     `Code makes a ${item.name} with new ${item.name}(${values.map(value => '…').join(', ')}), its values in order, and a changed copy with `
     + `copy = value with { ${first} = … }. Its values can't be assigned one by one, and == compares every value. Renaming a value changes it everywhere it is used.`));
+  renderOperators(main, buffer, item);
 
   if (!others.length) return;
   main.append(h('section', { class: 'card' },
@@ -4833,6 +5092,206 @@ async function addRecordValue(buffer, item) {
   const code = `${recordValues(fresh).length ? ', ' : ''}${answer.type.trim()} ${answer.name.trim()} = ${answer.value.trim()}`;
   await applyText(buffer, edits.applyEdits(buffer.text, [[at, at, code]]));
   toast(`Added ${item.name}.${answer.name.trim()}.`);
+}
+
+// ~ Operators ~
+// A struct or record can give operators (OperatorOverloads.cs): "public Vec2 operator +(Vec2 left, Vec2 right): {X:
+// left.X + right.X, Y: left.Y + right.Y};" makes spot + step work on two Vec2 values, compiled as if written field by
+// field. One value is the struct; the other can be anything, on either side (2 * spot). +=, -= and the others use the
+// operator, and != is the opposite of == when only == is given.
+
+/** The operators "+ Add operator" offers: [choice, label]. -value and !value take one value. */
+const OPERATOR_CHOICES = [
+  ['+', '+ (add)'], ['-', '- (subtract)'], ['*', '* (multiply)'], ['/', '/ (divide)'], ['%', '% (remainder)'], ['^', '^ (raise to a power)'],
+  ['==', '== (the same)'], ['!=', '!= (not the same)'], ['<', '< (less than)'], ['<=', '<= (at most)'], ['>', '> (more than)'], ['>=', '>= (at least)'],
+  ['-value', '-value (the negative)'], ['!value', '!value (not)'],
+];
+const OPERATOR_MATH = new Set(['+', '-', '*', '/', '%', '^']);
+const OPERATOR_COMPARE = new Set(['==', '!=', '<', '<=', '>', '>=']);
+
+/** What the picker and other pages need of an operator: { op, params (types), ret, value (a value after :), block }. */
+function operatorInfo(member) {
+  return { op: member.name, params: (member.params || []).map(parameter => parameter.type ?? null), ret: member.ret ?? null,
+    value: member.macroValue ?? null, block: !!member.body };
+}
+
+/** How code uses an operator: "Vec2 + Vec2", "-Vec2". */
+function operatorShape(member) {
+  const types = (member.params || []).map(parameter => typeName(parameter.type) || '?');
+  return types.length === 1 ? member.name + types[0] : `${types[0] ?? '?'} ${member.name} ${types[1] ?? '?'}`;
+}
+
+/** The OPERATORS card of a struct's or record's page: each operator, what it gives and its value, and "+ Add operator". */
+function renderOperators(main, buffer, item) {
+  const ordinal = state.open.ordinal;
+  const operators = (item.members || []).map((member, memberIndex) => ({ member, memberIndex })).filter(({ member }) => member.operator);
+  main.append(h('section', { class: 'card operators' },
+    h('div', { class: 'card-head' }, `OPERATORS (${operators.length})`, span('card-note', 'Gives · value')),
+    operators.length ? h('ul', { class: 'rows enum-rows class-rows' }, operators.map(({ member, memberIndex }, i) => operatorRow(buffer, item, member, i, () => select({ list: 'advanced', ordinal, member: memberIndex }))))
+      : h('p', { class: 'empty-note' }, `No operators yet: with +, code could add two ${item.name} values as it adds numbers, a + b.`),
+    h('button', { type: 'button', class: 'add-row', onclick: () => addOperator(buffer, item) }, '+ Add operator')));
+  if (!operators.length) return;
+  const first = operators[0].member;
+  const use = (first.params || []).length === 1 ? `${first.name}a` : `a ${first.name} b`;
+  main.append(h('p', { class: 'muted enum-note' },
+    `Code uses an operator as it uses one for numbers: ${use}, with ${article(item.name)} for a, runs ${item.name}'s own ${first.name}. `
+    + 'A value after : is worked out where it is used, as if written there; an operator with actions runs them each time, so it can\'t be used in a condition. '
+    + '+=, -= and the others use the operator, and != is the opposite of == when only == is given.'));
+}
+
+function operatorRow(buffer, item, member, i, open) {
+  const key = 'o' + i;
+  const editing = state.editing === 'operator-value:' + i;
+  const shape = operatorShape(member);
+  const value = member.body
+    ? h('button', { type: 'button', class: 'link', onclick: event => { event.stopPropagation(); open(); } }, 'actions')
+    : editing
+      ? inlineInput({ key: 'operator-value:' + i, value: member.macroValueR ? buffer.index.slice(member.macroValueR) : '', label: 'Value',
+          onCommit: text => setOperatorValue(buffer, member, text) })
+      : member.macroValue ? h('span', { class: 'w-code', ondblclick: () => member.macroValueR && startEditing('operator-value:' + i) }, member.macroValue)
+      : span('w-missing', 'no value');
+  const types = (member.params || []).map(parameter => span('w-type', typeName(parameter.type) || '?'));
+  return h('li', { class: ['row', state.activeRow === key && 'active'].filter(Boolean).join(' '), onclick: () => activate(key, null) },
+    span('number', String(i + 1)),
+    h('div', { class: 'enum-cells' },
+      h('span', { class: 'enum-name operator-shape', title: `${shape}: ${item.name}'s operator ${member.name}` }, member.doc ? span('comment', member.doc) : null,
+        types.length === 1 ? [span('w-op', member.name), types[0]] : [types[0], span('w-op', ` ${member.name} `), types[1]]),
+      h('span', { class: 'member-type' }, member.ret ? span('w-type', typeName(member.ret)) : span('w-missing', 'nothing')),
+      h('span', { class: 'member-value' }, value)),
+    h('span', { class: 'tools' },
+      member.body ? rowTool('Open', open) : rowTool('Edit', () => startEditing('operator-value:' + i), { disabled: !member.macroValueR }),
+      rowTool('Uses', () => showUses(buffer, member.nameR, shape)),
+      rowTool('Delete', () => deleteOperator(buffer, item, member), { class: 'danger' })));
+}
+
+/** A first value for a new operator, made field by field: {X: left.X + right.X, Y: left.Y + right.Y} for +,
+ * left.X == right.X && left.Y == right.Y for ==. An order (<) compares the first field. */
+function operatorValue(item, op, leftType, rightType, gives) {
+  const fields = (item.record ? recordValues(item) : edits.structFields(item)).map(field => field.name);
+  const own = type => type === item.name;
+  const make = parts => item.record ? `new ${item.name}(${parts.join(', ')})` : `{${fields.map((field, i) => `${field}: ${parts[i]}`).join(', ')}}`;
+  if (op === '-value') return own(gives) ? make(fields.map(field => `-value.${field}`)) : `-value.${fields[0]}`;
+  if (op === '!value') return fields.map(field => `!value.${field}`).join(' && ');
+  const pair = field => [own(leftType) ? `left.${field}` : 'left', own(rightType) ? `right.${field}` : 'right'];
+  if (op === '==') return fields.map(field => pair(field).join(' == ')).join(' && ');
+  if (op === '!=') return fields.map(field => pair(field).join(' != ')).join(' || ');
+  if (OPERATOR_MATH.has(op) && own(gives)) return make(fields.map(field => pair(field).join(` ${op} `)));
+  return pair(fields[0]).join(` ${op} `);
+}
+
+/** "+ Add operator": which operator, the types of its values and what it gives; the editor writes a first value. */
+async function addOperator(buffer, item) {
+  const kind = item.record ? 'record' : 'struct';
+  if (!(item.record ? recordValues(item) : edits.structFields(item)).length) {
+    toast(`Give ${item.name} a ${item.record ? 'value' : 'field'} first: an operator works on them.`, 6000);
+    return;
+  }
+  const usual = op => OPERATOR_COMPARE.has(op) || op === '!value' ? 'Boolean' : item.name;
+  let givesTyped = false;
+  const symbolOf = op => op === '-value' ? '-' : op === '!value' ? '!' : op;
+  const answer = await askFields({
+    title: `Add an operator to ${item.name}`,
+    message: `Code then uses it as it uses the operator for numbers: with +, a + b adds two ${item.name} values. `
+      + `The editor writes a first value for it, ${kind === 'record' ? 'value by value' : 'field by field'}: change it in the code if it should do something else.`,
+    okLabel: 'Add operator',
+    fields: [
+      { key: 'op', label: 'Operator', value: '+', choices: OPERATOR_CHOICES },
+      { key: 'left', label: 'Left value', value: item.name, list: typeChoices(buffer) },
+      { key: 'right', label: 'Right value', value: item.name, list: typeChoices(buffer) },
+      { key: 'gives', label: 'Gives', value: item.name, list: typeChoices(buffer) },
+    ],
+    onInput: (key, inputs) => {
+      const one = inputs.op.value.endsWith('value');
+      inputs.right.closest('label').hidden = one;
+      inputs.left.closest('label').querySelector('.ask-label').textContent = one ? 'Value' : 'Left value';
+      if (key === 'gives') givesTyped = true;
+      else if (key === 'op' && !givesTyped) inputs.gives.value = usual(inputs.op.value);
+    },
+    check: ({ op, left, right, gives }) => {
+      const one = op.endsWith('value');
+      const types = one ? [left.trim()] : [left.trim(), right.trim()];
+      if (types.some(type => !type) || !gives.trim()) return `Give each value a type, and what it gives, such as Number or ${item.name}.`;
+      const wrong = [...types, gives.trim()].find(type => typeProblem(type));
+      if (wrong !== undefined) return `${wrong} is not a type: a type is a name such as Number, Vector or ${item.name}.`;
+      if (!types.includes(item.name)) return one ? `The value must be a ${item.name}: an operator works on the ${kind} it is in.`
+        : `One of the values must be a ${item.name}: an operator works on the ${kind} it is in.`;
+      const symbol = symbolOf(op);
+      const same = edits.typeOperators(item).find(member => member.name === symbol && (member.params || []).length === types.length
+        && member.params.every((parameter, i) => parameter.type === types[i]));
+      if (same) return `${item.name} already has ${operatorShape(same)}.`;
+      return null;
+    },
+  });
+  if (!answer) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const fresh = outlineOf(buffer).advanced.find(other => other.k === 'class' && other.name === item.name) ?? item;
+  const one = answer.op.endsWith('value');
+  const symbol = symbolOf(answer.op);
+  const left = answer.left.trim(), right = answer.right.trim(), gives = answer.gives.trim();
+  const parameters = one ? `${left} value` : `${left} left, ${right} right`;
+  const code = `public ${gives} operator ${symbol}(${parameters}): ${operatorValue(fresh, answer.op, left, right, gives)};`;
+  const text = edits.typeAddOperator(buffer.index, fresh, code);
+  if (!text) { toast(`Could not find where the members of ${item.name} go. Add the operator in the Code view.`, 6000); return; }
+  await applyText(buffer, text);
+  const shape = one ? `${symbol}${left}` : `${left} ${symbol} ${right}`;
+  toast(`Added ${shape}. Its value is ${kind === 'record' ? 'value by value' : 'field by field'}: change it on this page or in the code.`, 6000);
+}
+
+/** A new value for an operator with a value after :. */
+async function setOperatorValue(buffer, member, text) {
+  text = text.trim().replace(/;\s*$/, '');
+  if (!member.macroValueR || text === buffer.index.slice(member.macroValueR)) { render(); return; }
+  if (!text) { toast('An operator needs a value: what it gives.', 6000); render(); return; }
+  await applyText(buffer, edits.replaceRange(buffer.index, member.macroValueR, text));
+}
+
+async function deleteOperator(buffer, item, member) {
+  const shape = operatorShape(member);
+  const before = buffer.text;
+  const result = await findUses(buffer, member.nameR, shape);
+  if (!(await confirmDelete(`Delete ${shape}?`, result, usesOnly(result)))) { render(); return; }
+  if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
+  state.activeRow = null;
+  await applyText(buffer, edits.deleteMember(buffer.index, member));
+  toast(`Deleted ${shape} from ${item.name}. Undo brings it back.`);
+}
+
+/**
+ * The picker's Operators group, for variables of structs with operators: "Global.spot += …" (an action) changes spot
+ * with Vec2's +, and "Global.spot == …" (a condition) compares with its ==. A struct's operators take the struct on
+ * the left here; the value on the right starts as the type's starting value.
+ */
+function operatorEntries(mode, nodeContext, { playerVariables = true } = {}) {
+  const known = nodeContext.symbols;
+  const locals = nodeContext.locals ?? new Set();
+  const entries = [];
+  const variables = [...(nodeContext.localTypes || [])].map(([name, type]) => ({ name, type, shown: name }));
+  for (const [name, type] of known.globalTypes) if (!locals.has(name)) variables.push({ name, type, shown: 'Global.' + name });
+  if (playerVariables) for (const [name, type] of known.playerTypes) if (!locals.has(name)) variables.push({ name, type, shown: 'Event Player.' + name });
+  for (const variable of variables) {
+    for (const operator of known.structOperators?.get(variable.type) || []) {
+      const [left, right] = operator.params;
+      if (operator.params.length !== 2 || left !== variable.type) continue;
+      const how = `${variable.type}'s operator ${operator.op}${operator.value ? ` (${operator.value})` : ''}`;
+      if (mode === 'action' && OPERATOR_MATH.has(operator.op) && operator.ret === variable.type) {
+        entries.push({
+          name: `${variable.shown} ${operator.op}= ${typeName(right)}`,
+          doc: `Sets ${variable.shown} to ${variable.shown} ${operator.op} ${article(typeName(right))}, with ${how}. Change the ${typeName(right)} it is given.`,
+          code: `${variable.name} ${operator.op}= ${startingValue(right ?? '')}`,
+          editAfter: true,
+        });
+      }
+      if (mode === 'condition' && OPERATOR_COMPARE.has(operator.op) && !operator.block) {
+        entries.push({
+          name: `${variable.shown} ${operator.op} ${typeName(right)}`,
+          doc: `Compares ${variable.shown} with ${article(typeName(right))}, with ${how}. Change the ${typeName(right)} it is compared with.`,
+          code: `${variable.name} ${operator.op} ${startingValue(right ?? '')}`,
+          editAfter: true,
+        });
+      }
+    }
+  }
+  return entries.length ? [{ title: 'Operators', entries }] : [];
 }
 
 function structFieldRow(buffer, item, field, i, count) {

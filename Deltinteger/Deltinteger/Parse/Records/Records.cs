@@ -35,11 +35,12 @@ class WithAction : IExpression
     {
         var source = parseInfo.ClearExpectations().GetExpression(scope, context.Source);
         var type = source.Type();
-        if (type is StructInstance structType)
+        if (type is StructInstance structType and not Tuples.TupleType)
             _copy = new StructDeclarationExpression(parseInfo.SetExpectType(structType), scope, context.Changes, source, context.Source.Range);
         else
         {
-            if (type is not null && !CodeTypeHelpers.IsUnknown(type))
+            // A variable that doesn't exist has its error already.
+            if (type is not null && !CodeTypeHelpers.IsUnknown(type) && !MissingVariable.Is(source))
                 parseInfo.Error($"Only a struct or a record can be copied with 'with': {type.GetName()} is neither", context.WithToken);
             _copy = source;
         }
@@ -72,7 +73,7 @@ static class RecordValues
     }
 
     /// <summary>== and != on a record: every field the same (fields that are structs, field by field), or any not.</summary>
-    public static ITypeOperation[] Equality(DefinedStructInstance record, CodeType boolean) => [
+    public static ITypeOperation[] Equality(StructInstance record, CodeType boolean) => [
         new TypeOperation(TypeOperator.Equal, record, boolean, (left, right) => Compare(left, right, Operator.Equal)),
         new TypeOperation(TypeOperator.NotEqual, record, boolean, (left, right) => Compare(left, right, Operator.NotEqual))
     ];

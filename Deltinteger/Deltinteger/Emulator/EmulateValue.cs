@@ -293,7 +293,11 @@ public abstract record EmulateValue
                 ("Array Slice", 3) => evalAll(values => ArraySlice(values[0], values[1].AsNumber(), values[2].AsNumber())),
                 ("Filtered Array", 2) => EvaluateFilter(p[0], p[1], state),
                 ("Mapped Array", 2) => EvaluateMap(p[0], p[1], state),
-                ("Current Array Value", _) => state.CurrentArrayValue ?? Default,
+                ("Sorted Array", 2) => EvaluateSorted(p[0], p[1], state),
+                ("Is True For Any", 2) => EvaluateMap(p[0], p[1], state).MapValue(results => From(results.Spread().Any(result => result.AsBoolean()))),
+                ("Is True For All", 2) => EvaluateMap(p[0], p[1], state).MapValue(results => From(results.Spread().All(result => result.AsBoolean()))),
+                // The workshop calls it Current Array Element.
+                ("Current Array Value" or "Current Array Element", _) => state.CurrentArrayValue ?? Default,
                 ("Current Array Index", _) => state.CurrentArrayIndex ?? Default,
                 ("String" or "Custom String", _) => EvaluateString(element, state),
                 ("Vector", 3) => eval(p[0]).And(eval(p[1])).And(eval(p[2])).MapValue(xy_z => From(xy_z.a.a, xy_z.a.b, xy_z.b)),
@@ -309,6 +313,12 @@ public abstract record EmulateValue
                 ("Random Real", 2) => arithmetic((min, max) => state.Script is null ? min : min.AsNumber() + state.Script.Random.NextDouble() * (max.AsNumber() - min.AsNumber())),
                 ("Total Time Elapsed", _) => From(state.Script?.Seconds ?? 0),
                 ("Null", _) => Default, // Do we need a dedicated null value? probably not
+                // Entities (EmulateEntities): what a create action made, whether it is still there, and a dummy bot's
+                // team and slot.
+                (var lastValue, 0) when EmulateEntities.IsLastValue(lastValue) => From(state.Entities.Last(lastValue)),
+                ("Entity Exists", 1) => one(value => state.PlayerList.GetPlayerInformationFromValue(value) is not null || state.Entities.Exists(value)),
+                ("Team Of", 1) => Team("All Teams"),
+                ("Slot Of", 1) => one(value => value.AsNumber()),
                 ("Team", 1) => evalEnumMember(0).MapValue(t => Team(t)),
                 // A lobby setting is its default (the value at 2) until the host changes it.
                 ("Workshop Setting Integer" or "Workshop Setting Real", 6) => eval(p[2]),
@@ -363,6 +373,20 @@ public abstract record EmulateValue
                             newArray.Add(array[i]);
                     },
                     () => From(newArray));
+            });
+    }
+
+    /// <summary>Sorted Array: the values from the lowest rank to the highest; equal ranks keep their order.</summary>
+    static Result<EmulateValue, string> EvaluateSorted(IWorkshopTree array, IWorkshopTree rank, EmulateState state)
+    {
+        return EvaluateArrayOperation(
+            state, array, rank,
+            array =>
+            {
+                var ranks = new double[array.Length];
+                return (
+                    (value, i) => ranks[i] = value.AsNumber(),
+                    () => From(array.Select((value, i) => (value, i)).OrderBy(pair => ranks[pair.i]).ThenBy(pair => pair.i).Select(pair => pair.value).ToArray()));
             });
     }
 

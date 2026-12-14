@@ -8,6 +8,8 @@ namespace Deltin.Deltinteger.Parse
         UnaryTypeOperator Operator { get; }
         CodeType ReturnType { get; }
         IWorkshopTree Resolve(ActionSet actionSet, IExpression value);
+        /// <summary>Checks a use of the operation: a struct's operator is a call (OperatorOverloads.cs).</summary>
+        void Validate(ParseInfo parseInfo, Compiler.DocRange range, IExpression value) { }
     }
 
     public class UnaryTypeOperation : IUnaryTypeOperation

@@ -148,6 +148,40 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public bool Valid => Type.Valid;
     }
 
+    /// <summary>A tuple type: <c>(Number, Vector)</c>, or with names, <c>(Number health, Vector at)</c> (Tuples.cs).</summary>
+    public class TupleTypeContext : Node, IParseType
+    {
+        public List<TupleTypeElement> Elements { get; }
+        public int ArrayCount { get; }
+        public Token Right { get; }
+
+        public TupleTypeContext(List<TupleTypeElement> elements, Token right, int arrayCount)
+        {
+            Elements = elements;
+            Right = right;
+            ArrayCount = arrayCount;
+        }
+
+        public bool LookaheadValid => Right && Elements.All(element => element.Type.LookaheadValid);
+        public bool IsVoid => false;
+        public bool DefinitelyType => true;
+        public bool Valid => Right;
+        Token IParseType.GenericToken => null;
+    }
+
+    /// <summary>One value of a tuple type: its type and, if it has one, its name.</summary>
+    public class TupleTypeElement : Node
+    {
+        public IParseType Type { get; }
+        public Token Name { get; }
+
+        public TupleTypeElement(IParseType type, Token name)
+        {
+            Type = type;
+            Name = name;
+        }
+    }
+
     public class PipeTypeContext : Node, IParseType
     {
         public IParseType Left { get; }
@@ -225,6 +259,8 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public Token Single { get; }
         public List<IDeclaration> Declarations { get; } = new List<IDeclaration>();
         public List<ConstructorContext> Constructors { get; } = new List<ConstructorContext>();
+        /// <summary>Its destructors (Destructors.cs): one at most, which the compiler checks.</summary>
+        public List<DestructorContext> Destructors { get; } = new List<DestructorContext>();
         public MetaComment Doc { get; }
         /// <summary>A record's own syntax (<c>record Stats(Number Hp, Number Speed);</c>), or null. A record is a
         /// struct (DeclaringToken is a 'struct' token made for it) whose first declarations are its values' fields.</summary>
@@ -321,6 +357,10 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         /// <summary>The ';' that ends a method without a body (an abstract method), or null. Block and MacroValue are
         /// then both null.</summary>
         public Token Semicolon { get; init; }
+
+        /// <summary>An operator (OperatorOverloads.cs): the word 'operator' in <c>Vec2 operator +(Vec2 left, Vec2 right): ...</c>,
+        /// or null. Identifier is then the operator itself, the '+'.</summary>
+        public Token OperatorWord { get; init; }
 
         public FunctionContext(AttributeTokens attributes, IParseType type, Token identifier, List<TypeArgContext> typeArgs, List<VariableDeclaration> parameters, Block block, Token globalvar, Token playervar, FunctionSubroutineSyntax subroutine, MetaComment metaComment)
         {
@@ -533,6 +573,8 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public List<VariableDeclaration> Parameters { get; }
         public Token SubroutineName { get; }
         public Block Block { get; }
+        /// <summary>The '#' comment written before it, if any: its documentation.</summary>
+        public MetaComment Doc { get; init; }
 
         public ConstructorContext(AttributeTokens attributes, Token constructorToken, List<VariableDeclaration> parameters, Token subroutineName, Block block)
         {
@@ -542,6 +584,22 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
             SubroutineName = subroutineName;
             Block = block;
         }
+    }
+
+    /// <summary>
+    /// A class's destructor (Destructors.cs): <c>destructor() { ... }</c>, maybe with a subroutine name like a
+    /// constructor's. 'delete' runs it. 'destructor' is a word, not a keyword: followed by '(' in a class only.
+    /// The parser reads modifiers and parameters so it can say a destructor takes neither.
+    /// </summary>
+    public class DestructorContext(AttributeTokens attributes, Token destructorToken, List<VariableDeclaration> parameters, Token subroutineName, Block block)
+    {
+        public AttributeTokens Attributes { get; } = attributes;
+        public Token DestructorToken { get; } = destructorToken;
+        public List<VariableDeclaration> Parameters { get; } = parameters;
+        public Token SubroutineName { get; } = subroutineName;
+        public Block Block { get; } = block;
+        /// <summary>The '#' comment written before it, if any.</summary>
+        public MetaComment Doc { get; init; }
     }
 
     public class AttributeTokens
@@ -564,6 +622,9 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public Token Sealed { get; set; }
         public Token Readonly { get; set; }
         public Token Const { get; set; }
+        /// <summary>'owned' on a field (Destructors.cs): the entity it holds is destroyed when its object is deleted.
+        /// A word like 'readonly'.</summary>
+        public Token Owned { get; set; }
         /// <summary>'this' before a function's first parameter: an extension method, called on that value as in
         /// EventPlayer().Heal(50) (ExtensionMethods.cs). Read only in parameter lists, where 'this' starts no expression.</summary>
         public Token This { get; set; }
@@ -868,6 +929,34 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         }
     }
 
+    /// <summary>A tuple value: <c>(5, EventPlayer())</c>, or with names, <c>(health: 5, at: EventPlayer())</c> (Tuples.cs).</summary>
+    public class TupleExpression : Node, IParseExpression
+    {
+        public List<TupleValueSyntax> Values { get; }
+        public Token Left { get; }
+        public Token Right { get; }
+
+        public TupleExpression(List<TupleValueSyntax> values, Token left, Token right)
+        {
+            Values = values;
+            Left = left;
+            Right = right;
+        }
+    }
+
+    /// <summary>One value of a tuple value, maybe with a name: <c>health: 5</c>.</summary>
+    public class TupleValueSyntax : Node
+    {
+        public Token Name { get; }
+        public IParseExpression Value { get; }
+
+        public TupleValueSyntax(Token name, IParseExpression value)
+        {
+            Name = name;
+            Value = value;
+        }
+    }
+
     public class TypeCast : Node, IParseExpression
     {
         public IParseType Type { get; }
@@ -1025,6 +1114,66 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public override string ToString() => VariableExpression.ToString() + " " + AssignmentToken.Text + " " + Value.ToString();
     }
 
+    /// <summary>A tuple taken apart into variables (Destructuring.cs): <c>(x, y) = (y, x);</c>,
+    /// <c>(Number health, Vector at) = Find();</c>, <c>define (health, at) = Find();</c>.</summary>
+    public class Destructuring : Node, IParseStatement
+    {
+        /// <summary>'define' before the parentheses: every name in them is a new variable, its type the value's.</summary>
+        public Token Define { get; }
+        public DestructuringPattern Pattern { get; }
+        public Token AssignmentToken { get; }
+        public IParseExpression Value { get; }
+        public MetaComment Comment { get; set; }
+
+        public Destructuring(Token define, DestructuringPattern pattern, Token assignmentToken, IParseExpression value)
+        {
+            Define = define;
+            Pattern = pattern;
+            AssignmentToken = assignmentToken;
+            Value = value;
+        }
+    }
+
+    /// <summary>The parentheses a tuple is taken apart into: where each of its values goes.</summary>
+    public class DestructuringPattern : Node
+    {
+        public Token Left { get; }
+        public List<DestructuringElement> Elements { get; }
+        public Token Right { get; }
+
+        public DestructuringPattern(Token left, List<DestructuringElement> elements, Token right)
+        {
+            Left = left;
+            Elements = elements;
+            Right = right;
+        }
+    }
+
+    /// <summary>Where one value of a tuple goes: a new variable (<c>Number health</c>, or a name after 'define ('),
+    /// a variable that exists (<c>x</c>, <c>zombie.hp</c>, <c>list[i]</c>), <c>_</c> to skip it (<c>Number _</c> checks its
+    /// type), or parentheses taking it apart in turn.</summary>
+    public class DestructuringElement : Node
+    {
+        /// <summary>A new variable's type, or a skipped value's; null for a name after 'define ('.</summary>
+        public IParseType Type { get; }
+        /// <summary>A new variable's name, or '_'.</summary>
+        public Token Name { get; }
+        /// <summary>A variable that exists.</summary>
+        public IParseExpression Expression { get; }
+        public DestructuringPattern Nested { get; }
+
+        public DestructuringElement(IParseType type, Token name, IParseExpression expression, DestructuringPattern nested)
+        {
+            Type = type;
+            Name = name;
+            Expression = expression;
+            Nested = nested;
+        }
+
+        /// <summary>'_' or 'Number _': the value is skipped.</summary>
+        public bool IsSkip => Name?.Text == "_";
+    }
+
     public class Return : Node, IParseStatement
     {
         public Token Token { get; }
@@ -1171,6 +1320,10 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public IParseStatement Statement { get; }
         public MetaComment Comment { get; set; }
         public Token Extended { get; set; }
+        /// <summary>Each value taken apart in place of a variable: foreach ((Number id, Vector at) in pairs) (Destructuring.cs).</summary>
+        public DestructuringPattern Pattern { get; set; }
+        /// <summary>'define' before the pattern: foreach (define (id, at) in pairs).</summary>
+        public Token PatternDefine { get; set; }
 
         public Foreach(IParseType type, Token identifier, IParseExpression expression, IParseStatement statement, Token extended)
         {

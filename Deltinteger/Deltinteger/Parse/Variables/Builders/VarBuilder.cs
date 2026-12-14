@@ -124,6 +124,8 @@ namespace Deltin.Deltinteger.Parse
         protected virtual bool AllowsReadonly => false;
         /// <summary>Whether a const is one for the type (in a class or a struct).</summary>
         protected virtual bool ConstIsStatic => false;
+        /// <summary>Whether the variable can be owned (Destructors.cs): an object's field.</summary>
+        protected virtual bool AllowsOwned => false;
 
         /// <summary>
         /// Class modifiers (ClassModifiers.cs): abstract and sealed are for classes and methods; const and readonly where
@@ -134,6 +136,8 @@ namespace Deltin.Deltinteger.Parse
             RejectAttributes(new AttributeComponentIdentifier(AttributeType.Abstract, AttributeType.Sealed));
             if (!AllowsReadonly)
                 RejectAttributes(new ComponentIdentifier<ReadonlyComponent>());
+            if (!AllowsOwned)
+                RejectAttributes(new ComponentIdentifier<OwnedComponent>());
             if (!ComponentCollection.TryGetComponent(out ConstComponent constant))
                 return;
             if (!AllowsConst)

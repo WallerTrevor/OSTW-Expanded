@@ -166,8 +166,12 @@ class PropertyAssignment
             };
             var propertyType = resolve.SetVariable.Type();
             combine = propertyType.Operations.GetOperation(typeOperator, value.Type());
+            // Both structs having one for the two is said by the += itself (SetVariable.cs), as for a variable.
+            combine = OperatorOverloads.WithRight(null, combine, propertyType, typeOperator, value.Type(), operatorRange);
             if (combine is null)
                 parseInfo.Error($"The property '{property.Name}' ({propertyType.GetNameOrAny()}) can't be combined with a {value.Type().GetNameOrAny()} by this operator", operatorRange);
+            // A struct's operator (OperatorOverloads.cs) is checked as the variable's is, by the += itself (SetVariable.cs):
+            // what it uses, and that what it gives fits.
         }
 
         // The set is called here: for recursion checks, and for what it uses (Event Player, actions...).

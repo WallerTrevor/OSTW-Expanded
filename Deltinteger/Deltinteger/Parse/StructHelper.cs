@@ -28,6 +28,10 @@ namespace Deltin.Deltinteger.Parse
 
         public static IWorkshopTree ValueInArray(IWorkshopTree array, IWorkshopTree index)
         {
+            // A filtered or sorted struct array: the index picks one of its indexes.
+            if (array is IndexedStructArray indexed)
+                return new ValueInStructArray(indexed.StructArray, Element.ValueInArray(indexed.IndexedArray, index));
+
             if (array is IStructValue structArray)
                 return new ValueInStructArray(structArray, index);
 
@@ -60,6 +64,9 @@ namespace Deltin.Deltinteger.Parse
 
         public static IStructValue ExtractStructValue(IWorkshopTree value)
         {
+            // A filtered or sorted struct array, whole.
+            if (value is IndexedStructArray indexed) return indexed.Whole();
+
             // Struct value.
             if (value is IStructValue structValue) return structValue;
 
@@ -146,7 +153,7 @@ namespace Deltin.Deltinteger.Parse
                 var top = path.FirstOrDefault();
 
                 // Find variable matching name.
-                var matchingVariable = structInstance.Variables.FirstOrDefault(v => v.Name == top);
+                var matchingVariable = structInstance.VariableFromKey(top);
                 if (matchingVariable == null)
                     return null;
 

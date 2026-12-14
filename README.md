@@ -723,6 +723,265 @@ In the visual editor:
 </details>
 
 <details>
+<summary><b>Destructors and owned fields</b></summary>
+
+A class can say what deleting one of its objects does. Its `destructor` runs actions, and each `owned` field's effect, text or other entity is destroyed, so a deleted object leaves nothing behind in the game:
+
+```
+globalvar Number zonesLeft;
+globalvar Zone[] zones;
+
+class Zone
+{
+    public Vector center;
+    public Number size;
+    protected owned Any ring;
+    protected owned Any label;
+
+    public constructor(Vector center, Number size)
+    {
+        this.center = center;
+        this.size = size;
+        ring = CreateEffect(AllPlayers(), Effect.Ring, Color.Red, center, size);
+        label = CreateInWorldText(AllPlayers(), "Zone", center + Up() * 2);
+        zonesLeft += 1;
+    }
+
+    # Runs when a Zone, or a BossZone, is deleted, while its fields can still be read.
+    destructor()
+    {
+        zonesLeft -= 1;
+        PlayEffect(AllPlayers(), PlayEffect.RingExplosion, Color.Red, center, size);
+    }
+}
+
+class BossZone : Zone
+{
+    owned Any icon;
+
+    public constructor(Vector center)
+    {
+        this.center = center;
+        size = 10;
+        ring = CreateEffect(AllPlayers(), Effect.Ring, Color.Purple, center, size);
+        label = CreateInWorldText(AllPlayers(), "Boss zone", center + Up() * 2);
+        icon = CreateIcon(AllPlayers(), center + Up() * 3, Icon.Skull);
+        zonesLeft += 1;
+    }
+
+    destructor() "Boss zone cleanup"
+    {
+        BigMessage(AllPlayers(), "The boss zone is gone");
+    }
+}
+
+rule: "Make zones"
+{
+    zones = [new Zone(Vector(0, 0, 0), 5), new BossZone(Vector(20, 0, 0))];
+}
+
+rule: "Remove the first zone" Event.OngoingPlayer
+if (IsButtonHeld(EventPlayer(), Button.Interact))
+if (CountOf(zones) > 0)
+{
+    delete zones[0];
+    ModifyVariable(zones, Operation.RemoveFromArrayByIndex, 0);
+}
+```
+
+- **What `delete` runs, in order:** the destructor of the object's class, then the destroy actions of its owned fields, then the same for the class it extends, and so on up. Then the object is deleted as before. Deleting a BossZone runs its destructor, then Destroy Icon, then Zone's destructor, Destroy Effect and Destroy In-World Text. The destructor runs while the object's fields can still be read (`center`, `size`).
+- **Through a base class, an interface or `Any`:** delete runs the cleanup of the object's own class. When the classes the value can be have different cleanups, the delete checks the object's class first: an If when one cleanup covers some of them, a switch for several. An abstract class's destructor runs for the classes that extend it. A class with no destructor and no owned fields deletes exactly as before, and so does a class whose destructor is empty.
+- **What an owned field can hold:** what these actions give back, destroyed with the matching action:
+  - Create Effect, Create Beam Effect and Create Projectile Effect: Destroy Effect;
+  - Create Icon, Create HUD Text, Create In-World Text, Create Progress Bar HUD Text and Create Progress Bar In-World Text: their Destroy actions;
+  - Start Damage Over Time, Start Heal Over Time, Start Damage Modification, Start Healing Modification and Start Assist: their Stop actions;
+  - Add Health Pool To Player: Remove Health Pool From Player;
+  - Create Dummy Bot: Destroy Dummy Bot, only if the bot still exists, so it never removes another bot in that slot.
+- **Setting an owned field:** set it with `=` and the create action itself (`ring = CreateEffect(...)`), in a constructor, a method or its starting value, or with `null`. Anything else is an error, and so are `+=` and `++`, and so is a create action of another kind. The compiler learns what the field holds from the create action, so a helper function that gives back an entity can't set it. A field that no create action sets gets a warning. If code destroys an owned entity itself, it should set the field to `null` afterwards, so delete doesn't destroy it again.
+- **Where they go:** `owned` goes on a class's fields, not on a static field, a const, a macro, a property, an array, a struct's field or a global variable. A class has one destructor, with no parameters or modifiers, and a `#` comment before it shows when hovering over it. Structs and records have no destructor, as nothing deletes a value, and nor does an interface (the classes that implement it have theirs).
+- **Cost:** a destructor compiles inline at each delete, or, with a subroutine name (`destructor() "Boss zone cleanup"`), as that subroutine. When a delete can be of several classes, each class's case has its whole chain, so a base class's part is repeated for each class that extends it: a subroutine name on the base destructor keeps that small. When a destructor runs and the deleted value isn't `this` or a local variable, the object is first kept in an extended variable, because the destructor could change what the value gives (`zones[0]` above). Without class generations, a delete with a cleanup also checks the object isn't deleted already, so deleting the same reference twice runs its cleanup once.
+- **Limits:** `return` ends a destructor early, and what the owned fields hold is still destroyed. A destructor can delete objects of other classes, but not one that can be of its own class (directly, through a function, or through a base class, interface or `Any` value): that is recursion, which is an error.
+- **Two fixes in OSTW's classes:** in a chain of three classes (`Tile : Square : Shape`), a field of the middle class and one of the last could share a variable, depending on which class code used first. Each class's fields now come after those of the classes it extends. And a `#` comment before a constructor was a parse error: now it documents the constructor as one does a method, shown when hovering over `new Zone(...)` and in signature help, with ``- `size`: ...`` lines for its parameters.
+
+The words are new only in these places, so old code that uses `destructor` or `owned` as a name still compiles. In the visual editor:
+
+- a class's page has a WHEN DELETED card: its destructor (Open, Delete), then a "Destroy Effect(ring)" row for each owned field, with what it holds ("holds an effect"), or a warning when no create action sets it yet;
+- "+ Add destructor" adds one and opens it; the destructor's page lists its actions and says when they run;
+- a field's kind can be owned or readonly owned. Making a field owned that code sets with something else asks first, and shows where.
+
+</details>
+
+<details>
+<summary><b>Tuples and multiple returns</b></summary>
+
+A tuple is several values as one, so a method can give back more than one. `(Vector at, Vector facing) SpawnFor(Team team)` gives back a position and a direction; `(at: v, facing: f)` or just `(v, f)` is the value it returns, and `spawn.at` reads one of them:
+
+```
+# Where a team spawns, and which way it faces.
+(Vector at, Vector facing) SpawnFor(Team team)
+{
+    if (team == Team.Team1)
+        return (at: Vector(-40, 0, 0), facing: Right());
+    return (Vector(40, 0, 0), Left());
+}
+
+# Rings to stand in: where, and how big.
+globalvar (Vector at, Number radius)[] zones = [(Vector(0, 0, 0), 5), (Vector(20, 0, 10), 8)];
+playervar (Number now, Number best) streak;
+
+rule: "Rings"
+{
+    foreach ((Vector at, Number radius) zone in zones)
+        CreateEffect(AllPlayers(), Effect.Ring, Color.Red, zone.at, zone.radius);
+}
+
+rule: "Spawn" Event.OngoingPlayer
+if (HasSpawned(EventPlayer()))
+{
+    define spawn = SpawnFor(TeamOf(EventPlayer()));
+    Teleport(EventPlayer(), spawn.at);
+    SetFacing(EventPlayer(), spawn.facing, Relative.ToWorld);
+}
+
+rule: "Elimination" Event.OnElimination
+{
+    streak.now += 1;
+    if (streak.now > streak.best)
+        streak.best = streak.now;
+}
+
+rule: "Died" Event.OnDeath
+{
+    streak.now = 0;
+}
+
+rule: "Five in a row" Event.OngoingPlayer
+if (streak == (5, 5))
+{
+    BigMessage(EventPlayer(), "Five in a row!");
+}
+```
+
+- **In the workshop:** a tuple is a variable for each value, named after it, as a struct is. `define spawn = SpawnFor(...)` is `spawn_at` and `spawn_facing`, the method gives them back in `returnValue_SpawnFor_at` and `returnValue_SpawnFor_facing`, and `zones` is two arrays, `zones_at` and `zones_radius`. `streak == (5, 5)` is `streak_now == 5 && streak_best == 5`, and `!=` is true when any value differs.
+- **Types:** two values or more, of any type: numbers, vectors, players, arrays, structs, classes, other tuples and method types (`((Number) => Number add, Number start)`). `(Number, Vector)[]` is an array of tuples. One type in parentheses is still that type, `(Number)[]`, and `(Number, Number) => Number` is still a method type. A class field can be `readonly (Number, Number) spot`, and now `readonly (Number) => Number triple` too (before, `readonly` wasn't read before a method type).
+- **Names:** they're optional. A value with no name is called by its position: `(Number, Vector) pair` has `pair.Item1` and `pair.Item2`. Values are kept by position, so a tuple fits any tuple with the same types in the same order, whatever the names: `(Number hp, Number shield) mine = Strongest();` works when Strongest gives back `(Number health, Number armor)`. A name in a tuple value that the tuple it goes into calls something else gets a warning: "The name hp isn't used: (Number health, Number armor) calls its 1st value health". Tuples and structs never fit each other, even with the same names.
+- **Where they work:** as what a method gives back (subroutines and recursive methods too), and as parameters, variables (global, player, local, class fields, `readonly` ones, default values), arrays (`Filter`, `SortedArray`, `Map`, `foreach`, `IndexOf`, `Contains`, `ModAppend`), switch expressions, `? :`, generic methods (`T` is worked out from a tuple), extension methods, interface methods and event values. `SpawnFor(team).at` reads one value of a tuple a method gives back.
+- **Errors:** a tuple of one value ("A tuple has two values or more"), two values with the same name, a `void` value, names in a method type's parameters, setting a value of a tuple a method gives back (`Strongest().health = 5`), and tuples of other types or lengths. `with` and the spread `{..value}` are for structs and records: for a tuple, write a new one.
+- **Taking a tuple apart:** `(at, facing) = SpawnFor(team);` sets a variable for each value, and `define (at, facing) = SpawnFor(team);` makes new ones. See Destructuring, below.
+- **A fix in how OSTW sets a struct:** it sets the values one by one, so a value that read one set before it got the new value. `range = (range.high, range.low)` gave both values the old high, `pair = {a: 5, b: pair.a}` gave `b` the new `a`, `stats with { Hp = stats.Speed, Speed = stats.Hp }` swapped nothing, and `pairs.ModRemoveByIndex(pairs.Length - 1)` removed the last `a` but the `b` before the last, so the arrays fell out of step. Now such a value is worked out into a variable first, which is one action more. A struct whose values don't read what is set before them compiles as before. This covers variables, array elements, class fields, player variables, appends, removes and a recursive method's parameters.
+- **Fixes in OSTW's struct arrays,** found because a tuple array is one: storing a filtered or sorted struct array (`big = pairs.Filter(...)`) kept every element, and setting an array from a filter of itself (`pairs = pairs.Filter(...)`) changed the indexes while it was being set; indexing a filtered struct array gave the unfiltered element, and indexing a struct array that isn't a variable crashed the compiler; `foreach` over a filtered struct array went through the whole array; a `Map` that gives structs after a `Filter` or sort read its structs as indexes; the length of a `Map` that gives structs counted the lambda's first value (`pairs.Map(pair => {a: pair.b + 1, b: pair.a}).Length` was `Count Of(Add(Current Array Element, 1))`), which also broke a `Filter` or `foreach` after it, and the length of a `Slice` was the whole array's; a switch expression whose values are structs crashed; and `? :` between two struct arrays gave the first one's length and values. The emulator now knows Sorted Array, Is True For Any, Is True For All and Current Array Element.
+
+In the visual editor, a tuple value reads as it is written, `Set Player Variable(Event Player, streak, (now: 0, best: 0))`, and the Variables page shows tuple types as they are written. The dialogs that ask for a type or parameters ("+ Add method", "+ Add constructor", interface methods, events) take tuple types, and a new method that gives back a tuple starts with `return (0, 0);`. The picker has a Tuples group: "Keep what SpawnFor gives back" (a new variable, named after the method), "Set Event Player.streak" for a tuple variable, "Set Event Player.streak.best" for one of its values, and "Compare Event Player.streak.best" in conditions.
+
+</details>
+
+<details>
+<summary><b>Destructuring</b></summary>
+
+Parentheses on the left of `=` take a tuple, or a record, apart: each value goes into its own variable. `(low, high) = (high, low);` swaps two variables, and `define (at, facing) = SpawnFor(team);` keeps what a method gives back in two new ones:
+
+```
+globalvar Number low = 10;
+globalvar Number high = 2;
+globalvar (Number id, Vector at)[] spots = [(1, Vector(0, 0, 0)), (2, Vector(20, 0, 10))];
+record Stats(Number Health, Number Speed);
+globalvar Stats tank = new Stats(150, 90);
+
+(Vector at, Vector facing) SpawnFor(Team team)
+{
+    if (team == Team.Team1)
+        return (Vector(-40, 0, 0), Right());
+    return (Vector(40, 0, 0), Left());
+}
+
+rule: "Spawn" Event.OngoingPlayer
+if (HasSpawned(EventPlayer()))
+{
+    define (at, facing) = SpawnFor(TeamOf(EventPlayer()));
+    Teleport(EventPlayer(), at);
+    SetFacing(EventPlayer(), facing, Relative.ToWorld);
+    (Number health, Number speed) = tank;
+    SetMaxHealth(EventPlayer(), health);
+    SetMoveSpeed(EventPlayer(), speed);
+}
+
+rule: "Sort"
+if (low > high)
+{
+    (low, high) = (high, low);
+}
+
+rule: "Rings"
+{
+    foreach ((Number id, Vector at) in spots)
+        CreateEffect(AllPlayers(), Effect.Ring, Color.Red, at, id * 2);
+}
+```
+
+- **New variables or ones that exist:** `(at, facing) = ...` sets variables that exist: locals, globals, player variables, class fields (`zombie.hp`), array elements (`list[i]`), a struct's values (`range.low`) and properties. `(Vector at, Vector facing) = ...` makes new local variables, and so does `define (at, facing) = ...`, which gives each the type of its value. They mix: `(Number hp, define shield, total) = ...` makes hp and shield and sets total. `_` skips a value, and `Number _` skips one whose type is checked.
+- **Inside:** parentheses in the parentheses take a tuple in a tuple apart, `((x, y), size) = ...`, and a record's values come in the order it declares them, so `(Number health, Number speed) = tank;` above reads Health, then Speed.
+- **Loops:** `foreach ((Number id, Vector at) in spots)` and `foreach (define (id, at) in spots)` take each value of an array apart. There is no variable for the whole value: the loop's index is named after the first new variable, and `id` reads `spots_id[id]` straight from the array. A `for` loop takes them apart in its start and its step: `for ((i, j) = (0, 10); i < j; (i, j) = (i + 1, j - 1))`.
+- **All the values first:** every value is worked out before any variable is set, so `(low, high) = (high, low)` swaps. Then each variable is set in turn, left to right, with its own Set Variable action. A variable's index is read when it is set: `(i, list[i]) = (1, 5)` sets `list[1]`, as in Python and JavaScript.
+- **In the workshop:** what a method gives back goes straight into the variables, `define (at, facing) = SpawnFor(...)` is two Set Variable actions, and no tuple variable is made. Only a value that reads a variable set before it in the same statement is worked out first into an extended variable, so a swap is 3 actions, one more than its two sets, and a 3-way rotation is 5. A value set to itself, `(x, y) = (x, 5)`, sets nothing. A property's set runs with its value, and since it could change anything, the values after it that aren't constants are worked out first.
+- **Checks:** each value is checked as `=` checks it, and one going into a new variable with a type must be that type: "The 2nd value is a Vector, which can't go into b, a Number". The number of values must match ("(Number health, Vector at) has 2 values, not 3: give a variable for each, or _ to skip one"), only `=` takes a tuple apart (not `+=`), and only a tuple or a record can be taken apart. Null checks, owned fields (the create action written in the tuple value), `@Inspect` and a `#` comment before it work as they do for an assignment.
+- **Fixes found on the way:** a `for` loop whose start was anything but a declaration or an assignment, such as `for (Reset(); i < 3; i++)`, dropped it without a word: now any statement starts a for loop. An owned field set with a create action only in a rule got the warning that no create action sets it. And `with` on a variable that doesn't exist gave a second error, "Any is neither".
+
+In the visual editor, the statement reads "Set Global.low, Global.high = (Global.high, Global.low)", or "Define at, facing = SpawnFor(Team Of(Event Player))" when every variable is new. A new variable among ones that exist reads "fresh (new)". The new variables are the rule's local variables from then on, so a new tuple variable is offered in the picker's Tuples group ("Set corner", "Set corner.x"). A foreach reads "For Each((id, at) in Global.spots)". The picker's Tuples group has "Take apart what SpawnFor gives back", which adds `define (at, facing) = SpawnFor(...)` with a variable for each value: values with no name are value1, value2..., and a name the rule uses already gets a number.
+
+</details>
+
+<details>
+<summary><b>Operators</b></summary>
+
+A struct or a record can give operators, so code adds, scales and compares its values as it does numbers. With `Vec2 operator +(Vec2 left, Vec2 right)` in `Vec2`, `spot + step` adds two Vec2 values and `spot += step` moves `spot`:
+
+```
+# A point on the ground.
+struct Vec2
+{
+    public Number X;
+    public Number Y;
+
+    public Vec2 operator +(Vec2 left, Vec2 right): {X: left.X + right.X, Y: left.Y + right.Y};
+    public Vec2 operator -(Vec2 left, Vec2 right): {X: left.X - right.X, Y: left.Y - right.Y};
+    public Vec2 operator *(Vec2 vector, Number scale): {X: vector.X * scale, Y: vector.Y * scale};
+    public Vec2 operator *(Number scale, Vec2 vector): vector * scale;
+    public Vec2 operator -(Vec2 value): {X: -value.X, Y: -value.Y};
+    public Boolean operator ==(Vec2 left, Vec2 right): left.X == right.X && left.Y == right.Y;
+}
+
+globalvar Vec2 spot;
+globalvar Vec2 step = {X: 1, Y: 0};
+globalvar Vec2 goal = {X: 10, Y: 0};
+
+rule: "Walk"
+if (spot != goal)
+{
+    spot += step;
+    Wait(1);
+    LoopIfConditionIsTrue();
+}
+
+rule: "Turn back"
+if (spot == goal)
+{
+    step = -step;
+    goal = goal + 10 * step;
+}
+```
+
+- **What an operator is:** a static method of its struct, named by its operator, whose values are the two sides (`left` and `right` above, but any names do). A value after `:` makes it a macro, so `spot += step` compiles to what would be written by hand, `spot_X = spot_X + step_X` and `spot_Y = spot_Y + step_Y`, with no variable or action of its own. A body in braces runs actions as a method's does and gives its value with `return`; it is inlined where it is used, so it can't be used in a condition or in a switch expression's arms.
+- **Which:** `+ - * / % ^` and `== != < <= > >=` with two values, and `-value` and `!value` with one. One value must be the struct the operator is in; the other can be anything, on either side: `10 * step` above uses `*(Number, Vec2)`. `&&` and `||` can't be operators: they work out their right side only when they need it, and an operator works out both. Generic and single structs have them too (`struct Pair<T>`, `single struct Pair`).
+- **Made from others:** `+=`, `-=`, `*=`, `/=`, `%=` and `^=` use the operator, when it gives the struct back: `spot += step` is `spot = spot + step`. `!=` is the opposite of `==` when only `==` is given (and `==` of `!=`), as `spot != goal` above; nothing else is made from another, so `<` doesn't come from `>=`. A record's own `==` replaces the one that compares every value.
+- **Where:** in actions and conditions, a switch expression's patterns, a property's `+=`, array elements and player variables. Hover, go to definition and find uses work on an operator where it is used, and its declaration counts its uses. It can't be renamed: it isn't a name. `operator` is still a name everywhere else, for variables, parameters and methods.
+- **Checks:** where it is declared: "An operator goes in the struct or record whose values it works on", "operator + takes two values, its left side and its right: (Vec2 left, Vec2 right)", "One of operator *'s values must be a Vec2, the struct it is in", values with no defaults and no `ref`, "operator / must give a value", not private, virtual or recursive, no two alike ("Vec2 already has an operator for Vec2 - Vec2: this one would never be used"), and no `this` in it ("An operator has no 'this': it works on its values, as left and right in Vec2 operator +(Vec2 left, Vec2 right)"). Where it is used: both sides' structs having one for the same values, in `spot * twice` or `spot *= twice` ("Both Vec2 and Scale have an operator * for these values: remove one of them"), one that uses Event Player in a rule without one ("The operator Vec2 + Vec2 uses a restricted value of type 'Event Player'."), one with a body in a condition ("The operator Vec2 + Vec2 runs actions (its body is a block), so it can't be used here: give it a value after ':' instead"), and a `+=` whose operator gives something else ("Operator '*=' cannot be applied to the types 'Vec2' and 'Vec2': Vec2 * Vec2 gives a Number, not a Vec2.").
+- **Fixes found on the way:** `!spot` on a struct crashed the compiler, and `-spot` was taken for a Number. Without an operator, both now say "Operator '!' cannot be applied to the type 'Vec2'.", as `-` and `!` on a value that is only ever an action's setting, such as `Relative.ToWorld`, now do too (the compiler failed on that as well). An operator that couldn't be used also gave a second, misleading error where its value went ("Operator '=' cannot be applied to the types 'Vec2' and 'Any'"). `this` in a static method, or in a static variable's value, was accepted and then crashed the compiler; it now says why there is none ("Make is static, so it has no 'this': it belongs to Thing, not to one of its objects").
+
+In the visual editor, a struct's or record's page has an OPERATORS card. It lists each operator as code uses it ("Vec2 + Vec2"), what it gives and its value, with Edit (Open for one with a body), Uses and Delete. "+ Add operator" asks for the operator, the types of its values and what it gives (a Boolean for a comparison), and writes a first value field by field, such as `{X: left.X + right.X, Y: left.Y + right.Y}`; a record without braces gets them. The picker's Operators group changes a struct variable with an operator ("Global.spot += Vec2") or, in conditions, compares one ("Global.spot == Vec2"). Hovering an operator in a rule says which one it runs ("Vec2's operator +: {X: left.X + right.X, Y: left.Y + right.Y}").
+
+</details>
+
+<details>
 <summary><b>Examples</b></summary>
 
 [Lava](https://github.com/ItsDeltin/Lava): A collection of minigames including soccer, volleyball, and a randomly generated maze.

@@ -14,7 +14,7 @@ namespace Deltin.Deltinteger.Parse
 
         public StructAssigner(StructInstance structInstance, StructAssigningAttributes attributes, bool isArray)
         {
-            _structSlots = [.. structInstance.Variables.Select(var => new StructSlot(var.Name, var.GetAssigner))];
+            _structSlots = structInstance.GetSlots();
             _attributes = attributes;
             _isArray = isArray;
         }
@@ -177,25 +177,40 @@ namespace Deltin.Deltinteger.Parse
         // Encode target player into struct.
         IWorkshopTree IGettable.GetVariable(Element eventPlayer) => eventPlayer is null ? this : new TargetPlayerStruct(eventPlayer, this);
 
-        void IGettable.Set(ActionSet actionSet, IWorkshopTree value, Element target, Element[] index)
-        {
-            var structValue = StructHelper.ExtractStructValue(value);
+        void IGettable.Set(ActionSet actionSet, IWorkshopTree value, Element target, Element[] index) =>
+            SetValues(actionSet, ReadFirst(actionSet, StructHelper.ExtractStructValue(KeepIndexes(actionSet, value)), target, index, true), target, index);
 
+        /// <summary>Sets each value. A struct inside this one is set the same way, what it reads already read first.</summary>
+        void SetValues(ActionSet actionSet, IStructValue structValue, Element target, Element[] index)
+        {
             foreach (var child in _children)
-                child.Value.Set(actionSet, structValue.GetValue(child.Key), target, index);
+                if (child.Value is StructAssignerValue inner)
+                    inner.SetValues(actionSet, StructHelper.ExtractStructValue(inner.KeepIndexes(actionSet, structValue.GetValue(child.Key))), target, index);
+                else
+                    child.Value.Set(actionSet, structValue.GetValue(child.Key), target, index);
         }
+
+        /// <summary>A filtered or sorted struct array keeps its indexes in a variable before its values are set one by
+        /// one: in 'list = list.Filter(...)' the first one set would change the indexes the others are picked by.</summary>
+        IWorkshopTree KeepIndexes(ActionSet actionSet, IWorkshopTree value) =>
+            value is IndexedStructArray indexed && _children.Count > 1 ? indexed.KeepIndexes(actionSet) : value;
 
         void IGettable.Modify(ActionSet actionSet, Operation operation, IWorkshopTree value, Element target, Element[] index)
         {
             switch (operation)
             {
                 case Operation.RemoveFromArrayByIndex:
+                    // The same index for each array. One that reads them is worked out first, as they shrink one by one:
+                    // pairs.ModRemoveByIndex(pairs.Length - 1) would take the last 'a', then the 'b' before the last.
+                    if (LeafGettables().SkipLast(1).Any(leaf => leaf.GetWorkshopVariablePosition() is WorkshopVariablePosition position && Reads(value, position, index)))
+                        value = Keep(actionSet, value);
+
                     foreach (var child in _children)
                         child.Value.Modify(actionSet, operation, value, target, index);
                     break;
 
                 default:
-                    var structValue = StructHelper.ExtractStructValue(value);
+                    var structValue = ReadFirst(actionSet, StructHelper.ExtractStructValue(KeepIndexes(actionSet, value)), target, index, false);
 
                     foreach (var child in _children)
                         child.Value.Modify(actionSet, operation, structValue.GetValue(child.Key), target, index);
@@ -205,11 +220,104 @@ namespace Deltin.Deltinteger.Parse
 
         void IGettable.Push(ActionSet actionSet, IWorkshopTree value)
         {
-            var structValue = StructHelper.ExtractStructValue(value);
+            var structValue = ReadFirst(actionSet, StructHelper.ExtractStructValue(value), null, null, false);
 
             foreach (var child in _children)
                 child.Value.Push(actionSet, structValue.GetValue(child.Key));
         }
+
+        /// <summary>
+        /// The values are set one by one, so a value that reads a variable set before it would read the new value:
+        /// 'range = (range.high, range.low)' sets range_low first, then range_high to range_low, which is already the new
+        /// one. Such values are kept in variables of their own before anything is set; when no value reads one, the
+        /// struct is set as it always was. 'setting' is false for a modify or push: a value set to itself (what
+        /// 'stats with { ... }' gives the values it doesn't change) changes nothing, but one appended to itself does.
+        /// </summary>
+        IStructValue ReadFirst(ActionSet actionSet, IStructValue value, Element target, Element[] index, bool setting)
+        {
+            var leaves = new List<(string Path, IGettable Gettable, IWorkshopTree Value)>();
+            if (!CollectLeaves(value, "", leaves))
+                return value;
+
+            var written = new List<WorkshopVariablePosition>();
+            Dictionary<string, IWorkshopTree> kept = null;
+            foreach (var (path, gettable, leafValue) in leaves)
+            {
+                if (written.Any(position => Reads(leafValue, position, index)))
+                    (kept ??= new())[path] = Keep(actionSet, leafValue);
+
+                if (gettable.GetWorkshopVariablePosition() is WorkshopVariablePosition position && !(setting && SetsItself(gettable, leafValue, target, index)))
+                    written.Add(position);
+            }
+            return kept is null ? value : Rebuild(value, "", kept);
+        }
+
+        /// <summary>The values to set, in the order they are set, with where each goes. False when one can't be followed
+        /// (a filtered struct array inside the struct), and the struct is set as before.</summary>
+        bool CollectLeaves(IStructValue value, string path, List<(string Path, IGettable Gettable, IWorkshopTree Value)> leaves)
+        {
+            foreach (var child in _children)
+            {
+                var childValue = value.GetValue(child.Key);
+                if (child.Value is StructAssignerValue inner)
+                {
+                    if (childValue is not IStructValue innerValue || childValue is IndexedStructArray || !inner.CollectLeaves(innerValue, path + "." + child.Key, leaves))
+                        return false;
+                }
+                else
+                    leaves.Add((path + "." + child.Key, child.Value, childValue));
+            }
+            return true;
+        }
+
+        /// <summary>The struct value with the kept values in place of those that read a variable set before them.</summary>
+        IStructValue Rebuild(IStructValue value, string path, Dictionary<string, IWorkshopTree> kept)
+        {
+            var values = new Dictionary<string, IWorkshopTree>();
+            foreach (var child in _children)
+            {
+                var childValue = value.GetValue(child.Key);
+                string childPath = path + "." + child.Key;
+                values.Add(child.Key, child.Value is StructAssignerValue inner ? inner.Rebuild((IStructValue)childValue, childPath, kept)
+                    : kept.TryGetValue(childPath, out var keptValue) ? keptValue : childValue);
+            }
+            return new LinkedStructValue(values);
+        }
+
+        /// <summary>Where each value goes, in the order they are set.</summary>
+        internal IEnumerable<IGettable> LeafGettables() => _children.Values.SelectMany(child => child is StructAssignerValue inner ? inner.LeafGettables() : [child]);
+
+        /// <summary>The value, worked out now into a variable of its own.</summary>
+        internal static IWorkshopTree Keep(ActionSet actionSet, IWorkshopTree value)
+        {
+            var kept = actionSet.VarCollection.Assign("_structValue", actionSet.IsGlobal, true);
+            actionSet.AddAction(kept.SetVariable((Element)value));
+            return kept.Get();
+        }
+
+        /// <summary>Whether setting the value changes nothing: it is what the variable holds (IndexReference.Set then
+        /// sets nothing).</summary>
+        internal static bool SetsItself(IGettable gettable, IWorkshopTree value, Element target, Element[] index)
+        {
+            var current = gettable.GetVariable(target);
+            foreach (var at in index ?? [])
+                current = Element.ValueInArray(current, at);
+            return current.EqualTo(value);
+        }
+
+        /// <summary>Whether the value reads the variable a value is set in. Another constant slot of the same array doesn't
+        /// count: an extended variable reading another, Value In Array(Global Variable(collection), 5) for slot 3.</summary>
+        internal static bool Reads(IWorkshopTree value, WorkshopVariablePosition position, Element[] index) =>
+            Reads(value, position.WorkshopVariable, (position.Index ?? []).Concat(index ?? []).FirstOrDefault() as NumberElement);
+
+        static bool Reads(IWorkshopTree value, WorkshopVariable variable, NumberElement slot) => value switch
+        {
+            WorkshopVariable read => read.EqualTo(variable),
+            Element { Function.Name: "Value In Array", ParameterValues: [Element { Function.Name: "Global Variable" or "Player Variable" } array, NumberElement other] }
+                when slot is not null && other.Value != slot.Value && array.ParameterValues.LastOrDefault() is WorkshopVariable read && read.EqualTo(variable) => false,
+            Element element => element.ParameterValues?.Any(parameter => parameter is not null && Reads(parameter, variable, slot)) ?? false,
+            _ => false
+        };
 
         void IGettable.Pop(ActionSet actionSet)
         {
@@ -514,7 +622,9 @@ namespace Deltin.Deltinteger.Parse
         }
 
         public IGettable GetGettable(string variableName) => new WorkshopElementReference(GetValue(variableName));
-        public IWorkshopTree GetArbritraryValue() => _structValue;
+        // The first value, bridged: a bridge can give another array (a Map's values, a Slice), so the value before it
+        // can't stand for it ('pairs.Map(pair => (pair.b, pair.a)).Length' counted the struct the lambda gives).
+        public IWorkshopTree GetArbritraryValue() => _structValue.GetNames().FirstOrDefault() is string first ? GetValue(first) : _structValue;
         public IWorkshopTree[] GetAllValues() => _structValue.GetAllValues().Select(v => _bridge(new BridgeArgs(v))).ToArray();
         public string[] GetNames() => _structValue.GetNames();
     }
@@ -557,6 +667,30 @@ namespace Deltin.Deltinteger.Parse
         public IWorkshopTree GetArbritraryValue() => StructArray;
         public IGettable GetGettable(string variableName) => new WorkshopElementReference(IndexedArray);
         public IWorkshopTree[] GetAllValues() => throw new NotImplementedException();
+
+        /// <summary>The struct array the indexes pick out, whole: each value's array in the indexes' order, as
+        /// 'Mapped Array(indexes, values[Current Array Element])'. Storing a filtered or sorted struct array needs it
+        /// (StructHelper.ExtractStructValue); GetValue gives the values the indexes pick from.</summary>
+        public IStructValue Whole() => Whole(StructArray);
+
+        IStructValue Whole(IStructValue structArray)
+        {
+            var values = new Dictionary<string, IWorkshopTree>();
+            foreach (var name in structArray.GetNames())
+            {
+                var value = structArray.GetValue(name);
+                values.Add(name, value is IStructValue inner ? Whole(inner) : Element.Map(IndexedArray, Element.ValueInArray(value, Element.ArrayElement())));
+            }
+            return new LinkedStructValue(values);
+        }
+
+        /// <summary>The same struct array, its indexes worked out once into a variable.</summary>
+        public IndexedStructArray KeepIndexes(ActionSet actionSet)
+        {
+            var kept = actionSet.VarCollection.Assign("_structIndexes", actionSet.IsGlobal, true);
+            actionSet.AddAction(kept.SetVariable(IndexedArray));
+            return new IndexedStructArray(StructArray, kept.Get(), _operationModifiesLength);
+        }
 
         public IWorkshopTree GetValue(string variableName)
         {

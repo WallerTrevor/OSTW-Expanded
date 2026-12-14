@@ -148,6 +148,12 @@ namespace Deltin.Deltinteger.Parse
                 a is TypeProvider.TypeInstance ^ b is TypeProvider.TypeInstance)
                 return false;
 
+            // Tuples: as many values, of the same types in the same order (Tuples.cs). The names don't matter.
+            if (a is Tuples.TupleType ^ b is Tuples.TupleType)
+                return false;
+            if (a is Tuples.TupleType aTuple && b is Tuples.TupleType bTuple)
+                return aTuple.Count == bTuple.Count && aTuple.Generics.Zip(bTuple.Generics).All(pair => Compare(pair.First, pair.Second, equalitySettings));
+
             // Struct comparison
             if (a is StructInstance aStr && b is StructInstance bStr)
             {

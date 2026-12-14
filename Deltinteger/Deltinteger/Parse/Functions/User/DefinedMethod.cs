@@ -13,8 +13,14 @@ namespace Deltin.Deltinteger.Parse
     public class DefinedMethodProvider : IElementProvider, IMethodProvider, ITypeArgTrackee, IApplyBlock, IDeclarationKey, IGetContent
     {
         /// <summary>The method's name. A property's set is SetName (SetHealth): its workshop subroutine and variables are
-        /// named from it.</summary>
+        /// named from it. An operator's is the operator, the '+' (see WorkshopName).</summary>
         public string Name => SetterOf is null ? Context.Identifier.GetText() : "Set" + Context.Identifier.GetText();
+        /// <summary>What its workshop variables are named from: its name, or an operator's struct and operator, as in
+        /// Vec2Add (OperatorOverloads.cs).</summary>
+        public string WorkshopName => IsOperator ? OperatorOverloads.WorkshopName(this) : Name;
+        /// <summary>An operator of a struct, as in Vec2 operator +(Vec2 left, Vec2 right): ... (OperatorOverloads.cs). It is
+        /// in no scope: the values on each side of the operator find it.</summary>
+        public bool IsOperator => Context.OperatorWord is not null;
         public LanguageServer.Location DefinedAt => new LanguageServer.Location(_parseInfo.Script.Uri, Context.Identifier.GetRange(Context.Range));
 
         public FunctionContext Context { get; }
@@ -99,14 +105,15 @@ namespace Deltin.Deltinteger.Parse
             var attributes = new GenericAttributeAppender(AttributeType.In, AttributeType.GlobalVar, AttributeType.PlayerVar);
             AttributesGetter.GetAttributes(parseInfo.Script.Diagnostics, context.Attributes, attributes);
 
-            // Set the attributes.
-            Static = attributes.IsStatic;
-            Recursive = attributes.IsRecursive;
-            IsAbstract = attributes.IsAbstract;
-            Sealed = attributes.IsSealed;
-            Virtual = attributes.IsVirtual || IsAbstract;
-            AccessLevel = attributes.Accessor;
-            Ref = attributes.Ref;
+            // Set the attributes. An operator is public and static, and none of the others (OperatorOverloads.cs says so).
+            bool isOperator = IsOperator;
+            Static = attributes.IsStatic || isOperator;
+            Recursive = attributes.IsRecursive && !isOperator;
+            IsAbstract = attributes.IsAbstract && !isOperator;
+            Sealed = attributes.IsSealed && !isOperator;
+            Virtual = (attributes.IsVirtual || IsAbstract) && !isOperator;
+            AccessLevel = isOperator ? AccessLevel.Public : attributes.Accessor;
+            Ref = attributes.Ref && !isOperator;
 
             // Get subroutine info.
             if (IsSubroutine)
@@ -172,14 +179,14 @@ namespace Deltin.Deltinteger.Parse
 
             // Setup the parameters.
             ParameterProviders = ParameterProvider.GetParameterProviders(parseInfo, _methodScope, context.Parameters, IsSubroutine, SubroutineDefaultGlobal, MetaComment,
-                thisRefused: ExtensionMethods.Refusal(Name, containingType));
+                thisRefused: isOperator ? OperatorOverloads.ThisRefused : ExtensionMethods.Refusal(Name, containingType));
             ParameterTypes = ParameterProviders.Select(p => p.Type).ToArray();
-            IsExtension = ParameterProviders.Length > 0 && ParameterProviders[0].Attributes.This;
+            IsExtension = ParameterProviders.Length > 0 && ParameterProviders[0].Attributes.This && !isOperator;
             if (IsExtension)
                 parseInfo.TranslateInfo.GetComponent<ExtensionMethodsComponent>().Add(parseInfo, this);
 
             // Override
-            if (attributes.IsOverride)
+            if (attributes.IsOverride && !isOperator)
             {
                 OverridingFunction = (DefinedMethodInstance)scopeProvider.GetOverridenFunction(parseInfo.TranslateInfo, new FunctionOverrideInfo(Name, ParameterTypes));
                 if (OverridingFunction == null)
@@ -189,14 +196,20 @@ namespace Deltin.Deltinteger.Parse
                     parseInfo.Error($"{OverridingFunction.Provider.ContainingType?.Name}.{Name} is sealed, so {containingType?.Name} can't override it", nameRange);
             }
 
-            CheckModifiers(parseInfo, context, containingType, attributes, nameRange);
+            if (isOperator)
+                OperatorOverloads.CheckDeclaration(parseInfo, this, containingType);
+            else
+                CheckModifiers(parseInfo, context, containingType, attributes, nameRange);
 
             bool aspectOfDefinitionGeneratesActions = !context.Colon && (IsSubroutine || ParameterProviders.Any(pp => !(pp.Attributes.In || pp.Attributes.Ref)));
             if (aspectOfDefinitionGeneratesActions)
                 CallInfo.AddRestrictedCall(new(RestrictedCallType.Action, parseInfo.GetLocation(nameRange), "Function generates actions"));
 
-            // Check conflicts and add to scope, with the LSP elements. A property's set has none: it is the property's.
-            if (setterOf is null)
+            // Check conflicts and add to scope, with the LSP elements. A property's set has none: it is the property's. An
+            // operator is in no scope: it has its own (OperatorOverloads.cs).
+            if (isOperator)
+                OperatorOverloads.OnDeclared(parseInfo, this);
+            else if (setterOf is null)
             {
                 scopeProvider.CheckConflict(parseInfo, new(Name, ParameterTypes), nameRange);
                 scopeProvider.Add(GetDefaultInstance(scopeProvider.DefinedIn()), Static);
@@ -263,6 +276,8 @@ namespace Deltin.Deltinteger.Parse
                 .SetReturnType(ReturnType)
                 .SetReturnNullable(ReturnsNullable)
                 .SetThisType(ContainingType)
+                .SetNoThis(!Static || ContainingType is null ? null : IsOperator ? OperatorOverloads.NoThis
+                    : $"{Name} is static, so it has no 'this': it belongs to {ContainingType.Name}, not to one of its {(ContainingType is DefinedStructInitializer ? "values" : "objects")}")
                 .SetCallInfo(CallInfo)
                 .SetIsInRefFunction(Ref);
 
@@ -291,7 +306,11 @@ namespace Deltin.Deltinteger.Parse
                 parseInfo.CreateExpressionCompletion(_methodScope, Context.Colon.Range.End + Context.EndToken.Range.Start);
 
                 if (CodeTypeHelpers.IsVoid(ReturnType))
-                    parseInfo.Error("Inline functions cannot be void", Context.Identifier);
+                {
+                    // An operator says so itself (OperatorOverloads.CheckDeclaration).
+                    if (!IsOperator)
+                        parseInfo.Error("Inline functions cannot be void", Context.Identifier);
+                }
                 else
                     SemanticsHelper.ExpectValueType(parseInfo, MacroValue, ReturnType, Context.MacroValue.Range);
             }
@@ -307,9 +326,10 @@ namespace Deltin.Deltinteger.Parse
         public IMethod GetDefaultInstance(CodeType definedIn) => new DefinedMethodInstance(this, new InstanceAnonymousTypeLinker(GenericTypes, GenericTypes), definedIn ?? ContainingType?.WorkingInstance);
         public IScopeable AddInstance(IScopeAppender scopeHandler, InstanceAnonymousTypeLinker genericsLinker)
         {
-            // Get the instance.
+            // Get the instance. An operator is in no scope: a struct finds its own (OperatorOverloads.cs).
             IMethod instance = new DefinedMethodInstance(this, genericsLinker, scopeHandler.DefinedIn());
-            scopeHandler.Add(instance, Static);
+            if (!IsOperator)
+                scopeHandler.Add(instance, Static);
             return instance;
         }
 
@@ -318,7 +338,7 @@ namespace Deltin.Deltinteger.Parse
 
         public MarkupBuilder GetLabel(DeltinScript deltinScript, LabelInfo labelInfo) => SetterOf is not null
             ? new MarkupBuilder().Add("set " + SetterOf.Name)
-            : labelInfo.MakeFunctionLabel(deltinScript, ReturnType, Name, ParameterProviders, GenericTypes, MetaComment);
+            : labelInfo.MakeFunctionLabel(deltinScript, ReturnType, IsOperator ? "operator " + Name : Name, ParameterProviders, GenericTypes, MetaComment);
     }
 
     public class DefinedMethodInstance : IMethod

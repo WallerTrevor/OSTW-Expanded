@@ -45,6 +45,7 @@ namespace Deltin.Deltinteger.Parse
             getter.CheckAttribute(diagnostics, attributes.Readonly, AttributeType.Readonly);
             getter.CheckAttribute(diagnostics, attributes.Const, AttributeType.Const);
             getter.CheckAttribute(diagnostics, attributes.This, AttributeType.This);
+            getter.CheckAttribute(diagnostics, attributes.Owned, AttributeType.Owned);
         }
 
         void CheckAttribute(FileDiagnostics diagnostics, Token attribute, AttributeType type)
@@ -153,6 +154,10 @@ namespace Deltin.Deltinteger.Parse
                 case AttributeType.This:
                     diagnostics.Error(ExtensionMethods.ThisPlace, attribute.Range);
                     return false;
+                // 'owned' is for an object's fields (Destructors.cs).
+                case AttributeType.Owned:
+                    diagnostics.Error(Destructors.OwnedPlace, attribute.Range);
+                    return false;
 
                 // Apply Variables
 
@@ -199,6 +204,7 @@ namespace Deltin.Deltinteger.Parse
         Sealed,
         Readonly,
         Const,
-        This
+        This,
+        Owned
     }
 }

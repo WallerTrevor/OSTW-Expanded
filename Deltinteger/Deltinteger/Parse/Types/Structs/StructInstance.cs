@@ -159,6 +159,13 @@ namespace Deltin.Deltinteger.Parse
             if (!_contentReady) Content();
         }
 
+        /// <summary>The struct's values: what each is kept by in a struct value, and how to store it. A struct keeps them by
+        /// their names; a tuple by their positions (Tuples.cs).</summary>
+        public virtual StructSlot[] GetSlots() => [.. Variables.Select(var => new StructSlot(var.Name, var.GetAssigner))];
+
+        /// <summary>The variable a struct value keeps by <paramref name="key"/>.</summary>
+        public virtual IVariableInstance VariableFromKey(string key) => Variables.FirstOrDefault(v => v.Name == key);
+
         public override IGettableAssigner GetGettableAssigner(AssigningAttributes attributes)
         {
             if (Attributes.IsStruct)
@@ -454,12 +461,10 @@ namespace Deltin.Deltinteger.Parse
                     var structInset = new ValueInStructArray(indexedStructArray.StructArray, Element.ArrayElement());
                     var value = invoke(structInset);
 
-                    // Value is struct, append the modification to that struct.
+                    // A struct for each one picked: each of its values is an array of its own, mapped from the indexes.
+                    // (The struct used to take the indexes' place, and then its values were read as indexes.)
                     if (value is IStructValue structValue)
-                    {
-                        indexedStructArray.AppendModification(args => Element.Map(args.indexArray, value));
-                        return indexedStructArray;
-                    }
+                        return structValue.Bridge(args => Element.Map(indexedStructArray.IndexedArray, args.Value));
                     // This case will be true if mapping a filtered/sorted struct array, like so:
                     // `structArray.Filter(s => s.Value).Map((v, i) => i);`
                     // Since the Filter indexes the struct array, we can just return that without adding an

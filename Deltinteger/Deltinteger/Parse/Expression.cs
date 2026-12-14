@@ -91,8 +91,9 @@ namespace Deltin.Deltinteger.Parse
         {
             IWorkshopTree result = Expression.Parse(actionSet);
 
+            // A struct array (a tuple array: Tuples.cs) is indexed value by value.
             foreach (var index in Index)
-                result = Element.ValueInArray(result, index.Parse(actionSet));
+                result = StructHelper.ValueInArray(result, index.Parse(actionSet));
 
             return result;
         }
@@ -187,6 +188,16 @@ namespace Deltin.Deltinteger.Parse
             string op = expression.Operator.Text;
             Operator = op;
             _operation = Value?.Type()?.Operations.GetOperation(UnaryTypeOperation.OperatorFromString(op)) ?? GetDefaultOperation(op, parseInfo.TranslateInfo.Types);
+
+            // A struct without this operator (OperatorOverloads.cs): its values can't be made negative or opposite one
+            // by one. This was a crash when compiled.
+            if (_operation == null)
+            {
+                parseInfo.Error($"Operator '{op}' cannot be applied to the type '{Value?.Type().GetNameOrAny()}'.", expression.Operator.Token.Range);
+                _type = parseInfo.TranslateInfo.Types.Unknown();
+                return;
+            }
+            _operation.Validate(parseInfo, expression.Operator.Token.Range, Value);
             _type = _operation.ReturnType ?? parseInfo.TranslateInfo.Types.Unknown();
         }
 
@@ -194,7 +205,8 @@ namespace Deltin.Deltinteger.Parse
 
         private UnaryTypeOperation GetDefaultOperation(string op, ITypeSupplier supplier)
         {
-            if (Value.Type().IsConstant())
+            // A struct's values are worked on one by one: only its own operator can (OperatorOverloads.cs).
+            if (Value.Type() is null || !CodeTypeHelpers.IsCompatibleWithAny(Value.Type()))
                 return null;
 
             switch (op)
@@ -267,7 +279,9 @@ namespace Deltin.Deltinteger.Parse
             return Element.TernaryConditional(condition, consequent, alternative);
         }
 
-        class TernaryConditionalStruct : IStructValue
+        /// <summary>A struct value (a tuple: Tuples.cs) chosen by a condition: If-Then-Else value by value. A switch
+        /// expression chains them (SwitchExpressions.cs).</summary>
+        internal class TernaryConditionalStruct : IStructValue
         {
             readonly IWorkshopTree _condition;
             readonly IStructValue _consequent;
@@ -294,9 +308,12 @@ namespace Deltin.Deltinteger.Parse
                 return Element.TernaryConditional(_condition, consequent, alternative);
             }
 
-            public IWorkshopTree[] GetAllValues() => _consequent.GetAllValues();
+            // Both sides, chosen by the condition: the consequent's alone would be wrong when the condition is false.
+            public IWorkshopTree[] GetAllValues() => _consequent.GetAllValues().Zip(_alternative.GetAllValues(),
+                (consequent, alternative) => (IWorkshopTree)Element.TernaryConditional(_condition, consequent, alternative)).ToArray();
             public IGettable GetGettable(string variableName) => new WorkshopElementReference(GetValue(variableName));
-            public IWorkshopTree GetArbritraryValue() => _consequent;
+            public IWorkshopTree GetArbritraryValue() => Element.TernaryConditional(_condition,
+                StructHelper.ExtractArbritraryValue(_consequent), StructHelper.ExtractArbritraryValue(_alternative));
             public string[] GetNames() => _consequent.GetNames();
         }
     }
@@ -334,7 +351,12 @@ namespace Deltin.Deltinteger.Parse
                 _type = parseInfo.Types.Unknown();
             }
             else
+            {
+                // A static method, an operator or a static variable's value is given no object (this crashed the compiler).
+                if (parseInfo.NoThis is { } why)
+                    parseInfo.Script.Diagnostics.Error(why, context.Range);
                 _type = _typeInitializer.WorkingInstance;
+            }
         }
 
         public IWorkshopTree Parse(ActionSet actionSet) => actionSet.This;

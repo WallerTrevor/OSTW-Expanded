@@ -98,6 +98,8 @@ public class SwitchExpressionAction : IExpression
             {
                 var patternType = patterns[i].Type();
                 equality[i] = valueType.Operations.GetOperation(TypeOperator.Equal, patternType);
+                // A struct's == is a call (OperatorOverloads.cs): no arm may run actions.
+                equality[i]?.Validate(armParseInfo, armContext.Patterns[i].Range, _value, patterns[i]);
                 if (equality[i] is null && !(CodeTypeHelpers.IsCompatibleWithAny(valueType) && CodeTypeHelpers.IsCompatibleWithAny(patternType)))
                     parseInfo.Error($"A {valueType.GetNameOrAny()} can't be compared with a {patternType.GetNameOrAny()}", armContext.Patterns[i].Range);
 
@@ -151,9 +153,15 @@ public class SwitchExpressionAction : IExpression
         int last = _arms.Length - 1;
         IWorkshopTree chosen = _arms[last].Discard || _exhaustive ? results[last] : Element.Null();
         for (int i = last - 1; i >= 0; i--)
-            chosen = Element.TernaryConditional(Matches(actionSet, value, _arms[i]), results[i], chosen);
+            chosen = Choose(Matches(actionSet, value, _arms[i]), results[i], chosen);
         return chosen;
     }
+
+    /// <summary>If-Then-Else; value by value for structs, such as tuples (Tuples.cs).</summary>
+    static IWorkshopTree Choose(IWorkshopTree condition, IWorkshopTree consequent, IWorkshopTree alternative) =>
+        consequent is IStructValue consequentStruct && alternative is IStructValue alternativeStruct
+            ? new TernaryConditionalAction.TernaryConditionalStruct(condition, consequentStruct, alternativeStruct)
+            : Element.TernaryConditional(condition, consequent, alternative);
 
     /// <summary>The arm's values compared with the switch's value ('or' between them); '_' matches anything.</summary>
     IWorkshopTree Matches(ActionSet actionSet, IWorkshopTree value, Arm arm)

@@ -193,6 +193,10 @@ namespace Deltin.Deltinteger.Parse
             if (_instance.Extends != null)
             {
                 ExtendsCombo = _initializer.ComboFromClassType((ClassType)_instance.Extends);
+                // The class it extends is placed first: classes are placed in the order they are first used, and a
+                // class placed before the one it extends would start its fields where that one's start, so a field of
+                // each (Square.marker and Tile.label in Shape > Square > Tile) shared one variable.
+                _initializer.InitCombo(ExtendsCombo);
                 StackOffset = ExtendsCombo.StackOffset + ExtendsCombo.StackLength;
             }
         }

@@ -26,6 +26,8 @@ namespace Deltin.Deltinteger.Elements
         public bool WholeContext { get; } = true;
         public bool Static => true;
         public bool DoesReturnValue => _function is ElementJsonValue || _actionReturnValue != null;
+        /// <summary>The workshop action or value this calls (Destructors.cs reads which create action set an owned field).</summary>
+        public ElementBaseJson WorkshopFunction => _function;
 
         ElementList(ElementBaseJson function)
         {

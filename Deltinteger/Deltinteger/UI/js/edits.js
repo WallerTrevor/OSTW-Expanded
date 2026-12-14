@@ -82,10 +82,14 @@ function indentLines(snippet, indent, eol) {
   return snippet.split('\n').map(line => (line ? indent + line : line)).join(eol);
 }
 
-/** A snippet as a statement: one-line code gets a semicolon, blocks ending in } do not. */
+/**
+ * A snippet as a statement: one-line code gets a semicolon, blocks (ending in a } on a line of its own) do not. One
+ * line ending in a struct's {…}, "spot += {X: 0, Y: 0}", is not a block and gets one.
+ */
 function asStatement(snippet) {
   const trimmed = snippet.trimEnd();
-  return trimmed.endsWith('}') || trimmed.endsWith(';') ? trimmed : trimmed + ';';
+  const block = trimmed.includes('\n') && trimmed.slice(trimmed.lastIndexOf('\n') + 1).trim() === '}';
+  return block || trimmed.endsWith(';') ? trimmed : trimmed + ';';
 }
 
 /**
@@ -532,7 +536,7 @@ export function classMethods(item) {
 
 /** The indent a class's members have: the first member's, else one step more than the class's "{". */
 function memberIndent(index, item, open) {
-  const first = [...(item.members || []), ...(item.constructors || [])].filter(member => member.r)
+  const first = [...(item.members || []), ...(item.constructors || []), ...(item.destructor ? [item.destructor] : [])].filter(member => member.r)
     .sort((a, b) => index.start(a.r) - index.start(b.r))[0];
   if (first && index.startsLine(first.r[0], first.r[1])) return index.indentOf(first.r[0]);
   return index.indentOf(index.position(open)[0]) + STEP;
@@ -592,9 +596,52 @@ export function classAddConstructor(index, item, code) {
   return insertMember(index, item, lastOf(index, [item.constructors || [], classFields(item)]), code, true);
 }
 
-/** Adds a method after the last method, else after the constructors or fields, else first in the class. */
+/** Adds the destructor (Destructors.cs) after the constructors, else after the fields, else first in the class. */
+export function classAddDestructor(index, item, code) {
+  return insertMember(index, item, lastOf(index, [item.constructors || [], classFields(item)]), code, true);
+}
+
+/** Adds a method after the last method, else after the destructor, the constructors or the fields, else first in the class. */
 export function classAddMethod(index, item, code) {
-  return insertMember(index, item, lastOf(index, [classMethods(item), item.constructors || [], classFields(item)]), code, true);
+  return insertMember(index, item, lastOf(index, [classMethods(item), item.destructor ? [item.destructor] : [], item.constructors || [], classFields(item)]), code, true);
+}
+
+// ~ Operators ~
+// A struct's or record's operator (OperatorOverloads.cs): "public Vec2 operator +(Vec2 left, Vec2 right): {X: …};", a
+// member whose name is the operator. Code then uses it as + is used for numbers: spot + step.
+
+/** A struct's or record's operators. */
+export function typeOperators(item) {
+  return (item.members || []).filter(member => member.k === 'function' && member.operator);
+}
+
+/**
+ * Adds an operator (code on one line) after the type's last operator, else after its last member, else first in its
+ * braces. A record without braces ("record Stats(Number Hp);") gets them. Returns the new text, or null when the place
+ * shares its line with other code.
+ */
+export function typeAddOperator(index, item, code) {
+  const text = index.text, eol = index.eol;
+  const end = index.end(item.r);
+  if (item.record) {
+    // A record's members follow its values: a "{" before them would be found in a value's {…}.
+    const afterValues = item.record.closeR ? index.end(item.record.closeR) : index.end(item.nameR ?? item.r);
+    const open = text.indexOf('{', afterValues);
+    if (open < 0 || open >= end) {
+      // No members yet: the ';' after the values becomes braces around the operator, each on a line of its own.
+      const semicolon = text.lastIndexOf(';', end - 1);
+      if (semicolon < afterValues) return null;
+      const indent = index.indentOf(index.position(index.start(item.r))[0]);
+      return replace(text, semicolon, semicolon + 1, `${eol}${indent}{${eol}${indent}${STEP}${code}${eol}${indent}}`);
+    }
+  }
+  const members = (item.members || []).filter(member => member.r && !member.recordField)
+    .sort((a, b) => index.start(a.r) - index.start(b.r));
+  const operators = typeOperators(item);
+  const after = operators.at(-1) ?? members.at(-1) ?? null;
+  // The first operator is set off from the members before it by a blank line, as one after an operator with actions
+  // is; the others follow on the next line.
+  return insertMember(index, item, after, code, !operators.length || !!after?.body)?.text ?? null;
 }
 
 /**

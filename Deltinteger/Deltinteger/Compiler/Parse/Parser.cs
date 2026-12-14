@@ -926,8 +926,11 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 case TokenType.Delete: statement = ParseDelete(); break;
                 // Declaration and expression statements.
                 default:
+                    // A tuple taken apart: (x, y) = Find(); (Destructuring.cs).
+                    if (IsDestructuring())
+                        statement = ParseDestructuring(parseSemicolon);
                     // Declaration
-                    if (IsDeclaration(false))
+                    else if (IsDeclaration(false))
                         statement = ParseDeclaration(parseSemicolon);
                     // Expression statement
                     else
@@ -987,6 +990,90 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 ParseSemicolon(parseSemicolon);
                 return result;
             }
+        }
+
+        /// <summary>
+        /// A tuple taken apart (Destructuring.cs): parentheses with a comma between them and an assignment operator after
+        /// them, (x, y) = ..., or 'define (' (define (health, at) = ...). (x) = 5 and (a, b) => ... are not.
+        /// </summary>
+        bool IsDestructuring()
+        {
+            bool define = Is(TokenType.Define) && Is(TokenType.Parentheses_Open, 1);
+            if (!define && !Is(TokenType.Parentheses_Open))
+                return false;
+            return define || Lookahead(() => SkipTupleParentheses() && Kind.IsAssignmentOperator());
+        }
+
+        /// <summary>Skips the parentheses that start here, and says whether a comma is between them, not deeper: (a, b) but
+        /// not (a + b) or ((a, b)).</summary>
+        bool SkipTupleParentheses()
+        {
+            int depth = 0;
+            bool comma = false;
+            do
+            {
+                if (IsFinished) return false;
+                if (Is(TokenType.Parentheses_Open)) depth++;
+                else if (Is(TokenType.Parentheses_Close)) depth--;
+                else if (Is(TokenType.Comma) && depth == 1) comma = true;
+                Consume();
+            }
+            while (depth > 0);
+            return comma;
+        }
+
+        /// <summary><c>(x, y) = value;</c>, <c>(Number health, Vector at) = value;</c> or <c>define (health, at) = value;</c>.
+        /// The operator is checked when the code is compiled: only '=' takes a tuple apart.</summary>
+        Destructuring ParseDestructuring(bool parseSemicolon)
+        {
+            StartNode();
+            var define = ParseOptional(TokenType.Define);
+            var pattern = ParseDestructuringPattern(define is not null);
+            var assignment = Kind.IsAssignmentOperator() ? Consume() : ParseExpected(TokenType.Equal);
+            var value = GetContainExpression();
+            var result = EndNode(new Destructuring(define, pattern, assignment, value));
+            ParseSemicolon(parseSemicolon);
+            return result;
+        }
+
+        /// <summary>The parentheses a tuple is taken apart into. After 'define (' they hold only names (and parentheses).</summary>
+        DestructuringPattern ParseDestructuringPattern(bool namesOnly)
+        {
+            StartNode();
+            var left = ParseExpected(TokenType.Parentheses_Open);
+            var elements = new List<DestructuringElement>();
+            do elements.Add(ParseDestructuringElement(namesOnly));
+            while (ParseOptional(TokenType.Comma));
+            var right = ParseExpected(TokenType.Parentheses_Close);
+            return EndNode(new DestructuringPattern(left, elements, right));
+        }
+
+        /// <summary>Where one value goes: parentheses taking it apart in turn, a new variable (a type and a name), '_', or a
+        /// variable that exists.</summary>
+        DestructuringElement ParseDestructuringElement(bool namesOnly)
+        {
+            StartNode();
+            // ((a, b), c): parentheses with a comma between them, then the next value or the end.
+            if (Is(TokenType.Parentheses_Open) && Lookahead(() => SkipTupleParentheses() && (Is(TokenType.Comma) || Is(TokenType.Parentheses_Close))))
+                return EndNode(new DestructuringElement(null, null, null, ParseDestructuringPattern(namesOnly)));
+
+            // define (health, at): a name.
+            if (namesOnly)
+                return EndNode(new DestructuringElement(null, ParseExpected(TokenType.Identifier), null, null));
+
+            // Number health: a type and a name, then the next value or the end.
+            if (Lookahead(() => ParseType().LookaheadValid && Is(TokenType.Identifier) && (Is(TokenType.Comma, 1) || Is(TokenType.Parentheses_Close, 1))))
+            {
+                var type = ParseType();
+                return EndNode(new DestructuringElement(type, ParseExpected(TokenType.Identifier), null, null));
+            }
+
+            // _: a value to skip.
+            if (IsWord("_") && (Is(TokenType.Comma, 1) || Is(TokenType.Parentheses_Close, 1)))
+                return EndNode(new DestructuringElement(null, Consume(), null, null));
+
+            // A variable that exists.
+            return EndNode(new DestructuringElement(null, null, GetContainExpression(), null));
         }
 
         // Parses a struct or statement without the block/struct conflict. Used in places where either an expression or statement is expected.
@@ -1191,10 +1278,24 @@ namespace Deltin.Deltinteger.Compiler.Parse
             ParseExpected(TokenType.Foreach);
             ParseExpected(TokenType.Parentheses_Open);
 
-            // Get the variable.
-            var type = ParseType();
-            var identifier = ParseExpected(TokenType.Identifier);
-            var extended = ParseOptional(TokenType.Exclamation);
+            // Each value taken apart (Destructuring.cs): foreach ((Number id, Vector at) in pairs),
+            // foreach (define (id, at) in pairs). foreach ((Number, Vector) pair in pairs) has a variable.
+            IParseType type = null;
+            Token identifier = null, extended = null, patternDefine = null;
+            DestructuringPattern pattern = null;
+            if ((Is(TokenType.Define) && Is(TokenType.Parentheses_Open, 1)) ||
+                (Is(TokenType.Parentheses_Open) && Lookahead(() => SkipTupleParentheses() && Is(TokenType.In))))
+            {
+                patternDefine = ParseOptional(TokenType.Define);
+                pattern = ParseDestructuringPattern(patternDefine is not null);
+            }
+            else
+            {
+                // Get the variable.
+                type = ParseType();
+                identifier = ParseExpected(TokenType.Identifier);
+                extended = ParseOptional(TokenType.Exclamation);
+            }
 
             // Parse in.
             ParseExpected(TokenType.In);
@@ -1208,7 +1309,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
             var statement = ParseStatement();
 
             // Done
-            return EndTokenCapture(new Foreach(type, identifier, value, statement, extended));
+            return EndTokenCapture(new Foreach(type, identifier, value, statement, extended) { Pattern = pattern, PatternDefine = patternDefine });
         }
 
         Delete ParseDelete()
@@ -1291,38 +1392,34 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     return EndNode(new LambdaType(result, const_, returnType, arrow));
                 }
             }
-            else // This is a lambda with parenthesized parameters.
+            else // A lambda with parenthesized parameters, a tuple, or a type in parentheses.
             {
-                // Get the parameter types.
-                var parameterTypes = ParseDelimitedList(TokenType.Parentheses_Close, () => Kind.IsStartOfType(), () => ParseType());
+                // Get the types. A tuple's can have names: (Number health, Vector at) (Tuples.cs).
+                var elements = ParseDelimitedList(TokenType.Parentheses_Close, () => Kind.IsStartOfType(), ParseTupleTypeElement);
 
                 // End the type list parentheses.
-                ParseExpected(TokenType.Parentheses_Close);
+                var right = ParseExpected(TokenType.Parentheses_Close);
 
-                Token arrow = null;
-                bool isLambda;
-
-                // If an arrow is required, parse the expected arrow.
-                if (parameterTypes.Count != 1 || const_)
+                // A method type: an arrow, which 'const' and '()' need.
+                if (elements.Count == 0 || const_ || Is(TokenType.Arrow))
                 {
-                    arrow = ParseExpected(TokenType.Arrow);
-                    isLambda = true;
-                }
-                // Otherwise, parse the optional arrow.
-                else isLambda = ParseOptional(TokenType.Arrow, out arrow);
+                    var arrow = ParseExpected(TokenType.Arrow);
 
-                // Parse lambda type.
-                if (isLambda)
-                {
+                    // A method type's parameters have no names.
+                    foreach (var element in elements)
+                        if (element.Name)
+                            AddError(IParserError.New(element.Name.Range, "A method type's parameters have no names"));
+
                     // Get the return type.
                     var returnType = ParseType();
 
                     // Done.
-                    return EndNode(new LambdaType(parameterTypes, const_, returnType, arrow));
+                    return EndNode(new LambdaType(elements.Select(element => element.Type).ToList(), const_, returnType, arrow));
                 }
-                else
+                // One type in parentheses.
+                else if (elements.Count == 1 && !elements[0].Name)
                 {
-                    IParseType child = parameterTypes[0];
+                    IParseType child = elements[0].Type;
 
                     // Get the array indices
                     int arrayCount = ParseTypeArray();
@@ -1330,7 +1427,28 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     // Done.
                     return EndNode(new GroupType(child, arrayCount));
                 }
+                // A tuple: two or more types.
+                else
+                {
+                    if (elements.Count == 1)
+                        AddError(IParserError.New(elements[0].Range, "A tuple has two values or more"));
+
+                    // Get the array indices
+                    int arrayCount = ParseTypeArray();
+
+                    // Done.
+                    return EndNode(new TupleTypeContext(elements, right, arrayCount));
+                }
             }
+        }
+
+        /// <summary>A type in parentheses, with the name a tuple can give it: 'Number' or 'Number health' (Tuples.cs).</summary>
+        TupleTypeElement ParseTupleTypeElement()
+        {
+            StartNode();
+            var type = ParseType();
+            ParseOptional(TokenType.Identifier, out Token name);
+            return EndNode(new TupleTypeElement(type, name));
         }
 
         int ParseTypeArray()
@@ -1351,6 +1469,9 @@ namespace Deltin.Deltinteger.Compiler.Parse
             SkipTags();
             ParseAttributes();
             var typeParse = ParseType();
+            // An operator: Vec2 operator +(...).
+            if (functionDeclaration && typeParse.LookaheadValid && IsOperatorName())
+                return true;
             return typeParse.LookaheadValid && (ParseExpected(TokenType.Identifier) && (
                 // This is a declaration if the following token is:
                 Is(TokenType.Semicolon) ||   // End declaration statement.
@@ -1364,10 +1485,21 @@ namespace Deltin.Deltinteger.Compiler.Parse
             ));
         });
 
+        /// <summary>A constructor: 'constructor', maybe after a '#' comment (its documentation) and modifiers.</summary>
         bool IsConstructor() => Lookahead(() =>
         {
+            while (Is(TokenType.ActionComment)) Consume();
             ParseAttributes();
             return Is(TokenType.Constructor);
+        });
+
+        /// <summary>A destructor (Destructors.cs): the word 'destructor' and '(', maybe after a '#' comment and modifiers
+        /// (an error). "void destructor()" and "Number destructor;" are declarations, which are checked first.</summary>
+        bool IsDestructor() => Lookahead(() =>
+        {
+            while (Is(TokenType.ActionComment)) Consume();
+            ParseAttributes();
+            return IsWord("destructor") && Is(TokenType.Parentheses_Open, 1);
         });
 
         /// <summary>Determines if the current context is a type cast.</summary>
@@ -1605,6 +1737,10 @@ namespace Deltin.Deltinteger.Compiler.Parse
             var attributes = ParseAttributes();
             var type = ParseType();
 
+            // An operator: Vec2 operator +(Vec2 left, Vec2 right): value;
+            if (IsOperatorName())
+                return ParseOperator(metaComment, tags, attributes, type);
+
             // Get the identifier.
             var identifier = ParseExpected(TokenType.Identifier);
 
@@ -1677,6 +1813,51 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 var (InitialValue, Ext, Id, Macro, StartToken, EndToken, Target) = ParseVariableElements();
                 return EndNode(new VariableDeclaration(attributes, type, identifier, InitialValue, Ext, Id, Macro, StartToken, EndToken, metaComment, Target) { Tags = tags });
             }
+        }
+
+        /// <summary>
+        /// After a declaration's type: the word 'operator', an operator and '(' (OperatorOverloads.cs). 'operator' is a
+        /// word with this meaning only there, so a variable or method named operator still is one. The compiler says
+        /// which operators can be given: any is read here, so that it can. (Tokens are looked at in order: the lexer
+        /// reads one only after the one before it.)
+        /// </summary>
+        bool IsOperatorName() => IsWord("operator") && Lexer.ScanTokenAt(Token + 1)?.TokenType is
+            TokenType.Add or TokenType.Subtract or TokenType.Multiply or TokenType.Divide or TokenType.Modulo or TokenType.Hat or
+            TokenType.EqualEqual or TokenType.NotEqual or TokenType.LessThan or TokenType.LessThanOrEqual or TokenType.GreaterThan or
+            TokenType.GreaterThanOrEqual or TokenType.Exclamation or TokenType.And or TokenType.Or or TokenType.PlusPlus or
+            TokenType.MinusMinus or TokenType.Squiggle or TokenType.Pipe or TokenType.NullCoalesce
+            && Is(TokenType.Parentheses_Open, 2);
+
+        /// <summary>
+        /// An operator, after its type: <c>operator +(Vec2 left, Vec2 right): value;</c>, or with a block as a method's
+        /// body. It is a method whose name is the operator (the '+'), with no type arguments and no subroutine.
+        /// </summary>
+        FunctionContext ParseOperator(MetaComment metaComment, List<TagSyntax> tags, AttributeTokens attributes, IParseType type)
+        {
+            var operatorWord = Consume();
+            var symbol = Consume();
+            foreach (var tag in tags)
+                AddError(IParserError.New(tag.Name?.Range ?? tag.At.Range, $"Tags go on variables: @{tag.Name?.Text} can't be on an operator"));
+
+            ParseExpected(TokenType.Parentheses_Open);
+            var parameters = ParseParameters();
+            ParseExpected(TokenType.Parentheses_Close);
+            var typeArgs = new List<TypeArgContext>();
+
+            // Its value: Vec2 operator -(Vec2 value): {X: -value.X, Y: -value.Y};
+            if (ParseOptional(TokenType.Colon, out var colon))
+            {
+                var value = GetContainExpression();
+                var endToken = CurrentOrLast;
+                ParseSemicolon();
+                return EndNode(new FunctionContext(attributes, type, symbol, typeArgs, parameters, colon, value, endToken, metaComment) { OperatorWord = operatorWord });
+            }
+            // No body (the compiler says it needs one).
+            if (ParseOptional(TokenType.Semicolon, out var semicolon))
+                return EndNode(new FunctionContext(attributes, type, symbol, typeArgs, parameters, null, null, null, null, metaComment) { Semicolon = semicolon, OperatorWord = operatorWord });
+
+            var block = ParseBlock();
+            return EndNode(new FunctionContext(attributes, type, symbol, typeArgs, parameters, block, null, null, null, metaComment) { OperatorWord = operatorWord });
         }
 
         /// <summary>After a declaration's name: '{' and then 'get' or 'set' (who can use the set may come before it). A
@@ -1884,6 +2065,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
         ConstructorContext ParseConstructor()
         {
+            var doc = ParseMetaComment();
             var attributes = ParseAttributes();
             var constructor = ParseExpected(TokenType.Constructor);
             ParseExpected(TokenType.Parentheses_Open);
@@ -1899,7 +2081,21 @@ namespace Deltin.Deltinteger.Compiler.Parse
             // Get the constructor's block.
             Block block = ParseBlock();
 
-            return new ConstructorContext(attributes, constructor, parameters, subroutineName, block);
+            return new ConstructorContext(attributes, constructor, parameters, subroutineName, block) { Doc = doc };
+        }
+
+        /// <summary>Parses a destructor like a constructor: <c>destructor() ["Subroutine name"] { ... }</c>.</summary>
+        DestructorContext ParseDestructor()
+        {
+            var doc = ParseMetaComment();
+            var attributes = ParseAttributes();
+            var destructor = Consume();
+            ParseExpected(TokenType.Parentheses_Open);
+            var parameters = ParseParameters();
+            ParseExpected(TokenType.Parentheses_Close);
+            Token subroutineName = ParseOptional(TokenType.String);
+            Block block = ParseBlock();
+            return new DestructorContext(attributes, destructor, parameters, subroutineName, block) { Doc = doc };
         }
 
         NewExpression ParseNew()
@@ -1942,19 +2138,53 @@ namespace Deltin.Deltinteger.Compiler.Parse
             return EndNode(new CreateArray(values, left, right));
         }
 
-        ExpressionGroup ParseGroup()
+        /// <summary>An expression in parentheses, or a tuple value: (5, v), (health: 5, at: v) (Tuples.cs).</summary>
+        IParseExpression ParseGroup()
         {
             StartNode();
             // Start the parentheses.
             var left = ParseExpected(TokenType.Parentheses_Open);
 
+            // A tuple's values can have names: 'health: 5'.
+            StartNode();
+            var firstName = ParseTupleValueName();
+
             // Get the expression.
             var expression = GetContainExpression();
+
+            // A tuple value: a comma after the first value, or a name before it.
+            if (firstName is not null || Is(TokenType.Comma))
+            {
+                var values = new List<TupleValueSyntax> { EndNode(new TupleValueSyntax(firstName, expression)) };
+                while (ParseOptional(TokenType.Comma))
+                {
+                    StartNode();
+                    var name = ParseTupleValueName();
+                    values.Add(EndNode(new TupleValueSyntax(name, GetContainExpression())));
+                }
+
+                if (values.Count == 1)
+                    AddError(IParserError.New(values[0].Range, "A tuple has two values or more"));
+
+                var tupleRight = ParseExpected(TokenType.Parentheses_Close);
+                return EndNode(new TupleExpression(values, left, tupleRight));
+            }
+            PopNodeStack();
 
             // End the parentheses.
             var right = ParseExpected(TokenType.Parentheses_Close);
 
             return EndNode(new ExpressionGroup(expression, left, right));
+        }
+
+        /// <summary>The name of a tuple's value, 'health' in 'health: 5', or null when it has none.</summary>
+        Token ParseTupleValueName()
+        {
+            if (!Is(TokenType.Identifier) || !Is(TokenType.Colon, 1))
+                return null;
+            var name = Consume();
+            Consume();
+            return name;
         }
 
         void ParseTypeCast()
@@ -2659,8 +2889,13 @@ namespace Deltin.Deltinteger.Compiler.Parse
             {
                 if (IsConstructor())
                 {
-                    AddError(IParserError.New(CurrentOrLast.Range, "An interface has no constructor: the classes that implement it have theirs"));
+                    AddError(IParserError.New(Lexer.ScanTokenAt(Token + MetaCommentLength()).Range, "An interface has no constructor: the classes that implement it have theirs"));
                     ParseConstructor();
+                }
+                else if (IsDestructor())
+                {
+                    AddError(IParserError.New(Lexer.ScanTokenAt(Token + MetaCommentLength()).Range, "An interface has no destructor: the classes that implement it have theirs"));
+                    ParseDestructor();
                 }
                 else if (IsDeclaration(true))
                 {
@@ -2821,6 +3056,8 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     context.Declarations.Add(ParseVariableOrFunctionDeclaration());
                 else if (IsConstructor())
                     context.Constructors.Add(ParseConstructor());
+                else if (IsDestructor())
+                    context.Destructors.Add(ParseDestructor());
                 else
                 {
                     // TODO: error recovery
@@ -2898,6 +3135,9 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 while (!Is(TokenType.CurlyBracket_Close) && !IsFinished)
                     if (IsDeclaration(true))
                         context.Declarations.Add(ParseVariableOrFunctionDeclaration());
+                    // A record is never deleted: the compiler says so (Destructors.cs).
+                    else if (IsDestructor())
+                        context.Destructors.Add(ParseDestructor());
                     else
                     {
                         var before = Token;
@@ -2993,6 +3233,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 else if (IsModifierWord("abstract")) tokens.Abstract = token = Consume();
                 else if (IsModifierWord("sealed")) tokens.Sealed = token = Consume();
                 else if (IsModifierWord("readonly")) tokens.Readonly = token = Consume();
+                else if (IsModifierWord("owned")) tokens.Owned = token = Consume();
                 // 'const' before a lambda type ("const () => void action") is the type's: a constant lambda.
                 else if (Is(TokenType.Const) && !IsConstLambdaType()) tokens.Const = token = Consume();
                 else break;
@@ -3003,7 +3244,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
         }
 
         /// <summary>
-        /// The word ('abstract', 'sealed', 'readonly') used as a modifier: followed by what a declaration goes on with, a
+        /// The word ('abstract', 'sealed', 'readonly', 'owned') used as a modifier: followed by what a declaration goes on with, a
         /// type, another modifier, or 'class'. Anywhere else it is a name, as it was before these modifiers.
         /// </summary>
         bool IsModifierWord(string word) => IsWord(word) && (Lexer.ScanTokenAt(Token + 1)?.TokenType switch
@@ -3013,6 +3254,13 @@ namespace Deltin.Deltinteger.Compiler.Parse
             TokenType.Public or TokenType.Private or TokenType.Protected or TokenType.Static or TokenType.Override or
             TokenType.Virtual or TokenType.Recursive or TokenType.GlobalVar or TokenType.PlayerVar or TokenType.Ref or
             TokenType.In or TokenType.Persist => true,
+            // A type that starts with '(' and the name after it: a tuple, "readonly (Number, Vector) Spawn;" (Tuples.cs),
+            // or a method type, "readonly (Number) => Number Twice;". A call, "readonly(5);", is no type and a name.
+            TokenType.Parentheses_Open => Lookahead(() =>
+            {
+                Consume();
+                return ParseType().LookaheadValid && Is(TokenType.Identifier);
+            }),
             _ => false
         });
 

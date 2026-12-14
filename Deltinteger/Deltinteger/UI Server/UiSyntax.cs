@@ -152,8 +152,23 @@ class UiSyntax
             attrs = Attributes(constructor.Attributes),
             accessR = R(AccessToken(constructor.Attributes)?.Range),
             subroutine = constructor.SubroutineName is null ? null : Extras.RemoveQuotes(constructor.SubroutineName.Text),
-            body = ExportStatement(constructor.Block, 0)
+            body = ExportStatement(constructor.Block, 0),
+            // Its '#' comment, shown on its page and deleted with it.
+            doc = constructor.Doc?.GetContents(),
+            cmR = R(constructor.Doc?.Range)
         }).ToArray(),
+        // Its destructor (Destructors.cs), which delete runs: the first, as a class has one (the compiler says so).
+        destructor = classContext.Destructors.Select(destructor => new
+        {
+            // The whole destructor, from the word "destructor" to the end of its block.
+            r = R(Span((destructor.Attributes?.AllAttributes.FirstOrDefault() ?? destructor.DestructorToken)?.Range, destructor.Block?.Range)),
+            keyR = R(destructor.DestructorToken?.Range),
+            subroutine = destructor.SubroutineName is null ? null : Extras.RemoveQuotes(destructor.SubroutineName.Text),
+            body = ExportStatement(destructor.Block, 0),
+            // Its '#' comment, shown on its page and deleted with it.
+            doc = destructor.Doc?.GetContents(),
+            cmR = R(destructor.Doc?.Range)
+        }).FirstOrDefault(),
         doc = classContext.Doc?.GetContents(),
         // A record: its values are the members with recordField, made from what its parentheses hold.
         record = classContext.Record is null ? null : new
@@ -378,6 +393,11 @@ class UiSyntax
             accessR = R(AccessToken(function.Attributes)?.Range),
             macro = function.Colon is null && function.MacroValue is null ? (bool?)null : true,
             macroValue = function.MacroValue is null ? null : Summary(function.MacroValue.Range),
+            // Where its value is written, so the editor can change it.
+            macroValueR = R(function.MacroValue?.Range),
+            // An operator of a struct (OperatorOverloads.cs): name is the operator, "+"; the word 'operator' is at operatorR.
+            @operator = function.OperatorWord is null ? (bool?)null : true,
+            operatorR = R(function.OperatorWord?.Range),
             subroutine = function.Subroutine?.Name is null ? null : Extras.RemoveQuotes(function.Subroutine.Name.Text),
             doc = function.MetaComment?.GetContents(),
             // The # comment above the function, which its range includes.
@@ -455,6 +475,18 @@ class UiSyntax
                 value = ExportExpression(assignment.Value, next)
             },
             Increment increment => new { k = "increment", r, cm, cmR, target = ExportExpression(increment.VariableExpression, next), dec = increment.Decrement ? true : (bool?)null },
+            // A tuple taken apart: (x, y) = Find(); define (health, at) = Find(); (Destructuring.cs).
+            Destructuring destructuring => new
+            {
+                k = "destructure",
+                r,
+                cm,
+                cmR,
+                define = destructuring.Define is null ? (bool?)null : true,
+                targets = ExportPattern(destructuring.Pattern, next),
+                op = destructuring.AssignmentToken?.Text,
+                value = ExportExpression(destructuring.Value, next)
+            },
             VariableDeclaration variable => new
             {
                 k = "define",
@@ -504,6 +536,9 @@ class UiSyntax
                 cmR,
                 name = foreachLoop.Identifier?.Text,
                 type = TypeText(foreachLoop.Type),
+                // Each value taken apart in place of a variable: foreach ((Number id, Vector at) in pairs).
+                targets = foreachLoop.Pattern is null ? null : ExportPattern(foreachLoop.Pattern, next),
+                define = foreachLoop.PatternDefine is null ? (bool?)null : true,
                 of = ExportExpression(foreachLoop.Expression, next),
                 body = ExportStatement(foreachLoop.Statement, next)
             },
@@ -525,6 +560,19 @@ class UiSyntax
             _ => new { k = "other", r, cm, cmR, type = statement.GetType().Name }
         };
     }
+
+    /// <summary>
+    /// Where each value of a tuple taken apart goes: { k: "new", name, type } a new variable (type null after 'define ('),
+    /// { k: "set", e } a variable that exists, { k: "skip", type } a value skipped, { k: "nested", targets } a tuple in
+    /// it taken apart too.
+    /// </summary>
+    object?[]? ExportPattern(DestructuringPattern? pattern, int depth) => pattern?.Elements?.Select(element => element switch
+    {
+        { Nested: not null } => new { k = "nested", r = R(element.Range), targets = depth > MaxDepth ? null : ExportPattern(element.Nested, depth + 1) },
+        { IsSkip: true } => new { k = "skip", r = R(element.Range), type = TypeText(element.Type) },
+        { Name: not null } => new { k = "new", r = R(element.Range), name = element.Name.Text, nameR = R(element.Name.Range), type = TypeText(element.Type) },
+        _ => (object)new { k = "set", r = R(element.Range), e = ExportExpression(element.Expression, depth + 1) }
+    }).ToArray();
 
     // ~ Expressions ~
 
@@ -588,6 +636,13 @@ class UiSyntax
             ThisExpression => new { k = "this", r },
             RootExpression => new { k = "root", r },
             ExpressionGroup group => new { k = "group", r, value = ExportExpression(group.Expression, next) },
+            // A tuple value: (5, v), (health: 5, at: v) (Tuples.cs).
+            TupleExpression tuple => new
+            {
+                k = "tuple",
+                r,
+                values = tuple.Values?.Select(value => new { name = value.Name?.Text, nameR = R(value.Name?.Range), v = ExportExpression(value.Value, next) }).ToArray()
+            },
             ValueInArray valueInArray => new { k = "index", r, array = ExportExpression(valueInArray.Array, next), index = ExportExpression(valueInArray.Index, next) },
             CreateArray array => new
             {

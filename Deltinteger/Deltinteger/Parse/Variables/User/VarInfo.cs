@@ -43,6 +43,8 @@ namespace Deltin.Deltinteger.Parse
         public bool Readonly { get; set; }
         /// <summary>Declared const: a macro whose value is known when the code compiles (ClassModifiers.cs).</summary>
         public bool IsConst { get; set; }
+        /// <summary>Declared owned: an object's field whose entity delete destroys (Destructors.cs).</summary>
+        public bool Owned { get; set; }
         /// <summary>Declared with '?' ("Player? target"): its values may be null (NullSafety.cs).</summary>
         public bool Nullable { get; set; }
         /// <summary>Its tags: @Setting, @Hud, @Inspect (Tags.cs).</summary>

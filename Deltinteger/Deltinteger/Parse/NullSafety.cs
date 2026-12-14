@@ -278,15 +278,19 @@ public static class NullSafety
     }
 
     /// <summary>A variable defined with a value: as an assignment of it.</summary>
-    public static void OnDefine(ParseInfo parseInfo, Var var, VariableDeclaration declaration)
+    public static void OnDefine(ParseInfo parseInfo, Var var, VariableDeclaration declaration) =>
+        OnDefineValue(parseInfo, var, var.InitialValueExpression, declaration.InitialValue?.Range);
+
+    /// <summary>A new variable given a value: its declaration's, or its part of a tuple taken apart (Destructuring.cs),
+    /// null when that isn't written in a tuple value.</summary>
+    public static void OnDefineValue(ParseInfo parseInfo, Var var, IExpression? value, DocRange? range)
     {
-        var value = var.InitialValueExpression;
         if (value is null)
             return;
         if (!var.Nullable && CanBeNull(var.CodeType))
         {
             var what = MaybeNull(value, parseInfo.NullFlow);
-            if (what is not null && declaration.InitialValue?.Range is DocRange range)
+            if (what is not null && range is not null)
                 parseInfo.Script.Diagnostics.Warning($"{what} may be null here, and {var.Name} can't hold null: {HowToCheck(what)}, or declare {var.Name} as {var.CodeType.GetName()}?", range);
         }
         parseInfo.NullFlow?.Assign(Id(var), KnownNonNull(value, parseInfo.NullFlow));

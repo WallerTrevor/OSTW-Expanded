@@ -92,6 +92,9 @@ namespace Deltin.Deltinteger.Parse
 
             if (!_deleteValue.Type().CanBeDeleted)
                 parseInfo.Script.Diagnostics.Error($"Type '{_deleteValue.Type().Name}' cannot be deleted", deleteContext.Deleting.Range);
+            // The destructors it can run (Destructors.cs), for the recursion check.
+            else
+                Destructors.OnDelete(parseInfo, _deleteValue.Type(), deleteContext.DeleteToken.Range);
 
             parseInfo.NotifyCreatesAction(deleteContext.DeleteToken.Range);
         }
@@ -103,12 +106,27 @@ namespace Deltin.Deltinteger.Parse
             // Object reference to delete.
             Element delete = (Element)_deleteValue.Parse(actionSet);
 
+            // What the classes its object can be of run first: destructors, and what owned fields hold (Destructors.cs).
+            // The object is kept in a variable, as a destructor can change what the expression gives.
+            var cleanup = DeleteCleanup.Plan(actionSet, _deleteValue.Type());
+            if (cleanup is not null && !cleanup.IsSteady(_deleteValue))
+                delete = DeleteCleanup.Keep(actionSet, delete, _deleteValue.Type().Name);
+
             // Class data.
             var classData = actionSet.Translate.DeltinScript.GetComponent<ClassData>();
 
-            // Ensure the value is not zero.
-            var builder = IfBuilder.If(actionSet, classData.IsReferenceValid(delete), () =>
+            // Ensure the value is not zero. With a cleanup, and without class generations (which tell an object's old
+            // references from new ones), also that the object is not deleted already: a second delete of the same
+            // reference would run its cleanup again (Destructors.cs).
+            var valid = classData.IsReferenceValid(delete);
+            if (cleanup is not null && !classData.UseClassGenerations)
+                valid = Element.And(valid, Element.ValueInArray(classData.ClassIndexes.GetVariable(), delete));
+
+            var builder = IfBuilder.If(actionSet, valid, () =>
             {
+                // Its class's cleanup, while its class ID and fields are still there.
+                cleanup?.Emit(actionSet, delete);
+
                 // Increment generation
                 if (classData.UseClassGenerations)
                     classData.ClassGenerations.Modify(actionSet, Operation.Add, Element.Num(1), null, [classData.GetPointer(delete)]);

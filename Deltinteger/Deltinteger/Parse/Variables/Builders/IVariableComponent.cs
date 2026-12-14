@@ -107,6 +107,7 @@ namespace Deltin.Deltinteger.Parse.Variables.Build
             {
                 AttributeType.Const => new ConstComponent(attributeContext.Range),
                 AttributeType.Readonly => new ReadonlyComponent(attributeContext.Range),
+                AttributeType.Owned => new OwnedComponent(attributeContext.Range),
                 _ => new AttributeComponent(attributeContext.Type, attributeContext.Range)
             });
             return true;

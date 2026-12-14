@@ -41,6 +41,10 @@ namespace Deltin.Deltinteger.Parse
             CodeType = deltinScript.Types.Any();
         }
 
+        /// <summary>Whether the expression is a variable that doesn't exist. Its error is given already, and its type is
+        /// Any: a check that wants a tuple, a record or an array would only add a second error that says Any.</summary>
+        public static bool Is(IExpression expression) => expression is CallVariableAction { Calling: MissingVariable };
+
         public bool IsStatement() => true;
         public Scope ReturningScope() => null;
         public CodeType Type() => CodeType;

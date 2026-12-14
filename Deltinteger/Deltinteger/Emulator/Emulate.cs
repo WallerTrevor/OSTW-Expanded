@@ -129,6 +129,9 @@ public class EmulateScript
 
     public EmulateValue GetGlobalVariableValue(string name) => state.GetGlobalVariable(name).Value;
 
+    /// <summary>The effects, texts and other entities the rules made and did not destroy.</summary>
+    public EmulateEntities Entities => state.Entities;
+
     public void SetGlobalVariableValue(string name, EmulateValue value) => state.GetGlobalVariable(name).Value = value;
 
     public EmulateValue? GetPlayerVariableValue(string playerName, string variableName)
@@ -210,6 +213,8 @@ public class EmulateState
 
     public IEmulateLogger Logger { get; }
     public PlayerList PlayerList { get; }
+    /// <summary>The entities made and not destroyed (EmulateEntities).</summary>
+    public EmulateEntities Entities { get; }
     /// <summary>The emulation the rules run in: its time and random values.</summary>
     public EmulateScript? Script { get; }
     /// <summary>The rule's Event Player: null in a rule for the whole game.</summary>
@@ -224,6 +229,7 @@ public class EmulateState
         Script = script;
         globalVariableSet = new();
         PlayerList = new();
+        Entities = new();
     }
 
     public EmulateState(EmulateState other)
@@ -233,6 +239,7 @@ public class EmulateState
         Script = other.Script;
         globalVariableSet = other.globalVariableSet;
         PlayerList = other.PlayerList;
+        Entities = other.Entities;
         EventPlayer = other.EventPlayer;
     }
 
@@ -684,8 +691,17 @@ class EmulateStack(EmulateState state, Rule rule)
                 state.Logger.Log(Evaluate(P(act, 0)).ToString());
                 break;
 
-            // The emulation has no screen: a HUD text is made, and that is all.
-            case "Create HUD Text":
+            // The emulation has no screen or players to act on: an entity is made or destroyed, and that is all.
+            case var create when EmulateEntities.IsCreate(create):
+                state.Entities.Create(create);
+                break;
+
+            case var destroy when EmulateEntities.IsDestroy(destroy):
+                state.Entities.Destroy(destroy, Evaluate(P(act, 0)));
+                break;
+
+            case "Destroy Dummy Bot":
+                state.Entities.DestroyBot(Evaluate(P(act, 1)));
                 break;
 
             case "Call Subroutine":

@@ -13,6 +13,8 @@ namespace Deltin.Deltinteger.Parse
         public Location DefinedAt { get; }
         public List<IElementProvider> DeclaredElements { get; } = new List<IElementProvider>();
         public IConstructorProvider<Constructor>[] Constructors { get; private set; }
+        /// <summary>Its destructor (Destructors.cs), which delete runs; null when it has none.</summary>
+        public DestructorProvider Destructor { get; private set; }
         public ParsedMetaComment Doc { get; }
         /// <summary>The interfaces it says it implements (class Zombie : Enemy, Damageable), read with its meta.</summary>
         public List<Interfaces.ImplementedInterface> Interfaces { get; } = new List<Interfaces.ImplementedInterface>();
@@ -137,6 +139,9 @@ namespace Deltin.Deltinteger.Parse
                     new EmptyConstructorProvider(DefinedAt)
                 };
             }
+
+            // Its destructor (Destructors.cs): one, with no parameters.
+            Destructor = Destructors.GetDestructor(this, _parseInfo, _operationalObjectScope, _typeContext.Destructors);
 
             (Extends as ClassType)?.Elements.AddToScope(_parseInfo.TranslateInfo, _operationalStaticScope, false);
             (Extends as ClassType)?.Elements.AddToScope(_parseInfo.TranslateInfo, _operationalObjectScope, true);

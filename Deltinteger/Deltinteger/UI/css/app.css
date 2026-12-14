@@ -296,6 +296,10 @@ input, select, textarea {
 .class-rows .member-value { min-width: 70px; max-width: 260px; overflow-wrap: anywhere; }
 .class-rows .member-value .starts-as { cursor: text; }
 .class-rows .member-set { min-width: 60px; }
+/* A struct's operators: how code uses one, what it gives and its value, in columns that line up. */
+.operators .enum-cells { display: grid; grid-template-columns: minmax(130px, 1fr) 80px minmax(0, 1.7fr); }
+.operators .enum-cells .enum-name { min-width: 0; }
+.operators .member-value { max-width: none; }
 .member-tag {
   display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid var(--line); border-radius: 3px;
   color: var(--muted); font-size: 11px; line-height: 16px; vertical-align: 1px;
@@ -313,6 +317,8 @@ select.access, select.kind { font-size: 12px; padding: 2px 4px; min-height: 0; c
 .back-link { background: none; border: 0; color: var(--accent); padding: 0; min-height: 0; margin-bottom: 6px; font-size: 13px; }
 .back-link:hover { text-decoration: underline; }
 .class-note { font-size: 12px; margin: -4px 2px 12px; }
+/* Inside a card (WHEN DELETED), the note lines up with the rows above it. */
+.card .class-note { margin: 4px 14px 8px; }
 /* How a function outside classes is called: plainly, or on a value (an extension method). */
 .called-row { margin: -4px 2px 12px; font-size: 12px; }
 .called-row select.called { font-family: ui-monospace, Menlo, Consolas, monospace; }

@@ -107,7 +107,7 @@ namespace Deltin.Deltinteger.Parse
         readonly IVariable DefinedVariable;
 
         // For
-        readonly SetVariableAction Initializer;
+        readonly IStatement Initializer;
         readonly IStatement Iterator;
 
         // Auto-for
@@ -135,8 +135,10 @@ namespace Deltin.Deltinteger.Parse
                     // Variable assignment for initializer
                     else if (forContext.Initializer is Assignment assignment)
                         Initializer = new SetVariableAction(parseInfo, varScope, assignment);
-
-                    // TODO: Throw error on incorrect initializer type.
+                    // Any other statement: a tuple taken apart, for ((i, j) = (0, 10); ...) (Destructuring.cs), or a
+                    // call. It was dropped without a word before.
+                    else
+                        Initializer = parseInfo.GetStatement(varScope, forContext.Initializer);
                 }
             }
             else
@@ -348,19 +350,26 @@ namespace Deltin.Deltinteger.Parse
         readonly IExpression array;
         readonly IStatement block;
         readonly bool isExtended;
+        /// <summary>Each value taken apart, in place of a variable: foreach ((Number id, Vector at) in pairs) (Destructuring.cs).</summary>
+        readonly Destructure.ForeachPattern pattern;
 
         public ForeachAction(ParseInfo parseInfo, Scope scope, Foreach foreachContext)
         {
             parseInfo.NotifyCreatesAction(foreachContext.Range);
             Scope varScope = scope.Child();
 
-            foreachVar = new ForeachVariable(varScope, new ForeachContextHandler(parseInfo, foreachContext)).GetVar();
+            if (foreachContext.Pattern is null)
+                foreachVar = new ForeachVariable(varScope, new ForeachContextHandler(parseInfo, foreachContext)).GetVar();
 
             // Get the array that will be iterated on.
             array = parseInfo.SetIsUsedAsValue(true).GetExpression(scope, foreachContext.Expression);
 
+            // The names the values are taken apart into, their types the array's values' when not written.
+            if (foreachContext.Pattern is not null)
+                pattern = new Destructure.ForeachPattern(parseInfo, varScope, foreachContext, array);
+
             // Strict when struct
-            if (array.Type().Attributes.IsStruct)
+            else if (array.Type().Attributes.IsStruct)
             {
                 // Get the declared variable's type.
                 var variableType = foreachVar.GetDefaultInstance(null).CodeType.GetCodeType(parseInfo.TranslateInfo);
@@ -389,10 +398,13 @@ namespace Deltin.Deltinteger.Parse
         {
             actionSet = actionSet.SetNextComment(Comment);
 
-            ForeachBuilder foreachBuilder = new ForeachBuilder(foreachVar.Name, actionSet, array.Parse(actionSet), actionSet.IsRecursive, isExtended);
+            ForeachBuilder foreachBuilder = new ForeachBuilder(pattern?.IndexName ?? foreachVar.Name, actionSet, array.Parse(actionSet), actionSet.IsRecursive, isExtended);
 
-            // Add the foreach value to the assigner.
-            actionSet.IndexAssigner.Add(foreachVar, foreachBuilder.IndexValue);
+            // Add the foreach value to the assigner, or each part of it to its name.
+            if (pattern is not null)
+                pattern.AddValues(actionSet, foreachBuilder.IndexValue);
+            else
+                actionSet.IndexAssigner.Add(foreachVar, foreachBuilder.IndexValue);
 
             // Translate the block.
             var loopHelper = new LoopFlowHelper(actionSet, false);

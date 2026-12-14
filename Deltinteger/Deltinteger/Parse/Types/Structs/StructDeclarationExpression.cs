@@ -68,7 +68,8 @@ namespace Deltin.Deltinteger.Parse
 
             var scopeHandler = new StructValueScopeHandler(_scope);
 
-            var expectingStruct = _parseInfo.ExpectingType as StructInstance;
+            // A tuple keeps its values by position, not by name: a struct value is not one (Tuples.cs).
+            var expectingStruct = _parseInfo.ExpectingType is StructInstance expectedStruct and not Tuples.TupleType ? expectedStruct : null;
 
             // Parallel will be true by default if a struct is not expected.
             Parallel = expectingStruct?.Attributes.IsStruct ?? !_context.Single;
@@ -79,7 +80,7 @@ namespace Deltin.Deltinteger.Parse
             void AddSpread(DocRange valueRange, DocRange spreadRange)
             {
                         // Make sure the spread value is a struct.
-                        if (_spreadValue.Type() is not StructInstance structInstance)
+                        if (_spreadValue.Type() is not StructInstance structInstance || structInstance is Tuples.TupleType)
                         {
                             _parseInfo.Script.Diagnostics.Error("Spread value must be a struct", valueRange);
                         }
