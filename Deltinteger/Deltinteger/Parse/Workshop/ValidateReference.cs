@@ -149,7 +149,23 @@ public class ValidateReferences
 {
     readonly List<ValidatePointer> validatePoiners = [];
 
-    public void Add(Element validatePointer, string? name, ScriptFile file, DocRange range) => validatePoiners.Add(new(validatePointer, name, file, range));
+    public void Add(Element validatePointer, string? name, ScriptFile file, DocRange range)
+    {
+        // A reference in an array function's lambda (list.Where(drone => drone.Health < 50)) is its Current Array Element
+        // or made from it: the check, actions before the statement, would read the workshop's outside any array, 0.
+        if (UsesArrayElement(validatePointer))
+            return;
+        validatePoiners.Add(new(validatePointer, name, file, range));
+    }
+
+    /// <summary>The workshop's functions whose values after the array are worked out for each of its elements.</summary>
+    static readonly HashSet<string> ArrayFunctions = ["Filtered Array", "Mapped Array", "Sorted Array", "Is True For Any", "Is True For All"];
+
+    /// <summary>Whether a value reads Current Array Element or Index of an array function it is in, not one of its own:
+    /// Drone.All[0] has its own, in the Filtered Array it is made with.</summary>
+    static bool UsesArrayElement(IWorkshopTree? tree) => tree is Element element &&
+        (element.Function.Name is "Current Array Element" or "Current Array Index" ||
+         (ArrayFunctions.Contains(element.Function.Name) ? element.ParameterValues.Take(1) : element.ParameterValues).Any(UsesArrayElement));
 
     public bool Any() => validatePoiners.Count != 0;
 

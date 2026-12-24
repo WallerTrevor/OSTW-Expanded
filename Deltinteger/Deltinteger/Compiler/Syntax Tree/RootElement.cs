@@ -21,6 +21,10 @@ public readonly struct RootElement
     readonly SequenceContext? _sequence = null;
     readonly MachineContext? _machine = null;
     readonly InterfaceContext? _interface = null;
+    readonly WorkQueueContext? _workQueue = null;
+    readonly ShowContext? _show = null;
+    readonly TestContext? _test = null;
+    readonly SaveCodeContext? _saveCode = null;
 
     public RootElement(Import import) => _import = import;
     public RootElement(RuleContext rule) => _rule = rule;
@@ -36,6 +40,10 @@ public readonly struct RootElement
     public RootElement(SequenceContext sequence) => _sequence = sequence;
     public RootElement(MachineContext machine) => _machine = machine;
     public RootElement(InterfaceContext interfaceContext) => _interface = interfaceContext;
+    public RootElement(WorkQueueContext workQueue) => _workQueue = workQueue;
+    public RootElement(ShowContext show) => _show = show;
+    public RootElement(TestContext test) => _test = test;
+    public RootElement(SaveCodeContext saveCode) => _saveCode = saveCode;
 
     /// <summary>The namespace it is written in (Namespaces.cs), or null at the top of a file without
     /// <c>namespace X;</c>.</summary>
@@ -45,7 +53,7 @@ public readonly struct RootElement
 
     /// <summary>The item itself: its rule, class, declaration, event...</summary>
     public object? Syntax => (object?)_import ?? _rule ?? (object?)_classContext ?? _enumContext ?? (object?)_declaration ?? _variables ??
-        (object?)_vanillaRule ?? _typeAlias ?? (object?)_vanillaSettings ?? _event ?? (object?)_listener ?? _sequence ?? (object?)_machine ?? _interface;
+        (object?)_vanillaRule ?? _typeAlias ?? (object?)_vanillaSettings ?? _event ?? (object?)_listener ?? _sequence ?? (object?)_machine ?? _interface ?? (object?)_workQueue ?? _show ?? (object?)_test ?? _saveCode;
 
     public static void Iter(
         IEnumerable<RootElement> rootObjects,
@@ -62,7 +70,11 @@ public readonly struct RootElement
         Action<ListenerContext>? listener = null,
         Action<SequenceContext>? sequence = null,
         Action<MachineContext>? machine = null,
-        Action<InterfaceContext>? interfaceContext = null)
+        Action<InterfaceContext>? interfaceContext = null,
+        Action<WorkQueueContext>? workQueue = null,
+        Action<ShowContext>? show = null,
+        Action<TestContext>? test = null,
+        Action<SaveCodeContext>? saveCode = null)
     {
         foreach (var rootObject in rootObjects)
         {
@@ -80,7 +92,11 @@ public readonly struct RootElement
                 listener,
                 sequence,
                 machine,
-                interfaceContext);
+                interfaceContext,
+                workQueue,
+                show,
+                test,
+                saveCode);
         }
     }
 
@@ -98,7 +114,11 @@ public readonly struct RootElement
         Action<ListenerContext>? listener = null,
         Action<SequenceContext>? sequence = null,
         Action<MachineContext>? machine = null,
-        Action<InterfaceContext>? interfaceContext = null)
+        Action<InterfaceContext>? interfaceContext = null,
+        Action<WorkQueueContext>? workQueue = null,
+        Action<ShowContext>? show = null,
+        Action<TestContext>? test = null,
+        Action<SaveCodeContext>? saveCode = null)
     {
         if (_import is not null) import?.Invoke(_import);
         else if (_rule is not null) rule?.Invoke(_rule);
@@ -114,5 +134,9 @@ public readonly struct RootElement
         else if (_sequence is not null) sequence?.Invoke(_sequence);
         else if (_machine is not null) machine?.Invoke(_machine);
         else if (_interface is not null) interfaceContext?.Invoke(_interface);
+        else if (_workQueue is not null) workQueue?.Invoke(_workQueue);
+        else if (_show is not null) show?.Invoke(_show);
+        else if (_test is not null) test?.Invoke(_test);
+        else if (_saveCode is not null) saveCode?.Invoke(_saveCode);
     }
 }

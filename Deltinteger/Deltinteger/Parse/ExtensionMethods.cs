@@ -36,6 +36,7 @@ public static class ExtensionMethods
     public const string InConstructor = "A constructor can't take this: only a function outside classes and structs can, as in " + Example;
     public const string InEvent = "An event can't take this: only a function outside classes and structs can, as in " + Example;
     public const string InSequence = "A sequence can't take this: only a function outside classes and structs can, as in " + Example;
+    public const string InWorkQueue = "A work queue can't take this: only a function outside classes and structs can, as in " + Example;
     public const string InInterface = "An interface's method can't take this: only a function outside classes and structs can, as in " + Example;
     public static string InType(string method, string type) =>
         $"{method} is in {type}, so it is already called on {Article(type)}: only a function outside classes and structs can take this";

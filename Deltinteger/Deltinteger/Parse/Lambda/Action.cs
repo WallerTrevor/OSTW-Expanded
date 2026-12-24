@@ -42,6 +42,10 @@ namespace Deltin.Deltinteger.Parse.Lambda
 
         public CodeType ReturnType { get; private set; }
 
+        /// <summary>Whether it is an array function's lambda, its parameters Current Array Element and Current Array Index
+        /// (ArrayLambdas.cs).</summary>
+        public bool ForArrayElements { get; private set; }
+
         public CallInfo CallInfo { get; }
         public IRecursiveCallHandler RecursiveCallHandler { get; }
         public bool ResolvedSource => true;
@@ -75,6 +79,7 @@ namespace Deltin.Deltinteger.Parse.Lambda
         public void GetLambdaContent(PortableLambdaType expectingType)
         {
             _resolved = true;
+            ForArrayElements = expectingType?.ForArrayElements ?? false;
 
             // Get the lambda parameters.
             Parameters = new Var[_context.Parameters.Count];

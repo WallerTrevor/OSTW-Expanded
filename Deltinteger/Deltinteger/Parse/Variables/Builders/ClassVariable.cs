@@ -10,7 +10,7 @@ namespace Deltin.Deltinteger.Parse
         {
             RejectAttributes(
                 new AttributeComponentIdentifier(
-                    AttributeType.GlobalVar, AttributeType.PlayerVar,
+                    AttributeType.GlobalVar, AttributeType.PlayerVar, AttributeType.TeamVar,
                     AttributeType.Ref, AttributeType.In, AttributeType.Persist
                 ),
                 new ComponentIdentifier<WorkshopIndexComponent>(),

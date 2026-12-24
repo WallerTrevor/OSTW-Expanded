@@ -35,6 +35,22 @@ namespace Deltin.Deltinteger.Parse
         /// method's call is given the value it is called on first (ExtensionMethods.cs).</summary>
         public static FunctionInvokeResult Choose(InvokeData invokeInfo, IMethod[] functions, List<ParameterValue> values, CodeType[] typeArgs, OverloadError errors)
         {
+            // The built-in assert in the game's code of a build that leaves it out (Asserts.cs): what it uses doesn't count.
+            var translateInfo = invokeInfo.ParseInfo.TranslateInfo;
+            bool leftOut = AssertsComponent.LeavesOut(invokeInfo.ParseInfo, functions);
+            if (leftOut) translateInfo.AnalyzingLeftOut++;
+            try
+            {
+                return ChooseAndCall(invokeInfo, functions, values, typeArgs, errors);
+            }
+            finally
+            {
+                if (leftOut) translateInfo.AnalyzingLeftOut--;
+            }
+        }
+
+        static FunctionInvokeResult ChooseAndCall(InvokeData invokeInfo, IMethod[] functions, List<ParameterValue> values, CodeType[] typeArgs, OverloadError errors)
+        {
             var parseInfo = invokeInfo.ParseInfo;
 
             // Make an OverloadChooser to choose an Overload.
@@ -61,8 +77,8 @@ namespace Deltin.Deltinteger.Parse
             {
                 result.ReturnType = callingMethod.CodeType?.GetCodeType(parseInfo.TranslateInfo).GetRealType(typeArgLinker);
 
-                // Do not track if any of the generics are null.
-                if (overloadChooser.Match.TypeArgs.All(t => t != null))
+                // Do not track if any of the generics are null, or for a test (Tests.cs: what tests use doesn't count).
+                if (overloadChooser.Match.TypeArgs.All(t => t != null) && parseInfo.TranslateInfo.CountsUses)
                     // Track the generics used in the function.
                     parseInfo.Script.Elements.AddTypeArgCall(new TypeArgCall(callingMethod.MethodInfo.Tracker, overloadChooser.Match.TypeArgs));
 
@@ -85,8 +101,14 @@ namespace Deltin.Deltinteger.Parse
                         parseInfo.AsyncInfo.Accept();
                 }
 
+                // The built-in assert's hover comes after the build, with what it costs (Asserts.cs); the call is kept with it.
+                if (AssertsComponent.Is(parseInfo.TranslateInfo, callingMethod))
+                {
+                    if (overloadChooser.ParameterResults?.FirstOrDefault()?.AdditionalData is AssertInfo assertInfo)
+                        assertInfo.CallRange = invokeInfo.Context.Range;
+                }
                 // Add the function hover.
-                parseInfo.Script.AddHover(invokeInfo.Context.Range, callingMethod.GetLabel(parseInfo.TranslateInfo, new LabelInfo()
+                else parseInfo.Script.AddHover(invokeInfo.Context.Range, callingMethod.GetLabel(parseInfo.TranslateInfo, new LabelInfo()
                 {
                     IncludeDocumentation = true,
                     IncludeParameterNames = true,
@@ -223,6 +245,9 @@ namespace Deltin.Deltinteger.Parse
 
         public IWorkshopTree Parse(ActionSet actionSet)
         {
+            // An assert this build leaves out compiles to nothing, its values included (Asserts.cs).
+            if (AssertsComponent.LeftOut(actionSet.DeltinScript, Function))
+                return null;
             actionSet = actionSet.SetNextComment(_comment);
             return Function.Parse(actionSet, new MethodCall(IInvokeResult.GetParameterValuesAsWorkshop(actionSet, this))
             {

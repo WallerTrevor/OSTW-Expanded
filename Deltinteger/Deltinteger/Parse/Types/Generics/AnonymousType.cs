@@ -21,6 +21,14 @@ namespace Deltin.Deltinteger.Parse
             }
         }
         public AnonymousTypeAttributes AnonymousTypeAttributes { get; }
+        /// <summary>Its constraints, from a where clause (GenericConstraints.cs): interfaces, and a class at most.</summary>
+        public List<CodeType> Constraints { get; } = new List<CodeType>();
+        /// <summary>Whether its type's or method's where clauses have been read.</summary>
+        public bool ConstraintsResolved { get; private set; }
+        /// <summary>The type or method it is a type parameter of, for messages.</summary>
+        public string ConstraintOwner { get; set; }
+        Scope _constrainedScope;
+        bool _constrainedScopeMade;
 
         public AnonymousType(string name, AnonymousTypeAttributes attributes) : base(name)
         {
@@ -32,6 +40,26 @@ namespace Deltin.Deltinteger.Parse
         }
 
         public override IGenericUsage GetGenericUsage() => new BridgeAnonymousUsage(this);
+
+        /// <summary>Its where clauses are read. Its constraints are classes and interfaces, so a value is a reference to
+        /// an object: its variables can be set through it, as through a value of a class.</summary>
+        public void SetConstraintsResolved()
+        {
+            ConstraintsResolved = true;
+            if (Constraints.Count > 0)
+                AsReferenceResetSettability = true;
+        }
+
+        /// <summary>With constraints, what their values have (GenericConstraints.cs). Without, nothing.</summary>
+        public override Scope GetObjectScope()
+        {
+            if (!_constrainedScopeMade && ConstraintsResolved)
+            {
+                _constrainedScope = GenericConstraints.ObjectScope(this);
+                _constrainedScopeMade = true;
+            }
+            return _constrainedScope;
+        }
 
         public override CodeType GetRealType(InstanceAnonymousTypeLinker instanceInfo) => instanceInfo != null && instanceInfo.Links.TryGetValue(this, out CodeType result) ? result : this;
 
@@ -52,7 +80,14 @@ namespace Deltin.Deltinteger.Parse
         // Override calls to add a link to the declaration.
         public override void Call(ParseInfo parseInfo, DocRange callRange)
         {
-            base.Call(parseInfo, callRange);
+            // With constraints, its hover says them (GenericConstraints.cs).
+            if (Constraints.Count > 0)
+            {
+                parseInfo.Script.AddToken(callRange, TokenType, TokenModifiers.ToArray());
+                parseInfo.Script.AddHover(callRange, GenericConstraints.Hover(this));
+            }
+            else
+                base.Call(parseInfo, callRange);
             parseInfo.Script.Elements.AddDeclarationCall(this, new DeclarationCall(callRange, false));
         }
 

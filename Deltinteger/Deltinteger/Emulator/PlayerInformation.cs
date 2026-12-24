@@ -16,6 +16,13 @@ public class PlayerInformation(string name, bool isHost)
     public bool IsHost { get; } = isHost;
     /// <summary>The player's personal variable set (Player Variables)</summary>
     public EmulateVariableSet Variables { get; } = new();
+    /// <summary>The way the player faces, in degrees, as Horizontal Facing Angle Of and Vertical Facing Angle Of give it
+    /// (vertical is positive looking down). A test sets it (EmulateScript.SetFacing).</summary>
+    public double HorizontalFacing { get; set; }
+    public double VerticalFacing { get; set; }
+    /// <summary>The buttons the player holds down, by their workshop names (Interact): Is Button Held. A test sets them
+    /// (EmulateScript.HoldButton).</summary>
+    public HashSet<string> HeldButtons { get; } = [];
 }
 
 /// <summary>Holds a list of emulated players.</summary>
@@ -41,6 +48,9 @@ public class PlayerList
         players.Add(instance);
         return instance;
     }
+
+    /// <summary>A player leaves: they are no longer found, and Entity Exists of them is false.</summary>
+    public void RemovePlayer(PlayerInformation player) => players.Remove(player);
 
     /// <summary>Finds the simulated host of the game.</summary>
     public EmulateValue? GetHostValue() => players.FirstOrDefault(p => p.IsHost)?.Value;

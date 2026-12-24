@@ -6,7 +6,8 @@ namespace Deltin.Deltinteger.Elements
 {
     public abstract class MetaElement : IWorkshopTree
     {
-        public int ID { get; }
+        /// <summary>The place in its list. Dead code taking out others (DeadCode.cs) closes up the list.</summary>
+        public int ID { get; internal set; }
         public string Name { get; }
 
         protected MetaElement(int id, string name)

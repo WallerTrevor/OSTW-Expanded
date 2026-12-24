@@ -51,8 +51,32 @@ public class EmulateEntities
         ["Stop Assist"] = "Assist",
     };
 
+    /// <summary>The actions that destroy every entity of a kind.</summary>
+    static readonly Dictionary<string, string> destroyAlls = new()
+    {
+        ["Destroy All Effects"] = "Effect",
+        ["Destroy All Icons"] = "Icon",
+        ["Destroy All HUD Text"] = "HUD Text",
+        ["Destroy All In-World Text"] = "In-World Text",
+        ["Destroy All Progress Bar HUD Text"] = "Progress Bar HUD Text",
+        ["Destroy All Progress Bar In-World Text"] = "Progress Bar In-World Text",
+        ["Destroy All Dummy Bots"] = "Dummy Bot",
+        ["Stop All Damage Modifications"] = "Damage Modification",
+        ["Stop All Assists"] = "Assist",
+    };
+
+    /// <summary>The actions that stop every entity of a kind a player has. Entities have no owner here.</summary>
+    static readonly Dictionary<string, string> stopAllsOfPlayer = new()
+    {
+        ["Stop All Damage Over Time"] = "Damage Over Time",
+        ["Stop All Heal Over Time"] = "Heal Over Time",
+        ["Remove All Health Pools From Player"] = "Health Pool",
+    };
+
     public static bool IsCreate(string action) => creates.ContainsKey(action);
     public static bool IsDestroy(string action) => destroys.ContainsKey(action);
+    public static bool IsDestroyAll(string action) => destroyAlls.ContainsKey(action);
+    public static bool IsStopAllOfPlayer(string action) => stopAllsOfPlayer.ContainsKey(action);
     public static bool IsLastValue(string value) => creates.Values.Any(create => create.Last == value);
 
     readonly Dictionary<double, string> live = new();
@@ -81,6 +105,17 @@ public class EmulateEntities
         if (live.TryGetValue(slot.AsNumber(), out var kind) && kind == "Dummy Bot")
             live.Remove(slot.AsNumber());
     }
+
+    /// <summary>Destroy All Effects and the like: every entity of the action's kind is gone.</summary>
+    public void DestroyAll(string action)
+    {
+        string kind = destroyAlls[action];
+        foreach (var id in live.Where(entity => entity.Value == kind).Select(entity => entity.Key).ToList())
+            live.Remove(id);
+    }
+
+    /// <summary>The entities of the kind a Stop All ... of a player action stops.</summary>
+    public int CountFor(string stopAllOfPlayer) => Count(stopAllsOfPlayer[stopAllOfPlayer]);
 
     /// <summary>The ID a "Last ..." value gives: what the last create action of its kinds made, or 0.</summary>
     public double Last(string value) => last.TryGetValue(value, out var id) ? id : 0;

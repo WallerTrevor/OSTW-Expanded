@@ -36,6 +36,7 @@ namespace Deltin.Deltinteger
             new RunEditor(),
             new RunDecompileClipboard(),
             new RunUi(),
+            new RunLock(),
             new RunDefault()
         };
 
@@ -257,6 +258,57 @@ namespace Deltin.Deltinteger
             if (!IsArg("--ui")) return false;
             Ui.UiServer.Run(Args);
             return true;
+        }
+    }
+
+    /// <summary>
+    /// --lock [folder, file or ds.toml]: writes ds.lock for the project's packages (Parse/Packages.cs), the exact version
+    /// of each one ds.toml's [packages] asks for and the packages they use. The project is the ds.toml given, else the
+    /// nearest one at or above the folder (or file) given, else the current folder's.
+    /// </summary>
+    class RunLock : ArgRunner
+    {
+        public override bool Run()
+        {
+            if (!IsArg("--lock")) return false;
+            NextArg();
+            string target = Path.GetFullPath(GetCurrentArg() ?? Directory.GetCurrentDirectory());
+            string dsToml = FindDsToml(target);
+            if (dsToml is null)
+            {
+                Console.Error.WriteLine($"There's no ds.toml at or above {target}: packages are locked for a project with a ds.toml, whose [packages] lists them.");
+                Environment.ExitCode = 1;
+                return true;
+            }
+            try
+            {
+                var packages = ProjectPackages.ForDsToml(dsToml);
+                var (written, message) = packages.WriteLock();
+                (written ? Console.Out : Console.Error).WriteLine(message);
+                if (written)
+                    foreach (var package in packages.Chosen.Values.OrderBy(package => package.Name, StringComparer.Ordinal))
+                        Console.WriteLine($"  {package.Title}  {PackageLayers.Name(package.Layer)}  {package.Found.WhereInWords}");
+                else
+                    Environment.ExitCode = 1;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"{dsToml} can't be read: {ex.Message}");
+                Environment.ExitCode = 1;
+            }
+            return true;
+        }
+
+        static string FindDsToml(string target)
+        {
+            if (Path.GetFileName(target) == "ds.toml" && File.Exists(target)) return target;
+            var folder = Directory.Exists(target) ? new DirectoryInfo(target) : new FileInfo(target).Directory;
+            for (; folder is not null; folder = folder.Parent)
+            {
+                string candidate = Path.Combine(folder.FullName, "ds.toml");
+                if (File.Exists(candidate)) return candidate;
+            }
+            return null;
         }
     }
 

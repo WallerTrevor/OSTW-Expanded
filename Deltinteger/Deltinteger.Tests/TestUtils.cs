@@ -20,7 +20,9 @@ static class TestUtils
     public static CompileResult Compile(string text,
         bool classGenerations = false,
         ReferenceValidationType referenceValidationStrategy = ReferenceValidationType.Subroutine,
-        string? variablePrefix = null)
+        string? variablePrefix = null,
+        string[]? symbols = null,
+        string[]? maps = null)
     {
         Setup();
         var d = new Diagnostics();
@@ -36,7 +38,9 @@ static class TestUtils
                 LogDeleteReferenceZero = classGenerations,
                 GlobalReferenceValidation = classGenerations,
                 ReferenceValidationType = referenceValidationStrategy,
-                VariablePrefix = variablePrefix
+                VariablePrefix = variablePrefix,
+                Symbols = symbols?.ToList(),
+                Maps = maps?.ToList()
             })
         });
         return new(ds.WorkshopCode, d, ds.WorkshopRules);
@@ -200,6 +204,34 @@ readonly record struct TickEmulationResult(EmulateScript Emulation, EmulationLog
     public readonly TickEmulationResult AddPlayer(string name)
     {
         Emulation.AddPlayer(name, name == TestUtils.HostName);
+        return this;
+    }
+
+    /// <summary>A player leaves: their rules stop, and Player Left Match rules run for them from the next tick.</summary>
+    public readonly TickEmulationResult RemovePlayer(string name)
+    {
+        Emulation.RemovePlayer(name);
+        return this;
+    }
+
+    /// <summary>Sets a player variable, as if a rule did between ticks.</summary>
+    public readonly TickEmulationResult SetPlayerVariable(string playerName, string variableName, EmulateValue value)
+    {
+        Emulation.SetPlayerVariableValue(playerName, variableName, value);
+        return this;
+    }
+
+    /// <summary>Turns a player: Horizontal and Vertical Facing Angle Of, in degrees (vertical is positive looking down).</summary>
+    public readonly TickEmulationResult SetFacing(string playerName, double horizontal, double vertical)
+    {
+        Emulation.SetFacing(playerName, horizontal, vertical);
+        return this;
+    }
+
+    /// <summary>A player holds a button down, or lets it go (Is Button Held): by its workshop name, Interact.</summary>
+    public readonly TickEmulationResult HoldButton(string playerName, string button, bool held = true)
+    {
+        Emulation.HoldButton(playerName, button, held);
         return this;
     }
 

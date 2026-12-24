@@ -57,6 +57,11 @@ namespace Deltin.Deltinteger.Parse
                 classType.Elements.AddToScope(_parseInfo.TranslateInfo, StaticScope, false);
             }
 
+            // Drone.All, Drone.Count and Drone.Where(...) (EntityQueries.cs): its own, not inherited, and only where the
+            // name isn't taken.
+            if (Generics.Length == 0)
+                EntityQueries.AddTo(StaticScope, this, _parseInfo.TranslateInfo.Types);
+
             // Add constructors.
             Constructors = new Constructor[_definedInitializer.Constructors.Length];
             for (int i = 0; i < _definedInitializer.Constructors.Length; i++)

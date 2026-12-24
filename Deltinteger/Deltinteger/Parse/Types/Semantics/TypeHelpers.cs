@@ -65,7 +65,10 @@ namespace Deltin.Deltinteger.Parse
             return SpreadPipeType(type).All(t => !t.IsConstant() && !type.Attributes.IsStruct);
         }
 
-        public static bool IsLikeNumber(CodeType type) => SpreadPipeType(type).Any(type => type is NumberType || type is BooleanType);
+        public static bool IsLikeNumber(CodeType type) => SpreadPipeType(type).Any(type => Kinds.IsNumber(type) || type is BooleanType);
+
+        /// <summary>A Vector, a Position or a Direction (Kinds.cs).</summary>
+        public static bool IsLikeVector(CodeType type) => SpreadPipeType(type).Any(Kinds.IsVector);
 
         public static bool IsBoolean(CodeType type) => SpreadPipeType(type).Any(type => type is BooleanType);
 
@@ -94,7 +97,9 @@ namespace Deltin.Deltinteger.Parse
             {
                 if (SpreadPipeType(baseType).Any(baseType => AreFunctionallyEqual(baseType, otherType, EqualitySettings.AnyAndInheritanceOk)
                     // An interface: the class (or interface) says it implements it. Parents are checked below.
-                    || Interfaces.InterfaceType.Implements(baseType, otherType)))
+                    || Interfaces.InterfaceType.Implements(baseType, otherType)
+                    // A type parameter is each of its constraints (where T : Damageable).
+                    || GenericConstraints.Implements(baseType, otherType)))
                 {
                     return true;
                 }
@@ -136,6 +141,11 @@ namespace Deltin.Deltinteger.Parse
 
                 // Number compatibility
                 if (IsLikeNumber(a) && IsLikeNumber(b))
+                    return true;
+
+                // A Position or a Direction is a Vector, and one kind goes where another does: a warning says so,
+                // not an error (Kinds.cs).
+                if (IsLikeVector(a) && IsLikeVector(b))
                     return true;
             }
 
@@ -285,8 +295,11 @@ namespace Deltin.Deltinteger.Parse
             return type;
         }
 
-        public static CodeType UnionWith(CodeType a, CodeType? b)
+        public static CodeType UnionWith(CodeType a, CodeType? b, Elements.ITypeSupplier? types = null)
         {
+            // A Position or a Direction is a Vector (Kinds.cs).
+            if (Kinds.Join(types, a, b) is CodeType joined)
+                return joined;
             if (b is null || AreEqual(a, b) || IsAny(a))
                 return a;
 

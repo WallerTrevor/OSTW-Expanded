@@ -27,18 +27,26 @@ namespace Deltin.Deltinteger.Parse
         private double Priority { get; }
         private Subroutine Subroutine { get; }
 
-        public TranslateRule(DeltinScript deltinScript, RuleAction ruleAction)
+        /// <param name="entry">A rule template's value (RuleTemplates.cs): the rule made for it, whose names read it.</param>
+        public TranslateRule(DeltinScript deltinScript, RuleAction ruleAction, RuleTemplate.Entry entry = null)
         {
             DeltinScript = deltinScript;
             IsGlobal = ruleAction.EventType == RuleEvent.OngoingGlobal;
-            Name = ruleAction.Name;
+            Name = entry?.Name ?? ruleAction.Name;
             EventType = ruleAction.EventType;
-            Team = ruleAction.Team;
-            Player = ruleAction.Player;
+            Team = entry?.Team ?? ruleAction.Team;
+            Player = entry?.Player ?? ruleAction.Player;
             Disabled = ruleAction.Disabled;
             Priority = ruleAction.Priority;
 
             ActionSet = new ActionSet(this, null, Actions);
+
+            // The template's names read this rule's value, in this rule only.
+            if (entry is not null)
+            {
+                ActionSet = ActionSet.ContainVariableAssigner();
+                ruleAction.Template.Bind(ActionSet, entry);
+            }
 
             GetConditions(ruleAction);
 
@@ -105,6 +113,7 @@ namespace Deltin.Deltinteger.Parse
             rule.Conditions = Conditions.ToArray();
             rule.Disabled = Disabled;
             rule.Priority = Priority;
+            rule.Made = Actions;
             return rule;
         }
 

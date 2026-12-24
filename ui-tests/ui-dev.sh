@@ -22,6 +22,9 @@ case "$1" in
     restart|start)
         stop
         target="${2:-$PWD}"
+        # Empty the log first: the server's own "> log" happens in the background, and until then the loop below
+        # could read the last server's address.
+        : > "$RUN/ui-server.log"
         DOTNET_ROOT="$HOME/.dotnet" nohup "$BIN" --ui "$target" --no-browser --port 7600 --ui-root "$UI" > "$RUN/ui-server.log" 2>&1 &
         echo $! > "$RUN/pid"
         for i in $(seq 1 80); do grep -q "http://127.0.0.1:" "$RUN/ui-server.log" 2>/dev/null && break; sleep 0.25; done

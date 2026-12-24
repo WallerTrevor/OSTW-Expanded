@@ -53,11 +53,15 @@ namespace Deltin.Deltinteger.Elements
                 return element;
             }},
             {"Angle Difference", element => {
+                // From the first angle to the second, wrapped within 180 degrees either way: "the result is positive if
+                // the second angle is greater than the first angle, otherwise the result is zero or negative" (the
+                // workshop). It was folded without its sign, so AngleDifference(10, 350) gave 20, not -20.
                 if (element.ParameterValues[0] is NumberElement a && element.ParameterValues[1] is NumberElement b)
                 {
-                    double diff = Math.Abs(a.Value - b.Value) % 360;
-                    if (diff > 180) diff = 360 - diff;
-                    return diff;
+                    double difference = (b.Value - a.Value) % 360;
+                    if (difference > 180) difference -= 360;
+                    else if (difference <= -180) difference += 360;
+                    return difference;
                 }
                 return element;
             }},
@@ -196,7 +200,8 @@ namespace Deltin.Deltinteger.Elements
             }},
             {"Divide", element => OptimizeMultiplyOperation(
                 element,
-                op      : (a, b) => a / b,
+                // Dividing by zero gives zero in the workshop (as in the emulator's Ratio), not Infinity: 5 / 0 is 0.
+                op      : (a, b) => b == 0 ? 0 : a / b,
                 areEqual: (a, b) => 1,
                 false
             )},
@@ -235,6 +240,19 @@ namespace Deltin.Deltinteger.Elements
                 }
                 return element;
             }},
+            {"If-Then-Else", element => {
+                // A test known to be true or false picks its value: dead code works tests out (DeadCode.cs), as in
+                // flag ? 7 : 8 with flag only ever false.
+                bool? test = element.ParameterValues[0] switch
+                {
+                    NumberElement number => number.Value != 0,
+                    Element constant when constant.TryGetConstant(out bool known) => known,
+                    _ => null
+                };
+                if (test is bool picked && element.ParameterValues[picked ? 1 : 2] is Element chosen)
+                    return chosen;
+                return element;
+            }},
             {"Last Of", element => {
                 if (((Element)element.ParameterValues[0]).Function.Name == "Array")
                 {
@@ -267,14 +285,12 @@ namespace Deltin.Deltinteger.Elements
                 NumberElement a = element.ParameterValues[0] as NumberElement;
                 NumberElement b = element.ParameterValues[1] as NumberElement;
 
+                // Modulo by zero gives zero in the workshop (as in the emulator), not NaN: 5 % 0 is 0.
                 if (a != null && b != null)
-                    return a.Value % b.Value;
+                    return b.Value == 0 ? 0 : a.Value % b.Value;
 
-                if (a != null)
-                {
-                    if (a.Value == 0) return 0;
-                    if (a.Value == 1) return 1;
-                }
+                // 1 % x isn't always 1: it is 0 when x is 1, 0 or 0.5, so only 0 % x folds.
+                if (a != null && a.Value == 0) return 0;
 
                 if (b != null && b.Value == 0) return 0;
 
@@ -429,9 +445,10 @@ namespace Deltin.Deltinteger.Elements
                     // Value in array
                     if (array.Function.Name == "Array")
                     {
+                        // A switch's skip counts are a skip's markers' (DynamicSkip), not elements: one of them stays as it is.
                         int index = (int)Math.Round(num.Value, MidpointRounding.AwayFromZero);
-                        if (index >= 0 && index < array.ParameterValues.Length)
-                            return (Element)array.ParameterValues[index];
+                        if (index >= 0 && index < array.ParameterValues.Length && array.ParameterValues[index] is Element picked)
+                            return picked;
                     }
                     
                     // First value

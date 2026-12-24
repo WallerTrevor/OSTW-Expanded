@@ -27,9 +27,10 @@ class UiSyntax
 
     UiSyntax(string text) => lines = text.Split('\n');
 
-    public static object Export(string text)
+    public static object Export(string text, Compiler.Parse.ParserSettings? parser = null)
     {
-        var document = new Document(new Uri("inmemory://ostw-ui/script.ostw"), text);
+        // Parsed with the build's symbols (UiBuild.cs), so the lines an #if leaves out aren't shown as code.
+        var document = new Document(new Uri("inmemory://ostw-ui/script.ostw"), text, parser ?? Compiler.Parse.ParserSettings.Default);
         var parse = document.ParseResult;
         var exporter = new UiSyntax(text);
         var items = new List<object?>();
@@ -50,7 +51,11 @@ class UiSyntax
                     listener => items.Add(exporter.ExportListener(listener)),
                     sequence => items.Add(exporter.ExportSequence(sequence)),
                     machine => items.Add(exporter.ExportMachine(machine)),
-                    interfaceContext => items.Add(exporter.ExportInterface(interfaceContext)));
+                    interfaceContext => items.Add(exporter.ExportInterface(interfaceContext)),
+                    workQueue => items.Add(exporter.ExportWorkQueue(workQueue)),
+                    show => items.Add(exporter.ExportShow(show)),
+                    test => items.Add(exporter.ExportTest(test)),
+                    saveCode => items.Add(exporter.ExportSaveCode(saveCode)));
 
         var errors = parse?.ParserErrors.Select(error => new { message = error.Message(), r = R(error.Range) }).ToArray();
 
@@ -75,7 +80,25 @@ class UiSyntax
             nameR = R(Span(syntax.Name.FirstOrDefault()?.Range, syntax.Name.LastOrDefault()?.Range)),
             inside = syntax.Inside is null ? (bool?)null : true
         }).ToArray();
-        return new { items, errors, itemNs, namespaces, usings };
+        // #if lines (Directives.cs): each line, whether the lines after it are built, and the parts left out (whole
+        // lines, given as [first, last]).
+        var directives = parse?.Directives is Compiler.Parse.DirectiveResult found ? new
+        {
+            lines = found.Lines.Select(line => new
+            {
+                k = line.Kind.ToString().ToLowerInvariant(),
+                cond = line.Condition.Length == 0 ? null : line.Condition,
+                line = line.Range.Start.Line,
+                r = R(line.Range),
+                live = line.Live ? (bool?)null : false,
+                on = line.Building ? true : (bool?)null,
+                depth = line.Depth == 0 ? (int?)null : line.Depth,
+                names = line.Names.Count == 0 ? null : line.Names
+            }).ToArray(),
+            leftOut = found.LeftOut.Select(range => new[] { range.Start.Line, range.End.Line }).ToArray(),
+            symbols = found.Symbols.ToArray()
+        } : null;
+        return new { items, errors, itemNs, namespaces, usings, directives };
     }
 
     // ~ Root items ~
@@ -107,7 +130,40 @@ class UiSyntax
             valueR = R(setting.Value?.Range)
         }).ToArray(),
         conditions = rule.Conditions?.Select(ExportCondition).ToArray(),
-        body = ExportStatement(rule.Statement, 0)
+        body = ExportStatement(rule.Statement, 0),
+        // A class's rule (ObjectRules.cs): 'for' and the player variable whose object it runs for ("rule for self"),
+        // and 'every' and how often it runs ("rule every 0.25"), each with where it is written.
+        forR = R(rule.ForToken?.Range),
+        forVar = rule.ForVariable?.Text,
+        forVarR = R(rule.ForVariable?.Range),
+        everyKeyR = R(rule.EveryToken?.Range),
+        every = Summary(rule.Every?.Range),
+        everyR = R(rule.Every?.Range),
+        // A class's rule's '#' comment, shown on its page and deleted with it.
+        doc = rule.Doc?.GetContents(),
+        cmR = R(rule.Doc?.Range),
+        // A rule template (RuleTemplates.cs): for hero in [...].
+        template = ExportTemplate(rule.Template)
+    };
+
+    /// <summary>A rule template's head (Parse/RuleTemplates.cs): 'for', its one name or the names its values are taken
+    /// apart into, 'in' and the list. A list written out gives where each of its values is, however many, and a
+    /// tuple value's parts: one rule is made for each value.</summary>
+    object? ExportTemplate(RuleTemplateSyntax? template) => template is null ? null : new
+    {
+        r = R(template.Range),
+        forR = R(template.ForToken?.Range),
+        name = template.Name?.Text,
+        nameR = R(template.Name?.Range),
+        targets = ExportPattern(template.Pattern, 1),
+        patternR = R(template.Pattern?.Range),
+        inR = R(template.InToken?.Range),
+        list = ExportExpression(template.List, 1),
+        values = (template.List as CreateArray)?.Values?.Select(value => new
+        {
+            r = R(value.Range),
+            parts = (value as TupleExpression)?.Values?.Select(part => R(part.Value?.Range)).ToArray()
+        }).ToArray()
     };
 
     object ExportCondition(IfCondition condition)
@@ -137,11 +193,15 @@ class UiSyntax
         name = classContext.Identifier?.Text,
         nameR = R(classContext.Identifier?.Range),
         generics = classContext.Generics?.Select(generic => generic.Identifier?.Text).ToArray(),
+        // Its where clauses (GenericConstraints.cs).
+        constraints = ExportConstraints(classContext.Constraints),
         inherits = classContext.Inheriting?.Select(TypeText).ToArray(),
         // The ':' and where each type after it is written, so the editor can add and remove the interfaces it implements.
         inheritR = R(classContext.InheritToken?.Range),
         inheritsR = classContext.Inheriting?.Select(type => R(type.Range)).ToArray(),
         members = classContext.Declarations.Select(ExportDeclaration).ToArray(),
+        // Its rules, which run for each of its objects (ObjectRules.cs).
+        rules = classContext.Rules.Count == 0 ? null : classContext.Rules.Select(ExportRule).ToArray(),
         constructors = classContext.Constructors.Select(constructor => new
         {
             // The whole constructor, from its first attribute ("public") to the end of its block.
@@ -239,6 +299,106 @@ class UiSyntax
         doc = sequence.MetaComment?.GetContents(),
         cmR = R(sequence.MetaComment?.Range),
         body = ExportStatement(sequence.Block, 0)
+    };
+
+    /// <summary>A work queue: "workqueue Reward(Player player, Number amount) 2 per tick { ... }", work any rule adds and a
+    /// rule of its own does a few at a time (Parse/WorkSpread.cs).</summary>
+    object ExportWorkQueue(WorkQueueContext workQueue) => new
+    {
+        k = "workqueue",
+        // The whole queue, from its # comment to the end of its block.
+        r = R(workQueue.Range),
+        name = workQueue.Identifier?.Text,
+        nameR = R(workQueue.Identifier?.Range),
+        @params = workQueue.Parameters?.Select(ExportParameter).ToArray(),
+        // From the first parameter to the last, to replace them all.
+        paramsR = R(workQueue.Parameters?.Count > 0 ? Span(workQueue.Parameters[0].Range, workQueue.Parameters[^1].Range) : null),
+        // The word "workqueue". A pace goes between the values and the body (edits.js: setPace).
+        workqueueR = R(workQueue.WorkQueueToken?.Range),
+        pace = ExportPace(workQueue.Pace, 1),
+        doc = workQueue.MetaComment?.GetContents(),
+        cmR = R(workQueue.MetaComment?.Range),
+        body = ExportStatement(workQueue.Block, 0)
+    };
+
+    /// <summary>A show: "show ShieldRing for each player while (EventPlayer().shield > 0) { ... }", what its create
+    /// actions make, there while its condition holds, for the game or for each player (Parse/Shows.cs).</summary>
+    object ExportShow(ShowContext show) => new
+    {
+        k = "show",
+        // The whole show, from its # comment to the end of its block.
+        r = R(show.Range),
+        name = show.Identifier?.Text,
+        nameR = R(show.Identifier?.Range),
+        showR = R(show.ShowToken?.Range),
+        // "for each player" (to take away), or null for the game's.
+        forEach = show.ForToken is not null ? true : (bool?)null,
+        forR = R(show.ForToken is null ? null : Span(show.ForToken.Range, (show.PlayerToken ?? show.EachToken ?? show.ForToken).Range)),
+        // The word "while" and the condition. A condition is taken away from "while" to the body (edits.js: setShowCondition).
+        whileR = R(show.WhileToken?.Range),
+        cond = ExportExpression(show.Condition, 0),
+        doc = show.MetaComment?.GetContents(),
+        cmR = R(show.MetaComment?.Range),
+        body = ExportStatement(show.Block, 0)
+    };
+
+    /// <summary>A test: 'test "Double works" for 2 players { ... }', run in the fork's emulator when the project compiles
+    /// and never part of the workshop code (Parse/Tests.cs).</summary>
+    object ExportTest(TestContext test) => new
+    {
+        k = "test",
+        // The whole test, from its # comment to the end of its block.
+        r = R(test.Range),
+        // The name without its quotes, and where the string is (quotes included).
+        name = test.Name?.Text.RemoveQuotes(),
+        nameR = R(test.Name?.Range),
+        testR = R(test.TestToken?.Range),
+        // Its players ("for 2 players", taken away or changed as a whole), or null for none.
+        players = test.PlayerCount is not null && int.TryParse(test.PlayerCount.Text, out int count) ? count : (int?)null,
+        forR = R(test.ForToken is null ? null : Span(test.ForToken.Range, (test.PlayersToken ?? test.PlayerCount ?? test.ForToken).Range)),
+        doc = test.MetaComment?.GetContents(),
+        cmR = R(test.MetaComment?.Range),
+        body = ExportStatement(test.Block, 0)
+    };
+
+    /// <summary>A save code: "playervar savecode Progress { level(1, 50); quests[24]; }", variables kept between games in a
+    /// code players copy down (Parse/SaveCodes/SaveCodes.cs).</summary>
+    object ExportSaveCode(SaveCodeContext saveCode) => new
+    {
+        k = "savecode",
+        // The whole save code, from its # comment to its closing brace.
+        r = R(saveCode.Range),
+        name = saveCode.Identifier?.Text,
+        nameR = R(saveCode.Identifier?.Range),
+        // Each player's variables (playervar), or the game's.
+        playervar = saveCode.PlayerVar is null ? (bool?)null : true,
+        // The "playervar" or "globalvar" written before "savecode", and the word "savecode".
+        scopeR = R((saveCode.PlayerVar ?? saveCode.GlobalVar)?.Range),
+        savecodeR = R(saveCode.SaveCodeToken?.Range),
+        // The braces: entries go before the closing one.
+        openR = R(saveCode.Open?.Range),
+        closeR = R(saveCode.Close?.Range),
+        // In the order the code keeps them: "level(1, 50);", "quests[24];".
+        entries = saveCode.Entries.Select(entry => new
+        {
+            r = R(entry.Range),
+            name = entry.Identifier?.Text,
+            nameR = R(entry.Identifier?.Range),
+            count = ExportExpression(entry.Count, 1),
+            min = ExportExpression(entry.Min, 1),
+            max = ExportExpression(entry.Max, 1)
+        }).ToArray(),
+        doc = saveCode.MetaComment?.GetContents(),
+        cmR = R(saveCode.MetaComment?.Range)
+    };
+
+    /// <summary>A loop's or a work queue's pace: "4 per tick" or "1 every 0.5", the count and the seconds as values.</summary>
+    object? ExportPace(LoopPace? pace, int depth) => pace is null ? null : new
+    {
+        r = R(pace.Range),
+        count = ExportExpression(pace.Count, depth),
+        // A wait of a tick ("per tick"), or of the seconds given ("every").
+        every = pace.EveryToken is null ? null : ExportExpression(pace.Seconds, depth) ?? new { k = "missing", r = R(pace.EveryToken.Range) }
     };
 
     /// <summary>A machine: "playervar machine Brain { state Idle { ... } state Chase { ... } exit { ... } }", in one state
@@ -354,7 +514,9 @@ class UiSyntax
             type = TypeText(variable.Type),
             // Where the type is written, so the editor can change it (a struct's fields).
             typeR = R(variable.Type?.Range),
-            scope = variable.Attributes?.GlobalVar is not null ? "global" : variable.Attributes?.PlayerVar is not null ? "player" : null,
+            scope = variable.Attributes?.GlobalVar is not null ? "global" : variable.Attributes?.PlayerVar is not null ? "player"
+                // A team variable (TeamVariables.cs): a value for each team, in a global variable.
+                : variable.Attributes?.TeamVar is not null ? "team" : null,
             id = variable.ID?.Text,
             extended = variable.Extended is null ? (bool?)null : true,
             macro = variable.MacroSymbol is null ? (bool?)null : true,
@@ -387,6 +549,9 @@ class UiSyntax
             nameR = R(function.Identifier?.Range),
             ret = TypeText(function.Type),
             typeArgs = function.TypeArguments?.Select(typeArg => typeArg.Identifier?.Text).ToArray(),
+            // Its where clauses (GenericConstraints.cs), and the ')' a new one goes after.
+            constraints = ExportConstraints(function.Constraints),
+            closeR = R(function.ParametersClose?.Range),
             @params = function.Parameters?.Select(ExportParameter).ToArray(),
             attrs = Attributes(function.Attributes),
             attrsR = AttributeRanges(function.Attributes),
@@ -516,7 +681,7 @@ class UiSyntax
             },
             ElseIf elseIf => new { k = "elseif", r, cm, cmR, cond = ExportExpression(elseIf.Expression, next), then = ExportStatement(elseIf.Statement, next) },
             Else elseStatement => new { k = "else", r, cm, cmR, then = ExportStatement(elseStatement.Statement, next) },
-            While whileLoop => new { k = "while", r, cm, cmR, cond = ExportExpression(whileLoop.Condition, next), body = ExportStatement(whileLoop.Statement, next) },
+            While whileLoop => new { k = "while", r, cm, cmR, cond = ExportExpression(whileLoop.Condition, next), pace = ExportPace(whileLoop.Pace, next), body = ExportStatement(whileLoop.Statement, next) },
             For forLoop => new
             {
                 k = "for",
@@ -526,6 +691,8 @@ class UiSyntax
                 init = ExportStatement(forLoop.Initializer, next),
                 cond = ExportExpression(forLoop.Condition, next),
                 iter = ExportStatement(forLoop.Iterator, next),
+                // 4 per tick, 1 every 0.5 (Parse/WorkSpread.cs).
+                pace = ExportPace(forLoop.Pace, next),
                 body = ExportStatement(forLoop.Block, next)
             },
             Foreach foreachLoop => new
@@ -540,6 +707,7 @@ class UiSyntax
                 targets = foreachLoop.Pattern is null ? null : ExportPattern(foreachLoop.Pattern, next),
                 define = foreachLoop.PatternDefine is null ? (bool?)null : true,
                 of = ExportExpression(foreachLoop.Expression, next),
+                pace = ExportPace(foreachLoop.Pace, next),
                 body = ExportStatement(foreachLoop.Statement, next)
             },
             Switch switchStatement => new
@@ -551,7 +719,8 @@ class UiSyntax
                 value = ExportExpression(switchStatement.Expression, next),
                 body = switchStatement.Statements?.Select(child => ExportStatement(child, next)).ToArray()
             },
-            SwitchCase switchCase => new { k = "case", r, cm, cmR, value = ExportExpression(switchCase.Value, next), isDefault = switchCase.IsDefault ? true : (bool?)null },
+            // A case: case Circle(radius) when radius > 5: (SwitchPatterns.cs), or default.
+            SwitchCase switchCase => new { k = "case", r, cm, cmR, value = ExportExpression(switchCase.Value, next), guard = ExportExpression(switchCase.Guard, next), isDefault = switchCase.IsDefault ? true : (bool?)null },
             Return returnStatement => new { k = "return", r, cm, cmR, value = ExportExpression(returnStatement.Expression, next) },
             Break => new { k = "break", r, cm, cmR },
             Continue => new { k = "continue", r, cm, cmR },
@@ -659,12 +828,19 @@ class UiSyntax
                 args = newExpression.Parameters?.Select(parameter => new { name = parameter.PickyParameter?.Text, v = ExportExpression(parameter.Expression, next) }).ToArray()
             },
             TypeCast cast => new { k = "cast", r, type = TypeText(cast.Type), value = ExportExpression(cast.Expression, next) },
-            LambdaExpression lambda => new { k = "lambda", r, @params = lambda.Parameters?.Select(parameter => parameter.Identifier?.Text).ToArray() },
+            // A lambda: its value, when it is one (drone => drone.Health < 50), for wording array functions and queries.
+            LambdaExpression lambda => new
+            {
+                k = "lambda",
+                r,
+                @params = lambda.Parameters?.Select(parameter => parameter.Identifier?.Text).ToArray(),
+                body = lambda.Statement is ExpressionStatement statement ? ExportExpression(statement.Expression, next) : null
+            },
             AsyncContext asyncContext => new { k = "async", r, value = ExportExpression(asyncContext.Expression, next) },
             StructDeclarationContext => new { k = "structValue", r },
             // A value said not to be null: value!.
             NonNullExpression nonNull => new { k = "nonNull", r, value = ExportExpression(nonNull.Value, next) },
-            // A switch expression: value switch { A or B => x, _ => y }.
+            // A switch expression: value switch { A or B => x, Circle(radius) when radius > 5 => y, _ => z }.
             SwitchExpression switchExpression => new
             {
                 k = "switchExpr",
@@ -674,6 +850,7 @@ class UiSyntax
                 {
                     discard = arm.Discard is null ? (bool?)null : true,
                     patterns = arm.Patterns?.Select(pattern => ExportExpression(pattern, next)).ToArray(),
+                    guard = ExportExpression(arm.Guard, next),
                     result = ExportExpression(arm.Result, next)
                 }).ToArray()
             },
@@ -692,6 +869,17 @@ class UiSyntax
     }
 
     // ~ Helpers ~
+
+    /// <summary>where T : Damageable, Healable: the type parameter and each type, with where they are written, so the
+    /// editor can add a type to a clause, or a clause, and take one away (GenericConstraints.cs).</summary>
+    object[]? ExportConstraints(List<WhereClause>? clauses) => clauses is null || clauses.Count == 0 ? null : clauses.Select(clause => (object)new
+    {
+        param = clause.TypeParameter?.Text,
+        paramR = R(clause.TypeParameter?.Range),
+        whereR = R(clause.Where?.Range),
+        types = clause.Types.Select(TypeText).ToArray(),
+        typesR = clause.Types.Select(type => R(type.Range)).ToArray()
+    }).ToArray();
 
     static int[]? R(DocRange? range) =>
         range?.Start is null || range.End is null ? null : [range.Start.Line, range.Start.Character, range.End.Line, range.End.Character];

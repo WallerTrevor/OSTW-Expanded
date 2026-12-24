@@ -45,6 +45,7 @@ namespace Deltin.Deltinteger.Parse
             {
                 ReturningValue = parseInfo.SetExpectType(parseInfo.ReturnType).GetExpression(scope, returnContext.Expression);
                 NullSafety.CheckReturn(parseInfo, ReturningValue, returnContext.Expression.Range);
+                Kinds.CheckReturn(parseInfo, parseInfo.ReturnType, ReturningValue.Type(), returnContext.Expression.Range);
 
                 if (parseInfo.ReturnType != null &&
                     // Make sure that the return type matches.

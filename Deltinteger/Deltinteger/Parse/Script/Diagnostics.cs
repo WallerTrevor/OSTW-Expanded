@@ -147,7 +147,8 @@ namespace Deltin.Deltinteger.Parse
                     Message = _diagnostics[i].message,
                     Range = _diagnostics[i].range ?? null,
                     Severity = (DiagnosticSeverity)_diagnostics[i].severity,
-                    Source = _diagnostics[i].source
+                    Source = _diagnostics[i].source,
+                    Tags = _diagnostics[i].unnecessary ? new OmniSharp.Extensions.LanguageServer.Protocol.Models.Container<OmniSharp.Extensions.LanguageServer.Protocol.Models.DiagnosticTag>(OmniSharp.Extensions.LanguageServer.Protocol.Models.DiagnosticTag.Unnecessary) : null
                 };
 
             return new PublishDiagnosticsParams()

@@ -76,6 +76,9 @@ namespace Deltin.Deltinteger.Parse
                 _operationalObjectScope.AddType(new GenericCodeTypeInitializer(type));
             }
 
+            // Their constraints: where T : Damageable (GenericConstraints.cs).
+            GenericConstraints.Resolve(_parseInfo, _operationalStaticScope, GenericTypes, _typeContext.Constraints, Name);
+
             if (IsAbstract && IsSealed)
                 _parseInfo.Script.Diagnostics.Error("A class can't be both abstract and sealed: an abstract class is made only through the classes that extend it", _typeContext.Sealed.Range);
 
@@ -145,6 +148,14 @@ namespace Deltin.Deltinteger.Parse
 
             (Extends as ClassType)?.Elements.AddToScope(_parseInfo.TranslateInfo, _operationalStaticScope, false);
             (Extends as ClassType)?.Elements.AddToScope(_parseInfo.TranslateInfo, _operationalObjectScope, true);
+
+            // Its rules, run for each of its objects (ObjectRules.cs). A class with type parameters has objects of each
+            // type given, which one rule can't tell apart.
+            foreach (var rule in _typeContext.Rules)
+                if (GenericTypes.Length > 0)
+                    _parseInfo.Error($"{Name} has type parameters, so it can't have rules: its objects of each type given would each need their own", rule.RuleToken.Range);
+                else
+                    new ObjectRule(_parseInfo, this, rule, _operationalObjectScope, _operationalStaticScope);
 
             _onReady.Set();
 

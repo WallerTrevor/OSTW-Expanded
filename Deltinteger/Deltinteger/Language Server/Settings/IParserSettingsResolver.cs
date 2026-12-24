@@ -23,19 +23,15 @@ namespace Deltin.Deltinteger.LanguageServer.Settings
     // Watches ostw module files.
     public class ParserSettingsResolver : AbstractSettingsHandler<TomlFile<ParserSettingsResolver.ModuleSettingFileImport>>, IParserSettingsResolver
     {
+        readonly LanguageServerBuilder _builder;
+
         // Watch for changes to files named module.json.
-        public ParserSettingsResolver(LanguageServerBuilder builder) : base(builder, "**/module.json") { }
+        public ParserSettingsResolver(LanguageServerBuilder builder) : base(builder, "**/module.json") { _builder = builder; }
 
-        // Gets the ParserSettings for the specified uri.
-        public ParserSettings GetParserSettings(Uri uri)
-        {
-            var settingsFile = GetSettingsFromUri(uri);
-            if (settingsFile == null) return ParserSettings.Default;
-            return new ParserSettings()
-            {
-
-            };
-        }
+        // Gets the ParserSettings for the specified uri: the symbols of the project's ds.toml, which #if lines test
+        // (Directives.cs). The compile parses with the same, so a file is parsed once a change.
+        public ParserSettings GetParserSettings(Uri uri) =>
+            ParserSettings.ForSymbols(_builder.ProjectSettings?.GetProjectSettings(uri).Settings?.Symbols);
 
         protected override IEnumerable<string> GetFilesInWorkspaceFolder(string workspaceFolder) =>
             Directory.GetFiles(workspaceFolder, "module.json", SearchOption.AllDirectories);

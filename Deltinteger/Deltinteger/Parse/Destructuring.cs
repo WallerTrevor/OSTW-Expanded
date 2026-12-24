@@ -144,22 +144,23 @@ class Pattern : Target
     /// <summary>The keys of the tuple's (or record's) values, in order, once its type is known.</summary>
     string[] _keys = [];
 
-    public Pattern(ParseInfo parseInfo, Scope scope, DestructuringPattern syntax, bool namesOnly, bool inForeach) : base(syntax.Range)
+    /// <param name="documentation">What the new names' hovers say, if anything (a rule template's names).</param>
+    public Pattern(ParseInfo parseInfo, Scope scope, DestructuringPattern syntax, bool namesOnly, bool inForeach, MarkupBuilder? documentation = null) : base(syntax.Range)
     {
         _syntax = syntax;
-        _items = syntax.Elements.Select(element => From(parseInfo, scope, element, namesOnly, inForeach)).ToArray();
+        _items = syntax.Elements.Select(element => From(parseInfo, scope, element, namesOnly, inForeach, documentation)).ToArray();
         for (int i = 0; i < _items.Length; i++)
             _items[i].Position = i;
     }
 
-    static Target From(ParseInfo parseInfo, Scope scope, DestructuringElement element, bool namesOnly, bool inForeach)
+    static Target From(ParseInfo parseInfo, Scope scope, DestructuringElement element, bool namesOnly, bool inForeach, MarkupBuilder? documentation)
     {
         if (element.Nested is not null)
-            return new Pattern(parseInfo, scope, element.Nested, namesOnly, inForeach);
+            return new Pattern(parseInfo, scope, element.Nested, namesOnly, inForeach, documentation);
         if (element.IsSkip)
             return new SkipTarget(parseInfo, scope, element);
         if (element.Name is not null)
-            return new NewTarget(parseInfo, scope, element, inForeach);
+            return new NewTarget(parseInfo, scope, element, inForeach, documentation);
 
         // A foreach takes its values apart into new variables only.
         if (inForeach)
@@ -308,17 +309,19 @@ class NewTarget : Target
     readonly Scope _scope;
     readonly DestructuringElement _syntax;
     readonly bool _inForeach;
+    readonly MarkupBuilder? _documentation;
     /// <summary>The type written, or null for 'define' and a name after 'define (': the value's.</summary>
     readonly CodeType? _written;
 
     public Var? Variable { get; private set; }
 
-    public NewTarget(ParseInfo parseInfo, Scope scope, DestructuringElement syntax, bool inForeach) : base(syntax.Range)
+    public NewTarget(ParseInfo parseInfo, Scope scope, DestructuringElement syntax, bool inForeach, MarkupBuilder? documentation = null) : base(syntax.Range)
     {
         _parseInfo = parseInfo;
         _scope = scope;
         _syntax = syntax;
         _inForeach = inForeach;
+        _documentation = documentation;
         if (syntax.Type is not null and not ITypeContextHandler { Infer: true })
             _written = TypeFromContext.GetCodeTypeFromContext(parseInfo, scope, syntax.Type);
     }
@@ -327,7 +330,7 @@ class NewTarget : Target
 
     public override void Bind(ParseInfo parseInfo, CodeType? type, IExpression? literal, DocRange valueRange)
     {
-        var handler = new NewVariableContext(_parseInfo, _syntax);
+        var handler = new NewVariableContext(_parseInfo, _syntax, _documentation);
         var variableType = _written ?? type ?? parseInfo.TranslateInfo.Types.Any();
         Variable = _inForeach
             ? new ForeachPartVariable(_scope, handler, variableType).GetVar()
@@ -335,6 +338,9 @@ class NewTarget : Target
 
         if (_written is not null && type is not null && !CodeTypeHelpers.DoesTypeImplement(_written, type))
             parseInfo.Script.Diagnostics.Error($"The {Ordinal}value is {Article(type.GetName())}, which can't go into {Variable.Name}, {Article(_written.GetName())}", _syntax.Type?.Range ?? Range);
+        // A Direction into a Position (Kinds.cs).
+        else if (_written is not null)
+            Kinds.CheckVariable(parseInfo, Variable.Name, _written, type, literal is not null ? valueRange : _syntax.Type?.Range ?? Range);
 
         // A value that may be null in a variable without '?'; then what the variable is known to be (NullSafety.cs).
         if (!_inForeach)
@@ -385,6 +391,9 @@ class SetTarget : Target
         if (type is not null && _type.Operations.GetOperation(AssignmentOperator.Equal, type) is null
             && !(_type.Operations.DefaultAssignment && CodeTypeHelpers.IsCompatibleWithAny(_type) && CodeTypeHelpers.IsCompatibleWithAny(type)))
             parseInfo.Script.Diagnostics.Error($"The {Ordinal}value is {Article(type.GetName())}, which can't go into {_resolve.SetVariable!.Calling.Name}, {Article(_type.GetNameOrAny())}", _range);
+        // A Direction into a Position (Kinds.cs).
+        else
+            Kinds.CheckVariable(parseInfo, _resolve.SetVariable!.Calling.Name, _type, type, literal is not null ? valueRange : _range);
 
         var value = literal ?? new PartValue(type ?? _type);
         _propertyValue = new PartValue(type ?? _type);
@@ -457,8 +466,9 @@ sealed class PartValue(CodeType type) : IExpression
 }
 
 /// <summary>A new variable's name and type, written in the parentheses.</summary>
-class NewVariableContext(ParseInfo parseInfo, DestructuringElement syntax) : IVarContextHandler
+class NewVariableContext(ParseInfo parseInfo, DestructuringElement syntax, MarkupBuilder? documentation = null) : IVarContextHandler
 {
+    public MarkupBuilder? Documentation() => documentation;
     public ParseInfo ParseInfo { get; } = parseInfo;
     public Location GetDefineLocation() => ParseInfo.Script.GetLocation(GetNameRange());
     public string GetName() => syntax.Name.GetText();

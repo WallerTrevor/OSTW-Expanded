@@ -36,8 +36,8 @@ namespace Deltin.Deltinteger.Parse
             X = CreateInternalVar("X", "The X component of the vector.", _typeSupplier.Number());
             Y = CreateInternalVar("Y", "The Y component of the vector.", _typeSupplier.Number());
             Z = CreateInternalVar("Z", "The Z component of the vector.", _typeSupplier.Number());
-            HorizontalAngle = CreateInternalVar("HorizontalAngle", "The horizontal angle of the vector.", _typeSupplier.Number());
-            VerticalAngle = CreateInternalVar("VerticalAngle", "The vertical angle of the vector.", _typeSupplier.Number());
+            HorizontalAngle = CreateInternalVar("HorizontalAngle", "The horizontal angle of the vector.", _typeSupplier.Kind(Kinds.Degrees));
+            VerticalAngle = CreateInternalVar("VerticalAngle", "The vertical angle of the vector.", _typeSupplier.Kind(Kinds.Degrees));
             Magnitude = CreateInternalVar("Magnitude", "The magnitude of the vector.", _typeSupplier.Number());
             Zero = CreateInternalVar("Zero", "Equal to `Vector(0, 0, 0)`.", _typeSupplier.Vector(), true);
 
@@ -115,7 +115,7 @@ namespace Deltin.Deltinteger.Parse
         {
             Name = "DistanceTo",
             Documentation = "Gets the distance between 2 vectors.",
-            ReturnType = _typeSupplier.Number(),
+            ReturnType = _typeSupplier.Kind(Kinds.Meters),
             Parameters = new CodeParameter[] { new CodeParameter("other", "The vector or player to get the distance to.", _typeSupplier.PlayerOrVector()) },
             Action = (ActionSet actionSet, MethodCall call) => Element.DistanceBetween(actionSet.CurrentObject, call.ParameterValues[0])
         };
@@ -124,7 +124,7 @@ namespace Deltin.Deltinteger.Parse
         {
             Name = "CrossProduct",
             Documentation = "The cross product of the specified vector.",
-            ReturnType = this,
+            ReturnType = _typeSupplier.Kind(Kinds.Direction),
             Parameters = new CodeParameter[] { new CodeParameter("other", "The vector to get the cross product to.", _typeSupplier.Vector()) },
             Action = (ActionSet actionSet, MethodCall call) => Element.CrossProduct(actionSet.CurrentObject, call.ParameterValues[0])
         };
@@ -142,7 +142,7 @@ namespace Deltin.Deltinteger.Parse
         {
             Name = "Normalize",
             Documentation = "The unit-length normalization of the vector.",
-            ReturnType = this,
+            ReturnType = _typeSupplier.Kind(Kinds.Direction),
             Action = (ActionSet actionSet, MethodCall call) => Element.Normalize(actionSet.CurrentObject)
         };
 
@@ -150,8 +150,8 @@ namespace Deltin.Deltinteger.Parse
         {
             Name = "DirectionTowards",
             Documentation = "The unit-length direction vector to another vector.",
-            ReturnType = this,
-            Parameters = new CodeParameter[] { new CodeParameter("other", "The vector to get the direction towards.", _typeSupplier.Vector()) },
+            ReturnType = _typeSupplier.Kind(Kinds.Direction),
+            Parameters = new CodeParameter[] { new CodeParameter("other", "The vector to get the direction towards.", _typeSupplier.Kind(Kinds.Position)) },
             Action = (ActionSet actionSet, MethodCall call) => Element.DirectionTowards(actionSet.CurrentObject, call.ParameterValues[0])
         };
 
@@ -179,7 +179,7 @@ namespace Deltin.Deltinteger.Parse
             Documentation = "Whether the vector has line of sight with the specified vector.",
             ReturnType = _typeSupplier.Boolean(),
             Parameters = new CodeParameter[] {
-                new CodeParameter("other", "The vector to determine line of site.", _typeSupplier.Vector()),
+                new CodeParameter("other", "The vector to determine line of site.", _typeSupplier.Kind(Kinds.Position)),
                 new CodeParameter("barriers", "Defines how barriers affect line of sight.", _typeSupplier.EnumType("BarrierLOS"), IVariableDefault.FromWorkshopValue(ElementRoot.Instance.GetEnumValue("BarrierLOS", "NoBarriersBlock")))
             },
             Action = (ActionSet actionSet, MethodCall call) => Element.Part("Is In Line Of Sight", actionSet.CurrentObject, call.ParameterValues[0], call.ParameterValues[1])
@@ -189,8 +189,8 @@ namespace Deltin.Deltinteger.Parse
         {
             Name = "Towards",
             Documentation = "The displacement vector from the vector to another.",
-            ReturnType = this,
-            Parameters = new CodeParameter[] { new CodeParameter("other", "The vector to get the displacement towards.", _typeSupplier.Vector()) },
+            ReturnType = _typeSupplier.Kind(Kinds.Direction),
+            Parameters = new CodeParameter[] { new CodeParameter("other", "The vector to get the displacement towards.", _typeSupplier.Kind(Kinds.Position)) },
             Action = (ActionSet actionSet, MethodCall call) => Element.Part("Vector Towards", actionSet.CurrentObject, call.ParameterValues[0])
         };
 

@@ -1,0 +1,169 @@
+// ============================================================================
+//  Nearest pools: a fixed number of effects that show, to each player, the points that matter most to them (the
+//  nearest, or the ones in view) out of many more points than Overwatch could show at once. Every effect reads its
+//  slot of the pool of the player looking (Local Player), so one effect shows a different point to each player.
+//      playervar NearestPool orbs;                                          (each pool: 5 player variables)
+//      LocalPlayer().orbs.Show(loop, 64, Effect.Orb, Color.SkyBlue, 0.3);           (once, in a global rule)
+//      rule: "Orbs near each player" Event.OngoingPlayer
+//      if (orbs.IsOutOfDate(EyePosition(EventPlayer()), 2))
+//      {
+//          orbs.ChooseNearest(points, 64, EyePosition(EventPlayer()));
+//          Wait(0.1);
+//          LoopIfConditionIsTrue();
+//      }
+//  Choosing sorts every point in the list (one Sorted Array), so that is the cost to watch: choose again only when
+//  the player moved or turned enough (IsOutOfDate, IsOutOfDateInView), wait between choices, and keep lists short.
+//      Choose...: ChooseNearest, ChooseInView, ChooseNearestInView, Choose. A point that stays chosen keeps its slot,
+//          so an effect doesn't jump to another point when the order changes; new points take the freed slots.
+//      Sort...: SortNearest, SortInView, SortNearestInView. Slot 0 shows the first point, slot 1 the next: about 105
+//          workshop elements cheaper, but points change slots as the order changes. For effects that all look alike.
+//  Points in a regular grid need no list at all: GridPointNear and FlatGridPointNear work out a slot's point from the
+//  player's position inside the effect, so nothing is sorted or kept.
+// ============================================================================
+
+// ---------- Pools of chosen points ----------
+
+# Where a pool's effects wait out of sight while their slots have no point: far below any map.
+Vector NearestPoolParked(): Vector(0, -1000, 0);
+
+# Which points a set of effects shows each player: the nearest, or the most in view, out of a list. Declare it as a
+# playervar, choose with the Choose... or Sort... methods, and draw with Show (or your own effects at Slot). It starts
+# with no points chosen.
+struct NearestPool
+{
+    # The point each slot shows. A free slot holds NearestPoolParked().
+    public Vector[] Slots = [];
+    # Where the points were last chosen from.
+    public Vector From;
+    # The way the player faced when the points were last chosen (set by the ...InView methods).
+    public Vector Facing;
+    # Working space for choosing: parked, then the chosen points that have no slot yet.
+    Vector[] Incoming;
+    # Working space for choosing: the freed slots that get one of those points, in order.
+    Number[] Freed;
+
+    # The point a slot shows, or NearestPoolParked() when it has none. Give effects LocalPlayer()'s, so each player
+    # sees their own: LocalPlayer().orbs.Slot(EvaluateOnce(slot)).
+    public Vector Slot(in Number slot): slot < Slots.Length ? Slots[slot] : NearestPoolParked();
+
+    # Time to choose again: nothing was chosen yet, or the spot is at least meters from where the points were chosen.
+    public Boolean IsOutOfDate(in Vector spot, in Number meters = 1): Slots.Length == 0 || DistanceBetween(From, spot) >= meters;
+    # Time to choose again, for the ...InView methods: nothing was chosen yet, the spot moved at least meters, or the
+    # facing turned at least degrees, since the points were chosen.
+    public Boolean IsOutOfDateInView(in Vector spot, in Vector facing, in Number meters = 1, in Number degrees = 1):
+        Slots.Length == 0 || DistanceBetween(From, spot) >= meters || AngleBetweenVectors(Facing, facing) >= degrees;
+
+    // The orders the Choose... and Sort... methods take points in, from From and Facing.
+    Vector[] NearestFirst(in Vector[] points): points.SortedArray(point => DistanceBetween(From, point));
+    Vector[] InViewFirst(in Vector[] points): points.SortedArray(point => AngleBetweenVectors(Facing, DirectionTowards(From, point)));
+    Vector[] NearestInViewFirst(in Vector[] points, in Number degrees): points.SortedArray(point => DistanceBetween(From, point) +
+        (AngleBetweenVectors(Facing, DirectionTowards(From, point)) > degrees) * 10000);
+
+    # Chooses the size points nearest the spot.
+    public ref void ChooseNearest(in Vector[] points, in Number size, in Vector spot)
+    {
+        From = spot;
+        Choose(NearestFirst(points).Slice(0, size));
+    }
+
+    # Chooses the size points nearest the middle of the view, from spot facing that way, however far they are.
+    public ref void ChooseInView(in Vector[] points, in Number size, in Vector spot, in Vector facing)
+    {
+        From = spot;
+        Facing = facing;
+        Choose(InViewFirst(points).Slice(0, size));
+    }
+
+    # Chooses the size points nearest the spot among those within degrees of the facing (60 covers a 16:9 screen at
+    # any field of view). When fewer are in view, the nearest of the others fill the pool.
+    public ref void ChooseNearestInView(in Vector[] points, in Number size, in Vector spot, in Vector facing, in Number degrees = 60)
+    {
+        From = spot;
+        Facing = facing;
+        Choose(NearestInViewFirst(points, degrees).Slice(0, size));
+    }
+
+    # Shows these points, chosen your own way (each once, and no more than the effects you made). A slot whose point
+    # is still chosen keeps it; the new points take the freed slots in order, and any more go at the end.
+    public ref void Choose(in Vector[] chosen)
+    {
+        Incoming = chosen;
+        // The slots whose points are still chosen keep them; the others are freed.
+        Slots = Slots.Map(slot => Incoming.Contains(slot) ? slot : NearestPoolParked());
+        // Parked, then the chosen points without a slot.
+        Incoming = [NearestPoolParked()].Append(Incoming.FilteredArray(point => !Slots.Contains(point)));
+        // The freed slots that get one of them.
+        Freed = Slots.Map((slot, place) => place).FilteredArray(place => Slots[place] == NearestPoolParked()).Slice(0, Incoming.Length - 1);
+        // Each of those takes the new point of its rank among them (a freed slot past them takes Incoming[0]:
+        // parked); the new points past them go at the end.
+        Slots = Slots.Map((slot, place) => slot == NearestPoolParked() ? Incoming[1 + Freed.IndexOf(place)] : slot)
+            .Append(Incoming.Slice(1 + Freed.Length, Incoming.Length));
+    }
+
+    # Sorts the size points nearest the spot into the slots, nearest first.
+    public ref void SortNearest(in Vector[] points, in Number size, in Vector spot)
+    {
+        From = spot;
+        Slots = NearestFirst(points).Slice(0, size);
+    }
+
+    # Sorts the size points nearest the middle of the view into the slots, the nearest to it first.
+    public ref void SortInView(in Vector[] points, in Number size, in Vector spot, in Vector facing)
+    {
+        From = spot;
+        Facing = facing;
+        Slots = InViewFirst(points).Slice(0, size);
+    }
+
+    # Sorts the points as ChooseNearestInView chooses them into the slots: those in view first, each part nearest first.
+    public ref void SortNearestInView(in Vector[] points, in Number size, in Vector spot, in Vector facing, in Number degrees = 60)
+    {
+        From = spot;
+        Facing = facing;
+        Slots = NearestInViewFirst(points, degrees).Slice(0, size);
+    }
+
+    # Creates size effects, 16 a tick, each showing its slot of the pool of the player looking. Call it once, in a
+    # global rule, on LocalPlayer()'s pool: LocalPlayer().orbs.Show(loop, 64). loop is a variable of yours. Waits.
+    public void Show(ref Number loop, in Number size, Effect type = Effect.Orb, in Color color = Color.White, in Number radius = 0.5,
+        in Any visibleTo = AllPlayers(Team.All))
+    {
+        for (loop = 0; size; 1)
+        {
+            CreateEffect(visibleTo, type, color, Slot(EvaluateOnce(loop)), radius, EffectRev.VisibleToPositionAndRadius);
+            if (loop % 16 == 15)
+                MinWait();
+        }
+    }
+}
+
+// ---------- Grids, with nothing chosen or kept ----------
+
+# The point a slot shows of a regular grid of points, for a viewer. The grid's first point is corner and the others
+# are spacing meters apart: columns of them along X, rows along Z and layers along Y. The slots cover a box of across
+# by across points, high layers tall, around the viewer and inside the grid, and a slot keeps its point until the box
+# moves off it. Slots go from 0 to across * across * high - 1; across can't be more than columns or rows, nor high
+# more than layers. Give effects LocalPlayer()'s position, so each player sees the points around them:
+#     CreateEffect(AllPlayers(), Effect.Sparkles, Color.White, GridPointNear(PositionOf(LocalPlayer()), EvaluateOnce(loop),
+#         Vector(-100, 0, -100), 4, 50, 50, 3, 10, 2), 1, EffectRev.VisibleToPositionAndRadius);        (200 slots)
+Vector GridPointNear(in Vector viewer, in Number slot, in Vector corner, in Number spacing, in Number columns, in Number rows,
+    in Number layers, in Number across, in Number high): corner + spacing * Vector(
+        GridPlaceNear(XOf(viewer) - XOf(corner), slot, spacing, columns, across),
+        GridPlaceNear(YOf(viewer) - YOf(corner), RoundToInteger(slot / (across * across), Rounding.Down), spacing, layers, high),
+        GridPlaceNear(ZOf(viewer) - ZOf(corner), RoundToInteger(slot / across, Rounding.Down), spacing, rows, across));
+
+# GridPointNear for a flat grid, one layer at the corner's height: across by across slots.
+Vector FlatGridPointNear(in Vector viewer, in Number slot, in Vector corner, in Number spacing, in Number columns, in Number rows,
+    in Number across): corner + spacing * Vector(
+        GridPlaceNear(XOf(viewer) - XOf(corner), slot, spacing, columns, across),
+        0,
+        GridPlaceNear(ZOf(viewer) - ZOf(corner), RoundToInteger(slot / across, Rounding.Down), spacing, rows, across));
+
+# Along one line of a grid of count points, spacing meters apart: the number of the point (0 is the first) that a
+# place in a box of box points shows, when the viewer is offset meters along the line from the first point. The box is
+# centered on the point nearest the viewer and kept inside the line. Each place shows the one point in the box whose
+# number it matches every box points (place, place + box, place + 2 * box...), so it keeps its point as the box
+# moves, until the point leaves the box. Places go from 0 to box - 1, and a bigger place counts as its remainder
+# after dividing by box, so the grid functions pass slot numbers whole.
+Number GridPlaceNear(in Number offset, in Number place, in Number spacing, in Number count, in Number box): place + box * RoundToInteger(
+    (Min(Max(RoundToInteger(offset / spacing, Rounding.Nearest) - RoundToInteger(box / 2, Rounding.Down), 0), count - box) - place) / box, Rounding.Up);

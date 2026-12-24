@@ -41,11 +41,17 @@ namespace Deltin.Deltinteger.Parse
         private readonly bool useTemplate;
         private readonly MetaElementSettings metaElementSettings;
 
+        // Variables given their place by the code (a vanilla variable's, an id written in): dead code leaves them where they are.
+        private readonly HashSet<WorkshopVariable> placed = new HashSet<WorkshopVariable>();
+
         public VarCollection(MetaElementSettings metaElementSettings, bool useTemplate = false)
         {
             this.metaElementSettings = metaElementSettings;
             this.useTemplate = useTemplate;
         }
+
+        /// <summary>How many global or player workshop variables are assigned (an extended collection is one).</summary>
+        public int Count(bool isGlobal) => variableList(isGlobal).Count;
 
         public void Setup()
         {
@@ -157,6 +163,7 @@ namespace Deltin.Deltinteger.Parse
                 {
                     WorkshopVariable workshopVariable = new WorkshopVariable(variableIsGlobal, id, CompileIndexedElements.WorkshopNameFromCodeName(name, NamesTaken(variableIsGlobal), metaElementSettings));
                     variableList(variableIsGlobal).Add(workshopVariable);
+                    placed.Add(workshopVariable);
                     return new IndexReference(ArrayBuilder, workshopVariable);
                 }
             }
@@ -166,6 +173,38 @@ namespace Deltin.Deltinteger.Parse
                 IndexReference reference = new IndexReference(ArrayBuilder, GetExtendedCollection(variableIsGlobal), Element.Num(index));
                 ExtendedVariableList(variableIsGlobal).Add(new ExtendedVariable(name, reference, index));
                 return reference;
+            }
+        }
+
+        /// <summary>The workshop variable an extended collection is kept in, or null when nothing is in it.</summary>
+        public WorkshopVariable? ExtendedCollection(bool isGlobal) => isGlobal ? _global : _player;
+
+        /// <summary>The global or player workshop variables, an extended collection's included.</summary>
+        public IReadOnlyList<WorkshopVariable> Variables(bool isGlobal) => variableList(isGlobal);
+
+        /// <summary>The name of the variable at a place of an extended collection, or null.</summary>
+        public string? ExtendedName(bool isGlobal, int index) => ExtendedVariableList(isGlobal).FirstOrDefault(ex => ex.Index == index)?.DebugName;
+
+        /// <summary>Takes out the variables dead code leaves unused (DeadCode.cs): the workshop variables
+        /// <paramref name="keep"/> doesn't keep and the places of extended collections <paramref name="keepPlace"/> doesn't.
+        /// A variable the code gave its place stays. The others close up, unless an id is reserved.</summary>
+        public void KeepOnly(System.Func<WorkshopVariable, bool> keep, System.Func<bool, int, bool> keepPlace)
+        {
+            foreach (bool isGlobal in new[] { true, false })
+            {
+                ExtendedVariableList(isGlobal).RemoveAll(ex => !keepPlace(isGlobal, ex.Index));
+                var list = variableList(isGlobal);
+                list.RemoveAll(variable => !keep(variable) && !placed.Contains(variable) && !reservedNames(isGlobal).Contains(variable.Name));
+                if (isGlobal && _global is not null && !list.Contains(_global)) _global = null;
+                if (!isGlobal && _player is not null && !list.Contains(_player)) _player = null;
+
+                // Close up: the workshop names a place no variable has with its own name (A, B…), which may be another's.
+                if (placed.Count == 0 && reservedIDs(isGlobal).Count == 0)
+                {
+                    var ordered = list.OrderBy(variable => variable.ID).ToList();
+                    for (int i = 0; i < ordered.Count; i++)
+                        ordered[i].ID = i;
+                }
             }
         }
 

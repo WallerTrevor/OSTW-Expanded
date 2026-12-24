@@ -123,7 +123,7 @@ def help_panel(editor):
 def variables_page(editor):
     editor.outline('Global and player variables')
     rows = editor.js("""return [...document.querySelectorAll('#main tr')].filter(tr => tr.querySelector('td'))
-        .map(tr => [...tr.children].slice(0, 4).map(td => td.textContent));""")
+        .map(tr => [...tr.children].slice(0, 4).map(td => [...td.childNodes].filter(node => !node.classList?.contains('dead-tag')).map(node => node.textContent).join('')));""")
     checks.equal('variables say what they are and how they start', rows, [
         ['round', 'Timer', '', 'Stopped'],
         ['race', 'Stopwatch', '', 'Stopped at 0'],
@@ -141,7 +141,8 @@ def picker_actions(editor):
     editor.open_picker('+ Add action')
     groups = editor.picker_groups()
     entries = groups.get('Timers', [])
-    checks.equal('picker groups', list(groups), ['Control', 'Timers', 'Actions'])
+    # Objects: the queries of the project's classes (test_queries.py).
+    checks.equal('picker groups', list(groups), ['Control', 'Objects', 'Timers', 'Maps', 'Checks', 'Actions'])
     for name in ['Start Cooldown (shield)', 'Start Timer (Global.round)', 'Stop Timer (Global.round)', 'Resume Timer (Global.round)',
                  'Add Time To Timer (Global.round)', 'Reset Timer (Global.round)', 'Start Stopwatch (Global.race)',
                  'Stop Stopwatch (Global.race)', 'Resume Stopwatch (Global.race)', 'Reset Stopwatch (Global.race)',
@@ -226,7 +227,7 @@ def add_variables(editor):
                  'playervar Number score;\nplayervar Cooldown blink;\n' in text, text[:500])
     checks.equal('the library is imported already: no new import', text.count('import '), 1)
     checks.check('it says what it added', 'Added blink, a Cooldown.' in (editor.toast() or ''), editor.toast())
-    rows = editor.js("return [...document.querySelectorAll('#main tr')].map(tr => [...tr.children].slice(0, 4).map(td => td.textContent).join(' | '))")
+    rows = editor.js("return [...document.querySelectorAll('#main tr')].map(tr => [...tr.children].slice(0, 4).map(td => [...td.childNodes].filter(node => !node.classList?.contains('dead-tag')).map(node => node.textContent).join('')).join(' | '))")
     checks.contains('the page shows it', rows, 'blink | Cooldown |  | Ready')
     checks.equal('no problems', editor.js(ERRORS), [])
     editor.undo()
@@ -241,7 +242,7 @@ def own_timer(editor):
     checks.check('the own Timer\'s method is not worded as the library\'s', not any('Timer' in row for row in rows[1:2]), rows)
     checks.contains('the library\'s Cooldown still is', rows, 'Start Cooldown(Global.blast, 3)')
     editor.outline('Global and player variables')
-    rows = editor.js("return [...document.querySelectorAll('#main tr')].filter(tr => tr.querySelector('td')).map(tr => [...tr.children].slice(0, 4).map(td => td.textContent))")
+    rows = editor.js("return [...document.querySelectorAll('#main tr')].filter(tr => tr.querySelector('td')).map(tr => [...tr.children].slice(0, 4).map(td => [...td.childNodes].filter(node => !node.classList?.contains('dead-tag')).map(node => node.textContent).join('')))")
     checks.equal('the own Timer starts as nothing in particular', rows, [['clock', 'Timer', '', '—'], ['blast', 'Cooldown', '', 'Ready']])
     editor.click_button('+ Add global variable')
     editor.wait_dialog()

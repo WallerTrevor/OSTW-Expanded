@@ -109,7 +109,8 @@ namespace Deltin.Deltinteger.Parse.Functions.Builder.User
                     VariableGlobalDefault = _function.Provider.SubroutineDefaultGlobal,
                     ContainingType = _function.GetContainingType(_calleeThisTypeLinker),
                     TypeLinker = _typeArgLinker,
-                    TargetSubroutine = targetSubroutine
+                    TargetSubroutine = targetSubroutine,
+                    Origin = new RuleOrigin(_function.Provider.DefinedAt.uri, _function.Provider.DefinedAt.range, _function.Provider.Context.Range, _function.Provider.Name)
                 }))
             );
         }

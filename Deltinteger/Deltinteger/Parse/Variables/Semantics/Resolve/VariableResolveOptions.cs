@@ -11,5 +11,8 @@ namespace Deltin.Deltinteger.Parse
         /// <summary>Accepts a property, which has no variable of its own: an assignment (or ++, --) runs its set
         /// instead. Anything else that needs a variable refuses one.</summary>
         public bool AllowProperty = false;
+        /// <summary>The variable is handed to a ref parameter, which uses it as a variable of its own: a packed variable
+        /// (Packing.cs), kept in a few bits of a shared one, is refused.</summary>
+        public bool RefParameter = false;
     }
 }

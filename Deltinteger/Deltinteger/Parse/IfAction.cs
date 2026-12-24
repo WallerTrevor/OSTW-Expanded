@@ -14,6 +14,9 @@ namespace Deltin.Deltinteger.Parse
         public ElseIfAction[] ElseIfs { get; }
         public IStatement ElseBlock { get; }
         private PathInfo[] Paths { get; }
+        /// <summary>The file it is in and its syntax, for the parts dead code finds never run (DeadCode.cs).</summary>
+        public System.Uri Uri { get; }
+        readonly If _context;
         private string Comment;
         private string ElseComment;
         private string EndComment;
@@ -21,6 +24,8 @@ namespace Deltin.Deltinteger.Parse
         public IfAction(ParseInfo parseInfo, Scope scope, If ifContext)
         {
             parseInfo.NotifyCreatesAction(ifContext.Range);
+            Uri = parseInfo.Script.Uri;
+            _context = ifContext;
 
             // Get the if condition.
             Expression = parseInfo.SetIsUsedAsValue(true).GetExpression(scope, ifContext.Expression);
@@ -81,6 +86,12 @@ namespace Deltin.Deltinteger.Parse
         }
 
         public PathInfo[] GetPaths() => Paths;
+
+        /// <summary>Where a part is in the code: 0 is the if's (its test and block), then each else if's, then the else's.</summary>
+        public DocRange PartRange(int part) =>
+            part == 0 ? (_context.Range is null || _context.Statement?.Range is null ? null : new DocRange(_context.Range.Start, _context.Statement.Range.End))
+            : part <= _context.ElseIfs.Count ? _context.ElseIfs[part - 1].Range
+            : _context.Else?.Range;
 
         public void OutputComment(FileDiagnostics diagnostics, DocRange range, string comment)
         {
@@ -156,10 +167,19 @@ namespace Deltin.Deltinteger.Parse
 
         public void Translate(ActionSet actionSet)
         {
-            // Add the if action.
+            // A build for some maps works out its tests of the current map (MapBuilds.cs).
+            var maps = actionSet.DeltinScript.MapBuild;
+            if (!maps.ForAllMaps)
+            {
+                TranslateFor(actionSet, maps);
+                return;
+            }
+
+            // Add the if action. Dead code may find parts that never run (DeadCode.cs).
             Element newIf = Element.If(Expression.Parse(actionSet));
             newIf.Comment = Comment;
             actionSet.AddAction(newIf);
+            actionSet.DeltinScript.DeadCode.Translated(newIf, this);
 
             // Translate the if block.
             actionSet.CompileStatement(Block);
@@ -185,6 +205,57 @@ namespace Deltin.Deltinteger.Parse
             var end = Element.End();
             end.Comment = EndComment;
             actionSet.AddAction(end);
+        }
+
+        /// <summary>The if statement in a build for some maps (MapBuilds.cs). A part whose condition the build works out
+        /// to false is left out; one worked out to true is the last part, run without a test (an Else after the parts
+        /// before it). Without any part left that needs a test, no If is added at all.</summary>
+        void TranslateFor(ActionSet actionSet, MapBuild maps)
+        {
+            bool opened = false;
+
+            // Adds a part; true when it always runs, so the parts after it never do.
+            bool AddPart(IWorkshopTree written, IStatement block, string comment)
+            {
+                bool? holds = maps.Holds(written, out var condition);
+                switch (holds)
+                {
+                    case false:
+                        return false;
+
+                    case true:
+                        if (opened)
+                            actionSet.AddAction(Element.Else().AddComment(comment));
+                        actionSet.CompileStatement(block);
+                        return true;
+
+                    default:
+                        var test = opened ? Element.ElseIf(condition) : Element.If(condition);
+                        test.Comment = comment;
+                        actionSet.AddAction(test);
+                        opened = true;
+                        actionSet.CompileStatement(block);
+                        return false;
+                }
+            }
+
+            bool ended = AddPart(Expression.Parse(actionSet), Block, Comment);
+            for (int i = 0; !ended && i < ElseIfs.Length; i++)
+                ended = AddPart(ElseIfs[i].Expression.Parse(actionSet), ElseIfs[i].Block, ElseIfs[i].Comment);
+
+            if (!ended && ElseBlock != null)
+            {
+                if (opened)
+                    actionSet.AddAction(Element.Else().AddComment(ElseComment));
+                actionSet.CompileStatement(ElseBlock);
+            }
+
+            if (opened)
+            {
+                var end = Element.End();
+                end.Comment = EndComment;
+                actionSet.AddAction(end);
+            }
         }
     }
 

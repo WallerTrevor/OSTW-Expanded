@@ -87,6 +87,9 @@ namespace Deltin.Deltinteger.Parse
 
         public TeamGroupType(ITypeSupplier typeSupplier, ElementEnum enumData) : base(enumData, typeSupplier, false)
         {
+            // A team value stands for its team, as a player value for its player: its team variables (TeamVariables.cs)
+            // are set through it, as in TeamOf(EventPlayer()).score += 1.
+            AsReferenceResetSettability = true;
             Opposite = new InternalVar("Opposite", this, CompletionItemKind.Property) {
                 Documentation = new MarkupBuilder()
                     .Add("The opposite team of the value. If the team value is ").Code("Team 1").Add(", Opposite will be ").Code("Team 2").Add(" and vice versa. If the value is ")
@@ -117,7 +120,23 @@ namespace Deltin.Deltinteger.Parse
             assigner.Add(Score, Element.Part("Team Score", reference.Value));
             assigner.Add(OnDefense, Element.Part("Is Team On Defense", reference.Value));
             assigner.Add(OnOffense, Element.Part("Is Team On Offense", reference.Value));
+            // The project's team variables (TeamVariables.cs): this team's value of each.
+            toWorkshop.DeltinScript.GetComponent<TeamVariables>().AddToAssigner(reference.Value, assigner);
         }
+
+        /// <summary>Whether team values have a member of the name already: Opposite, Score, OnDefense, OnOffense.</summary>
+        public bool HasMember(string name) => new[] { Opposite, Score, OnDefense, OnOffense }.Any(member => member.Name == name);
+
+        /// <summary>What a member team values have already is, for the message when a team variable takes its name.</summary>
+        public string MemberMeaning(string name) => name switch
+        {
+            "Opposite" => "the other team",
+            "Score" => "the team's score in the game",
+            _ => "whether the team is on " + (name == "OnDefense" ? "defense" : "offense")
+        };
+
+        /// <summary>A team variable (TeamVariables.cs): team values have it, as player values have player variables.</summary>
+        public void AddTeamVariable(IVariableInstance variable) => _objectScope.CopyVariable(variable);
     }
 
     class EnumValuePair : InternalVar

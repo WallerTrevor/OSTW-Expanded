@@ -179,9 +179,12 @@ namespace Deltin.Deltinteger.Parse
                     // Create the struct variable.
                     var newVariable = new StructValueVariable(scopeHandler, new StructValueContextHandler(variableParseInfo, _context.Values[i])).GetVar();
 
-                    // Make sure the variable type matches the expected variable type.
+                    // Make sure the variable type matches the expected variable type. Then its kind: a Direction for a
+                    // Position field is a warning (Kinds.cs).
                     if (expectingType != null && newVariableIdentifier && !newVariable.CodeType.Implements(expectingType))
                         _parseInfo.Script.Diagnostics.Error($"Expected value of type '{expectingType.GetName()}'", newVariableIdentifier.Range);
+                    else if (expectingType != null && newVariableIdentifier)
+                        Kinds.CheckVariable(_parseInfo, newVariableIdentifier.Text, expectingType, newVariable.CodeType, _context.Values[i].Value?.Range ?? newVariableIdentifier.Range);
 
                     variables.Add(newVariable);
                 }

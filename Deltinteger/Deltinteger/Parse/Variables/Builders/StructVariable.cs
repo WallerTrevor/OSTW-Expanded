@@ -8,7 +8,7 @@ namespace Deltin.Deltinteger.Parse.Variables.Build
         {
             RejectAttributes(
                 new AttributeComponentIdentifier(
-                    AttributeType.GlobalVar, AttributeType.PlayerVar, AttributeType.Persist,
+                    AttributeType.GlobalVar, AttributeType.PlayerVar, AttributeType.TeamVar, AttributeType.Persist,
                     AttributeType.Ref, AttributeType.In,
                     AttributeType.Virtual, AttributeType.Override
                 ),

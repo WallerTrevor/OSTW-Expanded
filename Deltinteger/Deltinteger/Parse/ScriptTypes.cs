@@ -16,6 +16,8 @@ namespace Deltin.Deltinteger.Parse
         private readonly StringType _stringType;
         private readonly BooleanType _booleanType;
         private readonly ArrayProvider _arrayProvider;
+        /// <summary>Position, Direction, Seconds, Meters, Degrees, Radians (Kinds.cs).</summary>
+        private readonly KindType[] _kinds;
         private AnyType _anyType;
         private AnyType _unknownType;
 
@@ -28,6 +30,7 @@ namespace Deltin.Deltinteger.Parse
             _stringType = new StringType(deltinScript, this);
             _booleanType = new BooleanType(this);
             _arrayProvider = new ArrayProvider(this);
+            _kinds = Kinds.Make(_vectorType, _numberType);
         }
 
         public void GetDefaults()
@@ -40,6 +43,8 @@ namespace Deltin.Deltinteger.Parse
             AddType(_numberType);
             AddType(_stringType);
             AddType(_booleanType);
+            foreach (var kind in _kinds)
+                AddType(kind);
             // Enums
             foreach (var type in ValueGroupType.GetEnumTypes(this))
                 AddType(type);
@@ -71,6 +76,7 @@ namespace Deltin.Deltinteger.Parse
         public CodeType Player() => _playerType;
         public CodeType Vector() => _vectorType;
         public CodeType Unknown() => _unknownType;
+        public KindType Kind(string name) => _kinds.First(kind => kind.Name == name);
         public ArrayProvider ArrayProvider() => _arrayProvider;
 
         public CodeType EnumType(string typeName)

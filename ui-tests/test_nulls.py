@@ -27,7 +27,7 @@ checks = Checks('nulls')
 
 def variables_page(editor):
     editor.outline('Global and player variables')
-    rows = editor.js("return [...document.querySelectorAll('#main tr')].filter(tr => tr.querySelector('td')).map(tr => [...tr.children].slice(0, 2).map(td => td.textContent))")
+    rows = editor.js("return [...document.querySelectorAll('#main tr')].filter(tr => tr.querySelector('td')).map(tr => [...tr.children].slice(0, 2).map(td => [...td.childNodes].filter(node => !node.classList?.contains('dead-tag')).map(node => node.textContent).join('')))")
     checks.contains('a global that may be null', rows, ['boss', 'Player?'])
     checks.contains('a player variable that may be null', rows, ['target', 'Player?'])
 

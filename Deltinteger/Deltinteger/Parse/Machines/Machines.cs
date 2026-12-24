@@ -576,7 +576,8 @@ class MachineMethod : IMethod
 
     public object? Call(ParseInfo parseInfo, DocRange callRange)
     {
-        if (_kind is MachineMethodKind.Start or MachineMethodKind.GoTo)
+        // A start only a test makes doesn't count (Tests.cs).
+        if ((_kind is MachineMethodKind.Start or MachineMethodKind.GoTo) && parseInfo.TranslateInfo.CountsUses)
             _provider.IsStarted = true;
         return null;
     }

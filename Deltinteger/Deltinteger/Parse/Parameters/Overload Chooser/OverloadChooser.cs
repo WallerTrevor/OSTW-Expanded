@@ -80,6 +80,8 @@ namespace Deltin.Deltinteger.Parse.Overload
 
             // A value that may be null, where null isn't taken (NullSafety.cs).
             NullSafety.CheckArguments(_parseInfo, Overload, Match.OrderedParameters);
+            // A value of another kind than its parameter takes: a Position where a Direction goes (Kinds.cs).
+            Kinds.CheckArguments(_parseInfo, Match);
 
             AddNamedArgumentCompletion();
         }
@@ -261,8 +263,10 @@ namespace Deltin.Deltinteger.Parse.Overload
 
         private OverloadMatch BestOption()
         {
-            // If there are any methods with no errors, set that as the best option.
-            OverloadMatch bestOption = _matches.FirstOrDefault(match => !match.HasError) ?? _matches.FirstOrDefault();
+            // If there are any methods with no errors, set that as the best option: of those, one whose parameters take
+            // the values' kinds (Go(Position) and Go(Direction): Kinds.cs).
+            OverloadMatch bestOption = _matches.FirstOrDefault(match => !match.HasError && Kinds.Fits(_parseInfo, match))
+                ?? _matches.FirstOrDefault(match => !match.HasError) ?? _matches.FirstOrDefault();
 
             // Apply the lambdas and method group parameters.
             // Iterate through each parameter.
@@ -550,7 +554,7 @@ namespace Deltin.Deltinteger.Parse.Overload
                     VariableResolve resolve = new VariableResolve(
                         _parseInfo,
                         // 'ref' variable settings.
-                        options: new VariableResolveOptions() { CanBeIndexed = true, FullVariable = false, ShouldBeSettable = true },
+                        options: new VariableResolveOptions() { CanBeIndexed = true, FullVariable = false, ShouldBeSettable = true, RefParameter = true },
                         expression: value,
                         expressionRange: errorRange,
                         errorHandler: this);
@@ -619,6 +623,8 @@ namespace Deltin.Deltinteger.Parse.Overload
                     }
                     // Custom validator
                     typeArg.AnonymousTypeAttributes.CustomTypeValidator?.IsTypeValidForArgument(inferred, _parseInfo.CreateDiagnosticsToken(_inferenceErrorRange));
+                    // Its constraints: where T : Damageable (GenericConstraints.cs).
+                    GenericConstraints.CheckArgument(_parseInfo, typeArg, inferred, _inferenceErrorRange);
                 }
             }
 

@@ -46,6 +46,8 @@ namespace Deltin.Deltinteger.Parse
         public bool IsConst { get; }
         /// <summary>Declared owned (Destructors.cs): delete destroys the entity it holds.</summary>
         public bool Owned { get; }
+        /// <summary>Declared teamvar: a value for each team, kept in a global variable (TeamVariables.cs).</summary>
+        public bool IsTeamVariable { get; }
         /// <summary>What an owned field holds, learned from the create actions that set it (Destructors.cs); null until
         /// one does.</summary>
         public Destructors.OwnedKind OwnedKind { get; set; }
@@ -55,6 +57,15 @@ namespace Deltin.Deltinteger.Parse
         public TagComponent[] Tags { get; }
         /// <summary>@Inspect: each assignment logs the variable to the Workshop Inspector (Tags.cs).</summary>
         public bool Inspect { get; set; }
+        /// <summary>@Packed: kept in a few bits of a workshop variable shared with other packed variables (Packing.cs).
+        /// Known when the variable is made; what it holds (Packing) once its tags are worked out.</summary>
+        public bool IsPacked { get; }
+        /// <summary>A packed variable's values and bits, or null until worked out (or after an error says why it can't be
+        /// packed).</summary>
+        public PackedRange Packing { get; set; }
+        /// <summary>@Compressed: its array written out is kept as text and decompressed at the start of the game
+        /// (Compression.cs).</summary>
+        public bool IsCompressed { get; }
         public bool Virtual { get; }
         public bool Override { get; }
         public bool Persist { get; }
@@ -108,8 +119,11 @@ namespace Deltin.Deltinteger.Parse
             Readonly = varInfo.Readonly;
             IsConst = varInfo.IsConst;
             Owned = varInfo.Owned;
+            IsTeamVariable = varInfo.IsTeamVariable;
             Nullable = varInfo.Nullable;
             Tags = varInfo.Tags.ToArray();
+            IsPacked = Tags.Any(tag => tag.Kind == TagKind.Packed);
+            IsCompressed = Tags.Any(tag => tag.Kind == TagKind.Compressed);
             Virtual = varInfo.Virtual;
             Override = varInfo.Override;
             Persist = varInfo.Persist;
@@ -229,15 +243,17 @@ namespace Deltin.Deltinteger.Parse
                 if (initialValueType != null && initialValueType.IsConstant() && !initialValueType.Implements(CodeType))
                     parseInfo.Script.Diagnostics.Error($"The type '{initialValueType.Name}' cannot be stored.", _initialValueContext.Range);
 
-                // If the variable's type is constant, make sure the value's type matches.
-                else SemanticsHelper.ExpectValueType(parseInfo, InitialValueExpression, CodeType, _initialValueContext.Range);
+                // If the variable's type is constant, make sure the value's type matches. Then its kind: a Direction
+                // as a Position's starting value is a warning (Kinds.cs).
+                else if (SemanticsHelper.ExpectValueType(parseInfo, InitialValueExpression, CodeType, _initialValueContext.Range) && !_inferType)
+                    Kinds.CheckVariable(parseInfo, Name, CodeType, InitialValueExpression.Type(), _initialValueContext.Range);
 
-                // Check restricted calls.
+                // Check restricted calls. A starting value is set by actions, so it can make an object.
                 if (_handleRestrictedCalls)
                     foreach (RestrictedCall call in restrictedCalls)
                         // If the variable type is global, or the variable type is player and the restricted call type is not player...
-                        if (VariableType == VariableType.Global ||
-                            (VariableType == VariableType.Player && call.CallType != RestrictedCallType.EventPlayer))
+                        if (!call.MakesObject && (VariableType == VariableType.Global ||
+                            (VariableType == VariableType.Player && call.CallType != RestrictedCallType.EventPlayer)))
                             // ... then add the error.
                             call.AddDiagnostic(parseInfo.Script.Diagnostics);
 
@@ -281,6 +297,10 @@ namespace Deltin.Deltinteger.Parse
 
         public MarkupBuilder GetLabel()
         {
+            // A team variable says what it is and where its values are (TeamVariables.cs).
+            if (IsTeamVariable)
+                return TeamVariables.Label(CodeType, Name, Documentation);
+
             string typeName = "define";
             if (CodeType != null) typeName = CodeType.GetName();
 
@@ -288,6 +308,13 @@ namespace Deltin.Deltinteger.Parse
 
             if (Documentation != null)
                 builder.NewSection().Add(Documentation);
+
+            // Packed: where its bits are and what each use costs are on @Packed's hover (Packing.cs).
+            if (IsPacked)
+                builder.NewSection().Add(PackedVariables.LabelNote);
+            // Compressed: decompressed at the start; its size and costs are on @Compressed's hover (Compression.cs).
+            if (IsCompressed)
+                builder.NewSection().Add(CompressedVariables.LabelNote);
 
             return builder;
         }

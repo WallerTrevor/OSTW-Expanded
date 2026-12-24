@@ -111,22 +111,33 @@ namespace Deltin.Deltinteger.Parse
     {
         private int elementCount = -1;
         private int actionCount = -1;
+        /// <summary>The rules a rule template made (RuleTemplates.cs), or -1 for a rule.</summary>
+        private int ruleCount = -1;
 
         public ElementCountCodeLens(DocRange range) : base(CodeLensSourceType.None, range)
         {
         }
 
-        public void RuleParsed(Rule rule)
+        public void RuleParsed(Rule rule) => RulesParsed([rule], false);
+
+        /// <summary>The rule made, or a rule template's rules (<paramref name="template"/>): what all of them cost.</summary>
+        public void RulesParsed(IReadOnlyList<Rule> rules, bool template)
         {
-            elementCount = rule.ElementCount();
-            actionCount = rule.Actions.Length;
+            elementCount = rules.Sum(rule => rule.ElementCount());
+            actionCount = rules.Sum(rule => rule.Actions.Length);
+            ruleCount = template ? rules.Count : -1;
+            leftOut = false;
         }
+
+        /// <summary>Dead code left every rule out (DeadCode.cs): it never runs, or has nothing left to do.</summary>
+        public void LeftOut() => leftOut = true;
+        bool leftOut;
 
         public override Command GetCommand()
         {
-            string title = elementCount == -1 ?
+            string title = leftOut ? "left out: never runs or does nothing" : elementCount == -1 ?
                 "- actions, - elements" :
-                actionCount + " actions, " + elementCount + " elements";
+                (ruleCount == -1 ? "" : ruleCount + (ruleCount == 1 ? " rule, " : " rules, ")) + actionCount + " actions, " + elementCount + " elements";
 
             return new Command
             {

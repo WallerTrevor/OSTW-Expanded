@@ -36,6 +36,8 @@ public class Importer
         var rootDocument = FileGetter.GetScript(entryPoint);
         if (rootDocument is not null)
         {
+            // Every file is parsed with the build's symbols, which its #if lines test (Directives.cs).
+            rootDocument.ParseFor(_deltinScript.ParserSettings);
             PreloadImportedScripts(rootDocument);
             var rootScript = new ScriptFile(_diagnostics, rootDocument);
             ImportedFiles.Add(rootScript.Uri);
@@ -66,7 +68,7 @@ public class Importer
                     // Same path rules as GetImportedFile, for scripts imported as a whole.
                     if (!importContext.File || importContext.Identifier is not null)
                         return;
-                    string path = Extras.CombinePathWithDotNotation(document.Uri.LocalPath, importContext.File.Text.RemoveQuotes());
+                    string path = ResolveImport(importContext.File.Text.RemoveQuotes(), document.Uri.LocalPath, out _);
                     if (path is null || Path.GetExtension(path).ToLower() is not (".del" or ".ostw" or ".workshop"))
                         return;
                     if (seenPaths.Add(path))
@@ -76,6 +78,8 @@ public class Importer
             if (nextUris.Count == 0)
                 break;
             currentLevel = FileGetter.PreloadScripts(nextUris).OfType<Document>().ToList();
+            foreach (var document in currentLevel)
+                document.ParseFor(_deltinScript.ParserSettings);
         }
     }
 
@@ -148,9 +152,12 @@ public class Importer
         );
         if (!importResult.SuccessfulReference) return importResult.Directory;
 
-        // Add hover and definition info.
+        // Add hover and definition info. A package's import gets what the package is and costs (PackageUse.cs).
         script.AddDefinitionLink(stringRange, new Location(importResult.Uri, DocRange.Zero));
-        script.AddHover(stringRange, importResult.FilePath);
+        string importText = importFileContext.File.Text.RemoveQuotes();
+        if (!importText.StartsWith('@'))
+            script.AddHover(stringRange, importResult.FilePath);
+        Imported(script, stringRange, importText, importResult.FilePath);
 
         if (importResult.ShouldImport)
         {
@@ -162,7 +169,9 @@ public class Importer
                     case ".del":
                     case ".ostw":
                     case ".workshop":
-                        ScriptFile importedScript = new ScriptFile(_diagnostics, FileGetter.GetScript(importResult.Uri));
+                        var importedDocument = FileGetter.GetScript(importResult.Uri);
+                        importedDocument?.ParseFor(_deltinScript.ParserSettings);
+                        ScriptFile importedScript = new ScriptFile(_diagnostics, importedDocument);
                         CollectScriptFiles(deltinScript, importedScript);
                         break;
 
@@ -197,6 +206,15 @@ public class Importer
     }
 
     public bool DidImport(Uri uri) => ImportedFiles.Contains(uri);
+
+    /// <summary>The file an import names: "@name" a package's (Packages.cs), anything else a path from the importing
+    /// file, as always. Null when it names none, with the problem when there is one.</summary>
+    public string ResolveImport(string text, string referencingPath, out string problem) =>
+        _deltinScript.PackageUse.Resolve(text, referencingPath, out problem);
+
+    /// <summary>After an import is read: the packages check it and keep it.</summary>
+    internal void Imported(ScriptFile script, DocRange range, string text, string path) =>
+        _deltinScript.PackageUse.Imported(script, range, text, path);
 }
 
 class FileImporter
@@ -228,12 +246,12 @@ class ImportResult
 
     public ImportResult(FileImporter fileImporter, DocRange importRange, string relativePath, Uri referencingFile)
     {
-        string resultingPath = Extras.CombinePathWithDotNotation(referencingFile.LocalPath, relativePath);
+        string resultingPath = fileImporter.Importer.ResolveImport(relativePath, referencingFile.LocalPath, out string problem);
 
-        // Syntax error if the filename has invalid characters.
+        // Syntax error if the filename has invalid characters, or a package's import names no file (Packages.cs).
         if (resultingPath == null)
         {
-            fileImporter.Diagnostics.Error("File path contains invalid characters.", importRange);
+            fileImporter.Diagnostics.Error(problem ?? "File path contains invalid characters.", importRange);
             return;
         }
         Uri = new Uri(resultingPath);

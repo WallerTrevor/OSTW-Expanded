@@ -11,10 +11,13 @@ namespace Deltin.Deltinteger.Parse
         public IExpression Left { get; private set; }
         public IExpression Right { get; private set; }
         public ITypeOperation Operation { get; private set; }
+        /// <summary>What is written: an assert tells the values of a comparison's sides (Tests.cs).</summary>
+        public BinaryOperatorExpression Syntax { get; }
         private readonly CodeType _defaultType;
 
         public OperatorAction(ParseInfo parseInfo, Scope scope, BinaryOperatorExpression context)
         {
+            Syntax = context;
             Left = parseInfo.GetExpression(scope, context.Left);
             // The right of && knows what the left checks; the right of || what it checks when false (NullSafety.cs).
             var rightParseInfo = parseInfo;
@@ -37,7 +40,13 @@ namespace Deltin.Deltinteger.Parse
             if (Operation == null)
                 parseInfo.Script.Diagnostics.Error("Operator '" + op + "' cannot be applied to the types '" + Left.Type().GetNameOrAny() + "' and '" + Right.Type().GetNameOrAny() + "'.", context.Operator.Token.Range);
             else
+            {
                 Operation.Validate(parseInfo, context.Operator.Token, Left, Right);
+                // A Position plus a Direction is a Position; Seconds plus Meters is a warning (Kinds.cs).
+                if (Kinds.Arithmetic(parseInfo.Types, typeOperator, Left.Type(), Right.Type()) is KindType kind)
+                    Operation = new KindOperation(Operation, kind);
+                Kinds.CheckMixing(parseInfo, typeOperator, Left.Type(), Right.Type(), context.Operator.Token.Range);
+            }
         }
 
         private TypeOperation GetDefaultOperation(string op, ITypeSupplier supplier)

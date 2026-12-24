@@ -45,6 +45,8 @@ namespace Deltin.Deltinteger.Parse
         public bool IsConst { get; set; }
         /// <summary>Declared owned: an object's field whose entity delete destroys (Destructors.cs).</summary>
         public bool Owned { get; set; }
+        /// <summary>Declared teamvar: a value for each team, kept in a global variable (TeamVariables.cs).</summary>
+        public bool IsTeamVariable { get; set; }
         /// <summary>Declared with '?' ("Player? target"): its values may be null (NullSafety.cs).</summary>
         public bool Nullable { get; set; }
         /// <summary>Its tags: @Setting, @Hud, @Inspect (Tags.cs).</summary>

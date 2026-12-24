@@ -19,6 +19,15 @@ namespace Deltin.Deltinteger.Elements
 
         public double Priority { get; set; }
 
+        /// <summary>The actions as the rule was made (TranslateRule.cs), skip markers and all: a skip's count is the number
+        /// of actions to its marker there, so an action taken out of the rule (DeadCode.cs) is taken out of this too. Null
+        /// for a rule made another way.</summary>
+        public System.Collections.Generic.List<Parse.IActionList> Made { get; set; }
+
+        /// <summary>Where the rule is in the code, for what the editor shows about it (DeadCode.cs). Null when it isn't one
+        /// the code names.</summary>
+        public Parse.RuleOrigin Origin { get; set; }
+
         public Rule(string name, RuleEvent ruleEvent = RuleEvent.OngoingGlobal, Team team = Team.All, PlayerSelector player = PlayerSelector.All) // Creates a rule.
         {
             if (ruleEvent == RuleEvent.OngoingGlobal && (team != Team.All || player != PlayerSelector.All))
@@ -155,6 +164,8 @@ namespace Deltin.Deltinteger.Elements
             // Copy other settings.
             optimized.Disabled = Disabled;
             optimized.Priority = Priority;
+            optimized.Made = Made;
+            optimized.Origin = Origin;
 
             // Optimize conditions.
             if (Conditions != null)

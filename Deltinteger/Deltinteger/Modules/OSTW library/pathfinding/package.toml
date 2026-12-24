@@ -1,0 +1,19 @@
+# Pathfinding as a package (OSTW-Expanded's packages): a project's ds.toml lists it under [packages],
+#     pathfinding = "^1.0"
+# and its files import every map with   import "@pathfinding";
+# or one map with                       import "@pathfinding/maps/hanamura.ostw";
+# Kept by OSTW-Expanded, not the library's repository: sh update-ostw-library.sh keeps it. Raise the version when
+# pathfinding changes, and measure [cost] again (the editor's Packages box shows what it adds).
+name = "pathfinding"
+version = "1.0.0"
+layer = "systems"
+entry = "maps/all-maps.ostw"
+description = "Dummy bots walk anywhere on a map along precomputed paths: StartPathfindingTo(bot, destination). Its rules unpack each map's paths at the start and move the bots."
+
+# The most it adds: every map's data, without optimize_output (5,715 elements with it). One map's file, or a build for
+# some maps (maps in ds.toml), adds less: one map is 11 rules and about 1,800 elements.
+[cost]
+rules = 51
+variables = 6
+subroutines = 5
+elements = 5733

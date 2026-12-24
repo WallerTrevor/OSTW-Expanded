@@ -1,3 +1,4 @@
 OSTW library commit c37198383de915ee8943f1b699cd697709788393 (2026-12-02), from https://github.com/WallerTrevor/OSTW-library
 Update it with: sh update-ostw-library.sh
 Plus collections/collections.ostw, time/timers.ostw and their imports in library.ostw (2026-12-07), not yet committed in the library: commit them there, then sh update-ostw-library.sh.
+Plus effects/nearest.ostw (NearestPool, GridPointNear) and its import in library.ostw (2026-12-22), not yet committed in the library: commit them there, then sh update-ostw-library.sh.

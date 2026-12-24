@@ -67,7 +67,7 @@ class Editor:
     def errors(self, timeout=60):
         """The compile's error messages, once it has compiled the files as they are now (an edit compiles after a delay)."""
         self.wait("""const s = window.ostwEditor;
-            const key = s.entry + '\\n' + [...s.buffers.values()].filter(b => b.text !== b.saved).map(b => b.path + '\\n' + b.text.length + '\\n' + b.text).join('\\n');
+            const key = s.entry + '\\n' + JSON.stringify([s.build?.symbols ?? [], s.build?.maps ?? []]) + '\\n' + [...s.buffers.values()].filter(b => b.text !== b.saved).map(b => b.path + '\\n' + b.text.length + '\\n' + b.text).join('\\n');
             return !s.compiling && s.compile && s.compile.key === key;""", timeout=timeout, message='the compile to catch up')
         return self.js("return window.ostwEditor.compile.diagnostics.filter(d => d.severity === 'error').map(d => d.message)")
 

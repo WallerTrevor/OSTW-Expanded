@@ -168,6 +168,9 @@ namespace Deltin.Deltinteger.Parse
             foreach (var type in GenericTypes)
                 _methodScope.AddType(new GenericCodeTypeInitializer(type));
 
+            // Their constraints: where T : Damageable (GenericConstraints.cs).
+            GenericConstraints.Resolve(parseInfo, _methodScope, GenericTypes, context.Constraints, Name);
+
             // Get the type.
             if (!context.Type.IsVoid)
                 ReturnType = TypeFromContext.GetCodeTypeFromContext(parseInfo, _methodScope, context.Type);
@@ -311,8 +314,8 @@ namespace Deltin.Deltinteger.Parse
                     if (!IsOperator)
                         parseInfo.Error("Inline functions cannot be void", Context.Identifier);
                 }
-                else
-                    SemanticsHelper.ExpectValueType(parseInfo, MacroValue, ReturnType, Context.MacroValue.Range);
+                else if (SemanticsHelper.ExpectValueType(parseInfo, MacroValue, ReturnType, Context.MacroValue.Range))
+                    Kinds.CheckReturn(parseInfo, ReturnType, MacroValue.Type(), Context.MacroValue.Range);
             }
 
             ContentReady.Set();

@@ -43,7 +43,7 @@ namespace Deltin.Deltinteger.Parse
             CheckComponents();
             // Tags go on globalvars, playervars and macros outside classes (Tags.cs).
             if (!AllowsTags)
-                RejectAttributes(new TagIdentifier(TagKind.Setting, TagKind.Hud, TagKind.Inspect));
+                RejectAttributes(new TagIdentifier(TagKind.Setting, TagKind.Hud, TagKind.Inspect, TagKind.Packed, TagKind.Compressed));
             ComponentCollection.FinishedObtainingComponents();
 
             // A const in a class or struct is one for the type (ClassModifiers.cs).

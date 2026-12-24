@@ -85,7 +85,7 @@ namespace Deltin.Deltinteger.Parse
             this.parseInfo = parseInfo;
         }
 
-        public Scope ReturningScope() => Type()?.GetObjectScope() ?? parseInfo.TranslateInfo.PlayerVariableScope;
+        public Scope ReturningScope() => GenericConstraints.ObjectScopeOrPlayerVariables(Type(), parseInfo.TranslateInfo.PlayerVariableScope);
         public CodeType Type() => (Expression.Type() as ArrayType)?.ArrayOfType ?? parseInfo.Types.Any();
         public IWorkshopTree Parse(ActionSet actionSet)
         {
@@ -102,12 +102,15 @@ namespace Deltin.Deltinteger.Parse
     public class CreateArrayAction : IExpression
     {
         public IExpression[] Values { get; }
+        /// <summary>Where each value is written (Compression.cs points at one that can't be compressed).</summary>
+        public DocRange[] ValueRanges { get; }
         private readonly ArrayType _type;
         private readonly bool _isStructArray; // Determines if this is definitely a struct array. Will be false for empty struct arrays.
 
         public CreateArrayAction(ParseInfo parseInfo, Scope scope, CreateArray createArrayContext)
         {
             Values = new IExpression[createArrayContext.Values.Count];
+            ValueRanges = createArrayContext.Values.Select(value => value.Range).ToArray();
             for (int i = 0; i < Values.Length; i++)
             {
                 var expectingType = parseInfo.ExpectingType;
@@ -121,8 +124,10 @@ namespace Deltin.Deltinteger.Parse
                 _type = new ArrayType(parseInfo.TranslateInfo.Types, parseInfo.TranslateInfo.Types.Unknown());
             else
             {
-                // The type of the array is the type of the first value.
+                // The type of the array is the type of the first value. Positions and a Direction make a Vector[] (Kinds.cs).
                 var sourceType = Values[0].Type();
+                for (int i = 1; i < Values.Length; i++)
+                    sourceType = Kinds.Join(parseInfo.Types, sourceType, Values[i].Type()) ?? sourceType;
                 _type = new ArrayType(parseInfo.TranslateInfo.Types, sourceType);
 
                 // Struct array
@@ -212,7 +217,8 @@ namespace Deltin.Deltinteger.Parse
             switch (op)
             {
                 case "!": return new UnaryTypeOperation(UnaryTypeOperation.OperatorFromString(op), supplier.Boolean(), v => !(Element)v);
-                case "-": return new UnaryTypeOperation(UnaryTypeOperation.OperatorFromString(op), supplier.Number(), v => (Element)v * -1);
+                // -direction is a Direction (Kinds.cs). It was a Number, so -FacingDirectionOf(player) couldn't be given as a vector.
+                case "-": return new UnaryTypeOperation(UnaryTypeOperation.OperatorFromString(op), Kinds.Negated(Value.Type()) ?? supplier.Number(), v => (Element)v * -1);
                 default: throw new NotImplementedException();
             }
         }
@@ -251,12 +257,15 @@ namespace Deltin.Deltinteger.Parse
                 parseInfo.Error($"The type '{alternativeType.GetName()}' is not compatible with the ternary consequent type '{consequentType.GetName()}'", ternaryContext.Alternative.Range);
         }
 
-        public Scope ReturningScope() => Type()?.GetObjectScope() ?? parseInfo.TranslateInfo.PlayerVariableScope;
+        public Scope ReturningScope() => GenericConstraints.ObjectScopeOrPlayerVariables(Type(), parseInfo.TranslateInfo.PlayerVariableScope);
         public CodeType Type()
         {
             var consequentType = Consequent.Type();
             var alternativeType = Alternative.Type();
 
+            // A Position or a Direction is a Vector (Kinds.cs).
+            if (Kinds.Join(parseInfo.Types, consequentType, alternativeType) is CodeType joined)
+                return joined;
             // If the types are the same, the ternary type is that type.
             if (consequentType.Is(alternativeType))
                 return consequentType;

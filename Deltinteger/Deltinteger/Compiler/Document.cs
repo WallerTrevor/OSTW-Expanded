@@ -61,7 +61,8 @@ public class Document
             ParserSettings = parserSettings;
             Parse(newContent);
         }
-        else if (ParseResult is not null)
+        // Lines an #if left out have no tokens to update from (Directives.cs).
+        else if (ParseResult is not null && ParseResult.Directives is null)
         {
             var change = ParseResult.Update(newContent, updateRange);
             Parse(newContent, change);
@@ -82,6 +83,15 @@ public class Document
     {
         ParserSettings = parserSettings;
         Parse(new(newContent));
+    }
+
+    /// <summary>Makes sure the document is parsed the way a build with these settings parses it. Only #if lines
+    /// depend on them (Directives.cs), so a file without any is left as it is.</summary>
+    public void ParseFor(ParserSettings parserSettings)
+    {
+        if (parserSettings.Equals(ParserSettings) || ParseResult is { Directives: null })
+            return;
+        Update(content.Text, parserSettings);
     }
 
     public Diagnostic[] GetDiagnostics()

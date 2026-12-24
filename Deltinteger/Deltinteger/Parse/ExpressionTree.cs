@@ -241,7 +241,8 @@ namespace Deltin.Deltinteger.Parse
                 currentObject = current;
                 if (Tree[i].Type() != null)
                 {
-                    var type = Tree[i].Type().GetRealType(actionSet.ThisTypeLinker);
+                    // Through a type parameter given another one, as far as the links go (GenericConstraints.cs).
+                    var type = GenericConstraints.RealType(Tree[i].Type(), actionSet.ThisTypeLinker);
                     currentAssigner = actionSet.IndexAssigner.CreateContained();
 
                     SourceIndexReference source = new SourceIndexReference(currentObjectReference, currentObject);
@@ -500,9 +501,10 @@ namespace Deltin.Deltinteger.Parse
         {
             if (scopeable == null || _chosenPath is NamespaceOption) return;
 
-            // Narrow down the potential paths.
+            // Narrow down the potential paths. A type without static members has no scope: a variable named Number (or
+            // Position: Kinds.cs) read as Number.X was a crash.
             for (int i = _potentialPaths.Count - 1; i >= 0; i--)
-                if (!_potentialPaths[i].GetScope().ScopeContains(scopeable))
+                if (_potentialPaths[i].GetScope()?.ScopeContains(scopeable) != true)
                     _potentialPaths.RemoveAt(i);
 
             // Done
@@ -669,7 +671,7 @@ namespace Deltin.Deltinteger.Parse
                 _expression = apply.VariableCall;
             }
 
-            public Scope GetScope() => _expression.Type()?.GetObjectScope() ?? _parseInfo.TranslateInfo.PlayerVariableScope;
+            public Scope GetScope() => GenericConstraints.ObjectScopeOrPlayerVariables(_expression.Type(), _parseInfo.TranslateInfo.PlayerVariableScope);
             public IExpression GetExpression() => _expression;
             public void Accept()
             {

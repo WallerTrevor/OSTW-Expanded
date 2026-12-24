@@ -102,6 +102,7 @@ import "story/dialogue.ostw";
 import "effects/effects.ostw";
 import "effects/shapes.ostw";
 import "effects/patterns.ostw";
+import "effects/nearest.ostw";
 
 // ---------- Building and debugging ----------
 import "assets/barriers.ostw";

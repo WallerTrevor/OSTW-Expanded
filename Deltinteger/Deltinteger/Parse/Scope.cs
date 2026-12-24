@@ -93,11 +93,11 @@ namespace Deltin.Deltinteger.Parse
         }
 
         /// <summary>Whether a type directly in this scope has the given name.</summary>
-        public bool HasTypeNamed(string name)
+        public bool HasTypeNamed(string name, bool kindsGiveWay = false)
         {
             // By index rather than foreach, in case reading a name adds a type to this scope.
             for (int i = 0, count = _types.Count; i < count; i++)
-                if (_types[i].Name == name)
+                if (_types[i].Name == name && !(kindsGiveWay && _types[i].BuiltInTypeMatches(typeof(KindType))))
                     return true;
             return false;
         }

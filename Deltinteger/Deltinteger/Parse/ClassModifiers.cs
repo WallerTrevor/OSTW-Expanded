@@ -155,7 +155,7 @@ class ConstComponent(DocRange range) : IVariableComponent
             string? problem = attribute.Attribute switch
             {
                 AttributeType.Static => "A const is already static: remove static",
-                AttributeType.GlobalVar or AttributeType.PlayerVar or AttributeType.Persist =>
+                AttributeType.GlobalVar or AttributeType.PlayerVar or AttributeType.TeamVar or AttributeType.Persist =>
                     $"A const is a value, not a variable: remove {attribute.Attribute.ToString().ToLower()}",
                 AttributeType.Virtual or AttributeType.Override =>
                     "A const can't be overridden: for a value each class gives, use a virtual macro, as in public virtual Number Speed: 5;",

@@ -37,12 +37,23 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
         public Parser(VersionInstance content, ParserSettings parserSettings, IncrementalParse? increment)
         {
-            Lexer = new(parserSettings, increment?.IncrementalLexer, content);
+            // #if lines (Directives.cs): the lexer reads the text with the lines this build leaves out blanked, and
+            // never incrementally, since a change to one line can change which lines are left out.
+            if (Directives.AnyIn(content.Text))
+            {
+                _directives = Directives.Process(content.Text, parserSettings.Symbols);
+                Errors.AddRange(_directives.Errors);
+                increment = null;
+            }
+            Lexer = new(parserSettings, increment?.IncrementalLexer, _directives is null ? content : new VersionInstance(_directives.Text));
             _content = content;
             _parserSettings = parserSettings;
             _increment = increment;
             StringCheck.Push(false);
         }
+
+        /// <summary>The file's #if lines for this build, or null when it has none.</summary>
+        readonly DirectiveResult _directives;
 
         Token Consume()
         {
@@ -556,8 +567,9 @@ namespace Deltin.Deltinteger.Compiler.Parse
         }
 
         /// <summary>
-        /// The arms of a switch expression: <c>{ A => x, B or C => y, _ => z }</c>, with an optional comma after the last.
-        /// A pattern that is a name alone before '=>' is read as that name, not as a lambda's parameter.
+        /// The arms of a switch expression: <c>{ A => x, B or C => y, Circle(radius) when radius > 5 => w, _ => z }</c>,
+        /// with an optional comma after the last. A pattern that is a name alone before '=>' is read as that name, not as
+        /// a lambda's parameter.
         /// </summary>
         (List<SwitchArm> Arms, Token CloseBrace) ParseSwitchArms()
         {
@@ -568,19 +580,70 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 StartNode();
                 var patterns = new List<IParseExpression>();
                 Token discard = null;
-                if (IsWord("_") && Is(TokenType.Arrow, 1))
+                if (IsWord("_") && (Is(TokenType.Arrow, 1) || IsWord("when", 1)))
                     discard = Consume();
                 else
                     do patterns.Add(Is(TokenType.Identifier) && Is(TokenType.Arrow, 1) ? Identifier() : GetContainExpression());
                     while (ParseOptionalWord("or"));
+                var (when, guard) = ParseOptionalGuard(true);
                 var arrow = ParseExpected(TokenType.Arrow);
                 var result = GetContainExpression();
-                arms.Add(EndNode(new SwitchArm(patterns, discard, arrow, result)));
+                arms.Add(EndNode(new SwitchArm(patterns, discard, when, guard, arrow, result)));
                 if (!ParseOptional(TokenType.Comma))
                     break;
             }
             var closeBrace = ParseExpected(TokenType.CurlyBracket_Close);
             return (arms, closeBrace);
+        }
+
+        /// <summary>The token index of the '=>' that ends the 'when' guard being read, or -1. It isn't a lambda's.</summary>
+        int _guardArrow = -1;
+
+        /// <summary>
+        /// An arm's or a case's 'when' and its condition, when 'when' is next: <c>when radius > 5</c>. An arm's ends at the
+        /// first '=>' outside brackets, so <c>when ready => 1</c> isn't read as the lambda <c>ready => 1</c>.
+        /// </summary>
+        (Token When, IParseExpression Guard) ParseOptionalGuard(bool endsAtArrow)
+        {
+            if (!IsWord("when"))
+                return (null, null);
+            var when = Consume();
+            int outerArrow = _guardArrow;
+            _guardArrow = endsAtArrow ? GuardArrow() : -1;
+            var guard = GetContainExpression();
+            _guardArrow = outerArrow;
+            return (when, guard);
+        }
+
+        /// <summary>The index of the first '=>' outside brackets from here, or -1 when a ',' ';' or unmatched closing bracket comes first.</summary>
+        int GuardArrow()
+        {
+            int depth = 0;
+            for (int index = Token; ; index++)
+            {
+                var token = Lexer.ScanTokenAt(index);
+                switch (token?.TokenType ?? TokenType.EOF)
+                {
+                    case TokenType.Parentheses_Open:
+                    case TokenType.SquareBracket_Open:
+                    case TokenType.CurlyBracket_Open:
+                        depth++;
+                        break;
+                    case TokenType.Parentheses_Close:
+                    case TokenType.SquareBracket_Close:
+                    case TokenType.CurlyBracket_Close:
+                        if (depth == 0)
+                            return -1;
+                        depth--;
+                        break;
+                    case TokenType.Arrow when depth == 0:
+                        return index;
+                    case TokenType.Comma when depth == 0:
+                    case TokenType.Semicolon:
+                    case TokenType.EOF:
+                        return -1;
+                }
+            }
         }
 
         /// <summary>Consumes a word (an identifier with that text) when it is next.</summary>
@@ -1135,6 +1198,9 @@ namespace Deltin.Deltinteger.Compiler.Parse
             // Get the else-ifs and elses.
             while (ParseOptionalWithMetaComment(TokenType.Else, out _, out MetaComment branchComment))
             {
+                // Each part's range starts at its 'else' (DeadCode.cs tells where a part never runs).
+                StartNodeAtLast();
+
                 // Else if
                 if (ParseOptional(TokenType.If))
                 {
@@ -1146,14 +1212,14 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     // Parse the else-if's statement.
                     var elifStatement = ParseStatement();
 
-                    elifs.Add(new ElseIf(elifExpr, elifStatement, branchComment));
+                    elifs.Add(EndNode(new ElseIf(elifExpr, elifStatement, branchComment)));
                 }
                 // Else
                 else
                 {
                     // Parse the else's block.
                     var elseStatement = ParseStatement();
-                    els = new Else(elseStatement, branchComment);
+                    els = EndNode(new Else(elseStatement, branchComment));
 
                     // Since this is an else, break since we don't need any more else-if or elses.
                     break;
@@ -1185,12 +1251,13 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 if (ParseOptional(TokenType.Case, out var caseToken))
                 {
                     StartNodeAtLast();
-                    // Get the case's value.
+                    // Get the case's value, and its 'when' guard if it has one.
                     var caseValue = GetContainExpression();
+                    var (when, guard) = ParseOptionalGuard(false);
                     ParseExpected(TokenType.Colon);
 
                     // Add the case statement.
-                    return EndNode(new SwitchCase(caseToken, caseValue));
+                    return EndNode(new SwitchCase(caseToken, caseValue, when, guard));
                 }
                 // Default
                 else if (ParseOptional(TokenType.Default, out var defaultToken))
@@ -1242,11 +1309,14 @@ namespace Deltin.Deltinteger.Compiler.Parse
             // End the for parameters.
             ParseExpected(TokenType.Parentheses_Close);
 
+            // 4 per tick, 1 every 0.5 (WorkSpread.cs).
+            var pace = ParseLoopPace();
+
             // Get the for's statement.
             var statement = ParseStatement();
 
             // Done
-            return EndTokenCapture(new For(initializer, condition, iterator, statement, initializerToken));
+            return EndTokenCapture(new For(initializer, condition, iterator, statement, initializerToken) { Pace = pace });
         }
 
         While ParseWhile()
@@ -1263,11 +1333,14 @@ namespace Deltin.Deltinteger.Compiler.Parse
             // End the while's condition closing parentheses.
             ParseExpected(TokenType.Parentheses_Close);
 
+            // 4 per tick, 1 every 0.5 (WorkSpread.cs).
+            var pace = ParseLoopPace();
+
             // Get the while's statement.
             var statement = ParseStatement();
 
             // Done
-            return EndTokenCapture(new While(condition, statement));
+            return EndTokenCapture(new While(condition, statement) { Pace = pace });
         }
 
         Foreach ParseForeach()
@@ -1305,11 +1378,88 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
             ParseExpected(TokenType.Parentheses_Close);
 
+            // 4 per tick, 1 every 0.5 (WorkSpread.cs).
+            var pace = ParseLoopPace();
+
             // Get the foreach's statement.
             var statement = ParseStatement();
 
             // Done
-            return EndTokenCapture(new Foreach(type, identifier, value, statement, extended) { Pattern = pattern, PatternDefine = patternDefine });
+            return EndTokenCapture(new Foreach(type, identifier, value, statement, extended) { Pattern = pattern, PatternDefine = patternDefine, Pace = pace });
+        }
+
+        /// <summary>A loop's pace, after its head (WorkSpread.cs): <c>4 per tick</c> or <c>1 every 0.5</c>, or null.</summary>
+        LoopPace ParseLoopPace() => !Is(TokenType.CurlyBracket_Open) && IsLoopPace() ? ParsePace() : null;
+
+        /// <summary>Whether a pace comes next: a count, then the word 'per' or 'every'. The count's tokens are only stepped
+        /// over, never parsed: nodes made in a lookahead have no ranges, and a call's node reads its target's range, so
+        /// parsing <c>Heal(AllPlayers(), 5)</c> here would throw. Outside brackets a count holds only what a value can,
+        /// so a loop's action written without braces stops the scan at its first '=', '++', ';' or keyword, and a
+        /// variable declared as that action (<c>foreach (x in a) Number per;</c>) is told apart by the ';' or '=' after
+        /// its name. 'per tick' or 'every 0.5' with no count before it is a pace too, for ParsePace to say what is
+        /// missing.</summary>
+        bool IsLoopPace() => Lookahead(() =>
+        {
+            if (IsPaceWithoutCount()) return true;
+            int depth = 0;
+            bool first = true;
+            while (!IsFinished && !Is(TokenType.Semicolon))
+            {
+                if (depth == 0)
+                {
+                    if (!first && IsPaceWord()) return true;
+                    if (!IsPaceCountToken()) return false;
+                }
+                if (Is(TokenType.Parentheses_Open) || Is(TokenType.SquareBracket_Open) || Is(TokenType.CurlyBracket_Open)) depth++;
+                else if (Is(TokenType.Parentheses_Close) || Is(TokenType.SquareBracket_Close) || Is(TokenType.CurlyBracket_Close)) depth--;
+                Consume();
+                first = false;
+            }
+            return false;
+        });
+
+        /// <summary>A token that a pace's count can hold outside brackets.</summary>
+        bool IsPaceCountToken() => Kind.IsIdentifier() || Kind is TokenType.Number or TokenType.String or TokenType.True or TokenType.False
+            or TokenType.Null or TokenType.This or TokenType.Root or TokenType.Dot or TokenType.Exclamation
+            or TokenType.Hat or TokenType.Multiply or TokenType.Divide or TokenType.Modulo or TokenType.Add
+            or TokenType.Subtract or TokenType.And or TokenType.Or or TokenType.NotEqual or TokenType.EqualEqual
+            or TokenType.LessThan or TokenType.GreaterThan or TokenType.LessThanOrEqual or TokenType.GreaterThanOrEqual
+            or TokenType.QuestionMark or TokenType.Colon or TokenType.NullCoalesce
+            or TokenType.Parentheses_Open or TokenType.SquareBracket_Open;
+
+        /// <summary>'per' or 'every' where a pace's count ends.</summary>
+        bool IsPaceWord() => (IsWord("per") || IsWord("every")) &&
+            !Is(TokenType.Semicolon, 1) && !Is(TokenType.Equal, 1) && !Is(TokenType.Dot, 1);
+
+        /// <summary>'per tick' or 'every' and a number, with the count left out.</summary>
+        bool IsPaceWithoutCount() => (IsWord("per") && IsWord("tick", 1)) || (IsWord("every") && Is(TokenType.Number, 1));
+
+        /// <summary>A pace: <c>4 per tick</c> or <c>1 every 0.5</c>, the count any value.</summary>
+        LoopPace ParsePace()
+        {
+            StartNode();
+            IParseExpression count;
+            if (IsPaceWithoutCount())
+            {
+                count = MissingElement();
+                AddError(IParserError.New(CurrentOrLast.Range, "Write how many go between waits first: 4 per tick, 1 every 0.5"));
+            }
+            else count = GetContainExpression();
+            Token per = null, tick = null, every = null;
+            IParseExpression seconds = null;
+            if (IsWord("per"))
+            {
+                per = Consume();
+                if (IsWord("tick")) tick = Consume();
+                else AddError(IParserError.New(CurrentOrLast.Range, "Write 'per tick', or 'every' and the seconds: 4 per tick, 1 every 0.5"));
+            }
+            else if (IsWord("every"))
+            {
+                every = Consume();
+                seconds = GetContainExpression();
+            }
+            else AddError(IParserError.New(CurrentOrLast.Range, "Write 'per tick', or 'every' and the seconds: 4 per tick, 1 every 0.5"));
+            return EndNode(new LoopPace(count, per, tick, every, seconds));
         }
 
         Delete ParseDelete()
@@ -1524,7 +1674,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
         /// <summary>Determines if this is a lambda operator.</summary>
         bool IsLambda() =>
             // Lambda operator without parameters. An error will be thrown later when the lambda is parsed.
-            Is(TokenType.Arrow)
+            (Is(TokenType.Arrow) && Token != _guardArrow)
             // Search for arrow.
             || Lookahead(() =>
             {
@@ -1534,7 +1684,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     // Zero parameters if the next token is a closing parentheses.
                     if (ParseOptional(TokenType.Parentheses_Close))
                         // This is a lambda if the following token is an arrow.
-                        return ParseExpected(TokenType.Arrow);
+                        return IsLambdaArrow();
 
                     // Parse the parameters.
                     do
@@ -1548,7 +1698,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     // Close the lambda parameter group.
                     ParseExpected(TokenType.Parentheses_Close);
                     // This is a lambda if the following token is an arrow.
-                    return ParseExpected(TokenType.Arrow);
+                    return IsLambdaArrow();
                 }
                 // Lambda with a single parameter.
                 else
@@ -1556,9 +1706,12 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     // A lambda without an opening parentheses has a single parameter.
                     ParseExpected(TokenType.Identifier);
                     // This is a lambda if the following token is an arrow.
-                    return ParseExpected(TokenType.Arrow);
+                    return IsLambdaArrow();
                 }
             });
+
+        /// <summary>An arrow is next, and not the one that ends a switch arm's 'when' guard.</summary>
+        bool IsLambdaArrow() => Token != _guardArrow && ParseExpected(TokenType.Arrow);
 
         bool IsHook() => Lookahead(() =>
         {
@@ -1758,7 +1911,10 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 var parameters = ParseParameters();
 
                 // End the parameter list.
-                ParseExpected(TokenType.Parentheses_Close);
+                var closeParen = ParseExpected(TokenType.Parentheses_Close);
+
+                // Its type parameters' constraints: where T : Damageable.
+                var constraints = ParseWhereClauses();
 
                 // Macro
                 if (ParseOptional(TokenType.Colon, out var colon))
@@ -1767,7 +1923,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     var value = GetContainExpression();
                     var endToken = CurrentOrLast;
                     ParseSemicolon();
-                    return EndNode(new FunctionContext(attributes, type, identifier, typeArgs, parameters, colon, value, endToken, metaComment));
+                    return EndNode(new FunctionContext(attributes, type, identifier, typeArgs, parameters, colon, value, endToken, metaComment) { Constraints = constraints, ParametersClose = closeParen });
                 }
                 // Normal function
                 else
@@ -1787,11 +1943,11 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
                     // No body: an abstract method (ClassModifiers.cs says when one can be).
                     if (ParseOptional(TokenType.Semicolon, out var semicolon))
-                        return EndNode(new FunctionContext(attributes, type, identifier, typeArgs, parameters, null, globalvar, playervar, subroutine, metaComment) { Semicolon = semicolon });
+                        return EndNode(new FunctionContext(attributes, type, identifier, typeArgs, parameters, null, globalvar, playervar, subroutine, metaComment) { Semicolon = semicolon, Constraints = constraints, ParametersClose = closeParen });
 
                     // Get the function's block.
                     Block block = ParseBlock();
-                    return EndNode(new FunctionContext(attributes, type, identifier, typeArgs, parameters, block, globalvar, playervar, subroutine, metaComment));
+                    return EndNode(new FunctionContext(attributes, type, identifier, typeArgs, parameters, block, globalvar, playervar, subroutine, metaComment) { Constraints = constraints, ParametersClose = closeParen });
                 }
             }
             // Property: Type Name { get: value; set { ... } }
@@ -2236,6 +2392,28 @@ namespace Deltin.Deltinteger.Compiler.Parse
             return generics;
         }
 
+        /// <summary>'where', a name and ':': a constraint on a type parameter (GenericConstraints.cs). 'where' is a word
+        /// with this meaning only there, after a type's name and what it extends or a method's parameters, so a variable
+        /// named where is still one. (Tokens are looked at in order: the lexer reads one only after the one before it.)</summary>
+        bool IsWhereClause() => IsWord("where") && Is(TokenType.Identifier, 1) && Is(TokenType.Colon, 2);
+
+        /// <summary>Parses <c>where T : Damageable, Healable</c>, as many as are written.</summary>
+        List<WhereClause> ParseWhereClauses()
+        {
+            var clauses = new List<WhereClause>();
+            while (IsWhereClause())
+            {
+                var where = Consume();
+                var typeParameter = Consume();
+                var colon = Consume();
+                var types = new List<IParseType>();
+                do types.Add(ParseType());
+                while (ParseOptional(TokenType.Comma));
+                clauses.Add(new WhereClause(where, typeParameter, colon, types));
+            }
+            return clauses;
+        }
+
         List<TypeArgContext> ParseOptionalTypeArguments(out bool anyGenerics)
         {
             var generics = new List<TypeArgContext>();
@@ -2398,7 +2576,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
             var context = new RootContext();
             while (!IsFinished) ParseScriptRootElement(context);
 
-            return new(context, Lexer.CurrentController.GetTokenList(), Errors, NodeCaptures, _content);
+            return new(context, Lexer.CurrentController.GetTokenList(), Errors, NodeCaptures, _content) { Directives = _directives };
         }
 
         /// <summary>The namespace being parsed: the block the parser is in, or the file's <c>namespace X;</c>.</summary>
@@ -2522,6 +2700,18 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     // Sequence: playervar sequence Name(parameters) { ... }
                     else if (IsSequence())
                         context.RootItems.Add(new(ParseSequence()));
+                    // Work queue: workqueue Name(parameters) 2 per tick { ... }
+                    else if (IsWorkQueue())
+                        context.RootItems.Add(new(ParseWorkQueue()));
+                    // Show: show Name for each player while (condition) { ... }
+                    else if (IsShow())
+                        context.RootItems.Add(new(ParseShow()));
+                    // Test: test "name" for 2 players { ... assert(...); }
+                    else if (IsTest())
+                        context.RootItems.Add(new(ParseTest()));
+                    // Save code: playervar savecode Name { level(1, 50); quests[24]; }
+                    else if (IsSaveCode())
+                        context.RootItems.Add(new(ParseSaveCode()));
                     // Machine: playervar machine Name { state A { ... } ... }
                     else if (IsMachine())
                         context.RootItems.Add(new(ParseMachine()));
@@ -2566,29 +2756,69 @@ namespace Deltin.Deltinteger.Compiler.Parse
         /// <summary>Parses a rule.</summary>
         /// <param name="context">If Kind is not TokenType.Rule, this out parameter will be null.</param>
         /// <returns>If Kind is not TokenType.Rule, false will be returned. Otherwise, true is returned.</returns>
-        RuleContext ParseRule()
+        /// <summary>Parses a rule. In a class (<paramref name="inClass"/>), its name is optional: <c>rule every 0.25 { ... }</c>
+        /// (ObjectRules.cs). 'for' and 'every' are read anywhere, so the compiler can say where they go.</summary>
+        RuleContext ParseRule(bool inClass = false)
         {
             StartTokenCapture();
-            if (GetIncrementalNode(out RuleContext rule)) return EndTokenCapture(rule);
+            if (!inClass && GetIncrementalNode(out RuleContext rule)) return EndTokenCapture(rule);
 
+            // In a class, a '#' comment describes the rule, as one describes a method.
+            MetaComment doc = inClass ? ParseMetaComment() : null;
             Token disabled = ParseOptional(TokenType.Disabled);
             Token ruleToken = ParseExpected(TokenType.Rule);
 
-            // Colon
-            ParseExpected(TokenType.Colon);
-
-            Token name = ParseExpected(TokenType.String);
+            Token name = null;
             NumberExpression order = null;
-            if (IsNumber()) order = ParseNumber();
-
-            // Get the rule options.
-            var settings = new List<RuleSetting>();
-            // The 'disabled' token is accepted as an identifier, so do another check
-            // to make sure we do not handle a disabled condition as a rule setting.
-            while (!Is(TokenType.Disabled) && ParseOptional(TokenType.Identifier, out Token settingIdentifier))
+            if (!inClass || Is(TokenType.Colon))
             {
-                StartNodeAtLast();
-                settings.Add(EndNode(new RuleSetting(settingIdentifier, ParseExpected(TokenType.Dot), ParseExpected(TokenType.Identifier))));
+                // Colon
+                ParseExpected(TokenType.Colon);
+
+                name = ParseExpected(TokenType.String);
+                if (IsNumber()) order = ParseNumber();
+            }
+
+            // Get the rule options, a template's list, and a class's rule's 'for' and 'every', in any order.
+            var settings = new List<RuleSetting>();
+            Token forToken = null, forVariable = null, everyToken = null;
+            IParseExpression every = null;
+            RuleTemplateSyntax template = null;
+            while (true)
+            {
+                // A rule template (RuleTemplates.cs): for hero in [...], for (hero, price) in [...].
+                if (forToken is null && template is null && Is(TokenType.For) &&
+                    (Is(TokenType.Parentheses_Open, 1) || (Is(TokenType.Identifier, 1) && Is(TokenType.In, 2))))
+                {
+                    StartNode();
+                    var templateFor = Consume();
+                    DestructuringPattern pattern = null;
+                    Token templateName = null;
+                    if (Is(TokenType.Parentheses_Open))
+                        pattern = ParseDestructuringPattern(namesOnly: true);
+                    else
+                        templateName = ParseExpected(TokenType.Identifier);
+                    var inToken = ParseExpected(TokenType.In);
+                    template = EndNode(new RuleTemplateSyntax(templateFor, templateName, pattern, inToken, GetContainExpression()));
+                }
+                else if (forToken is null && template is null && Is(TokenType.For))
+                {
+                    forToken = Consume();
+                    forVariable = ParseExpected(TokenType.Identifier);
+                }
+                else if (everyToken is null && IsWord("every") && !Is(TokenType.Dot, 1))
+                {
+                    everyToken = Consume();
+                    every = GetContainExpression();
+                }
+                // The 'disabled' token is accepted as an identifier, so do another check
+                // to make sure we do not handle a disabled condition as a rule setting.
+                else if (!Is(TokenType.Disabled) && ParseOptional(TokenType.Identifier, out Token settingIdentifier))
+                {
+                    StartNodeAtLast();
+                    settings.Add(EndNode(new RuleSetting(settingIdentifier, ParseExpected(TokenType.Dot), ParseExpected(TokenType.Identifier))));
+                }
+                else break;
             }
 
             // Get the conditions
@@ -2598,7 +2828,22 @@ namespace Deltin.Deltinteger.Compiler.Parse
             // Get the block.
             var statement = ParseStatement();
 
-            return EndTokenCapture(new RuleContext(ruleToken, name, disabled, order, settings, conditions, statement));
+            return EndTokenCapture(new RuleContext(ruleToken, name, disabled, order, settings, conditions, statement)
+            {
+                ForToken = forToken,
+                ForVariable = forVariable,
+                EveryToken = everyToken,
+                Every = every,
+                Doc = doc,
+                Template = template
+            });
+        }
+
+        /// <summary>A rule in a class or a struct: 'rule', maybe after a '#' comment and 'disabled' (ObjectRules.cs).</summary>
+        bool IsClassRule()
+        {
+            int start = MetaCommentLength();
+            return Is(TokenType.Rule, start) || (Is(TokenType.Disabled, start) && Is(TokenType.Rule, start + 1));
         }
 
         // 'event' and 'on' are words, not keywords: they mean something only at the top of a file and before a name,
@@ -2786,6 +3031,189 @@ namespace Deltin.Deltinteger.Compiler.Parse
 
             var block = ParseBlock();
             return EndTokenCapture(new SequenceContext(metaComment, globalvar, playervar, sequenceToken, identifier, parameters, block));
+        }
+
+        /// <summary>'workqueue' followed by a name and '(', after an optional globalvar or playervar:
+        /// <c>workqueue Respawn(Player player) 2 per tick { ... }</c> (WorkSpread.cs).</summary>
+        bool IsWorkQueue()
+        {
+            int start = MetaCommentLength();
+            if (Is(TokenType.GlobalVar, start) || Is(TokenType.PlayerVar, start)) start++;
+            // The "(" tells it from a variable whose type is named workqueue: "globalvar workqueue x;".
+            return IsWord("workqueue", start) && Is(TokenType.Identifier, start + 1) && Is(TokenType.Parentheses_Open, start + 2);
+        }
+
+        /// <summary>Parses a work queue: <c>workqueue Name(parameters) [pace] { ... }</c>. Anything between the values
+        /// and the block is its pace.</summary>
+        WorkQueueContext ParseWorkQueue()
+        {
+            StartTokenCapture();
+            if (GetIncrementalNode(out WorkQueueContext workQueue)) return EndTokenCapture(workQueue);
+
+            var metaComment = ParseMetaComment();
+            Token globalvar = null, playervar = null;
+            if (!ParseOptional(TokenType.GlobalVar, out globalvar))
+                ParseOptional(TokenType.PlayerVar, out playervar);
+            var workQueueToken = ParseExpected(TokenType.Identifier);
+            var identifier = ParseExpected(TokenType.Identifier);
+
+            // The values each piece of work has.
+            ParseExpected(TokenType.Parentheses_Open);
+            var parameters = ParseParameters();
+            ParseExpected(TokenType.Parentheses_Close);
+
+            var pace = Is(TokenType.CurlyBracket_Open) ? null : ParsePace();
+            var block = ParseBlock();
+            return EndTokenCapture(new WorkQueueContext(metaComment, globalvar, playervar, workQueueToken, identifier, parameters, pace, block));
+        }
+
+        /// <summary>'savecode' followed by a name and '{', after an optional globalvar or playervar:
+        /// <c>playervar savecode Progress { level(1, 50); }</c> (SaveCodes.cs). A string after the '{' would make it a
+        /// variable whose type is named savecode and that targets vanilla variables, and get or set (or who can set it) a
+        /// property.</summary>
+        bool IsSaveCode()
+        {
+            int start = MetaCommentLength();
+            if (Is(TokenType.GlobalVar, start) || Is(TokenType.PlayerVar, start)) start++;
+            return IsWord("savecode", start) && Is(TokenType.Identifier, start + 1) && Is(TokenType.CurlyBracket_Open, start + 2)
+                && !Is(TokenType.String, start + 3) && !IsWord("get", start + 3) && !IsWord("set", start + 3)
+                && !Is(TokenType.Public, start + 3) && !Is(TokenType.Protected, start + 3) && !Is(TokenType.Private, start + 3);
+        }
+
+        /// <summary>Parses a save code: <c>[globalvar|playervar] savecode Name { entry; ... }</c>, each entry a variable's
+        /// name, then its length in [] for an array, then its lowest and highest values in () for a Number.</summary>
+        SaveCodeContext ParseSaveCode()
+        {
+            StartTokenCapture();
+            if (GetIncrementalNode(out SaveCodeContext saveCode)) return EndTokenCapture(saveCode);
+
+            var metaComment = ParseMetaComment();
+            Token globalvar = null, playervar = null;
+            if (!ParseOptional(TokenType.GlobalVar, out globalvar))
+                ParseOptional(TokenType.PlayerVar, out playervar);
+            var saveCodeToken = ParseExpected(TokenType.Identifier);
+            var identifier = ParseExpected(TokenType.Identifier);
+
+            var entries = new List<SaveCodeEntry>();
+            var open = ParseExpected(TokenType.CurlyBracket_Open);
+            while (!Is(TokenType.CurlyBracket_Close) && !IsFinished)
+            {
+                if (Is(TokenType.Identifier))
+                    entries.Add(ParseSaveCodeEntry());
+                // A meta comment with nothing to describe.
+                else if (Is(TokenType.ActionComment))
+                    Consume();
+                else
+                    Unexpected(true);
+            }
+            var close = ParseExpected(TokenType.CurlyBracket_Close);
+            return EndTokenCapture(new SaveCodeContext(metaComment, globalvar, playervar, saveCodeToken, identifier, open, close, entries));
+        }
+
+        /// <summary>Parses a save code's entry: <c>name[length](lowest, highest);</c>, the [] and the () each optional.</summary>
+        SaveCodeEntry ParseSaveCodeEntry()
+        {
+            StartTokenCapture();
+            var identifier = ParseExpected(TokenType.Identifier);
+
+            IParseExpression count = null;
+            if (ParseOptional(TokenType.SquareBracket_Open) is not null)
+            {
+                count = GetContainExpression();
+                ParseExpected(TokenType.SquareBracket_Close);
+            }
+
+            IParseExpression min = null, max = null;
+            if (ParseOptional(TokenType.Parentheses_Open) is not null)
+            {
+                min = GetContainExpression();
+                ParseExpected(TokenType.Comma);
+                max = GetContainExpression();
+                ParseExpected(TokenType.Parentheses_Close);
+            }
+
+            ParseSemicolon();
+            return EndTokenCapture(new SaveCodeEntry(identifier, count, min, max));
+        }
+
+        /// <summary>'show' followed by a name and then 'for', 'while' or '{':
+        /// <c>show ShieldRing for each player while (EventPlayer().shield > 0) { ... }</c> (Shows.cs). A '(' after the
+        /// name makes it a function whose type is named show, ':' a macro, '{' and then get, set or who can set it a
+        /// property, and '{' and then a string the workshop variables a variable targets.</summary>
+        bool IsShow()
+        {
+            int start = MetaCommentLength();
+            return IsWord("show", start) && Is(TokenType.Identifier, start + 1) &&
+                (Is(TokenType.For, start + 2) || Is(TokenType.While, start + 2) ||
+                 (Is(TokenType.CurlyBracket_Open, start + 2) && !IsWord("get", start + 3) && !IsWord("set", start + 3) &&
+                  !Is(TokenType.Public, start + 3) && !Is(TokenType.Protected, start + 3) && !Is(TokenType.Private, start + 3) &&
+                  !Is(TokenType.String, start + 3)));
+        }
+
+        /// <summary>Parses a show: <c>show Name [for each player] [while (condition)] { ... }</c>.</summary>
+        ShowContext ParseShow()
+        {
+            StartTokenCapture();
+            if (GetIncrementalNode(out ShowContext show)) return EndTokenCapture(show);
+
+            var metaComment = ParseMetaComment();
+            var showToken = ParseExpected(TokenType.Identifier);
+            var identifier = ParseExpected(TokenType.Identifier);
+
+            // Who it is shown for: the game, or each player.
+            Token forToken = null, eachToken = null, playerToken = null;
+            if (ParseOptional(TokenType.For, out forToken))
+            {
+                if (IsWord("each")) eachToken = Consume();
+                if (IsWord("player")) playerToken = Consume();
+                if (eachToken is null || playerToken is null)
+                    AddError(IParserError.New(CurrentOrLast.Range, "Write 'for each player', or nothing for one for the game"));
+            }
+
+            // While what holds.
+            Token whileToken = null;
+            IParseExpression condition = null;
+            if (ParseOptional(TokenType.While, out whileToken))
+            {
+                ParseExpected(TokenType.Parentheses_Open);
+                condition = GetContainExpression();
+                ParseExpected(TokenType.Parentheses_Close);
+            }
+
+            var block = ParseBlock();
+            return EndTokenCapture(new ShowContext(metaComment, showToken, identifier, forToken, eachToken, playerToken, whileToken, condition, block));
+        }
+
+        /// <summary>'test' followed by a string, then '{' or 'for': <c>test "Double works" { ... }</c> (Tests.cs). Nothing
+        /// else has a string after a name there.</summary>
+        bool IsTest()
+        {
+            int start = MetaCommentLength();
+            return IsWord("test", start) && Is(TokenType.String, start + 1) && (Is(TokenType.CurlyBracket_Open, start + 2) || Is(TokenType.For, start + 2));
+        }
+
+        /// <summary>Parses a test: <c>test "name" [for N players] { ... }</c>.</summary>
+        TestContext ParseTest()
+        {
+            StartTokenCapture();
+            if (GetIncrementalNode(out TestContext test)) return EndTokenCapture(test);
+
+            var metaComment = ParseMetaComment();
+            var testToken = ParseExpected(TokenType.Identifier);
+            var name = ParseExpected(TokenType.String);
+
+            // The players in the game it runs in: none, or 'for 2 players'.
+            Token forToken = null, playerCount = null, playersToken = null;
+            if (ParseOptional(TokenType.For, out forToken))
+            {
+                if (Is(TokenType.Number)) playerCount = Consume();
+                if (IsWord("players") || IsWord("player")) playersToken = Consume();
+                if (playerCount is null || playersToken is null)
+                    AddError(IParserError.New(CurrentOrLast.Range, "Write 'for 2 players', or nothing for a test with no players"));
+            }
+
+            var block = ParseBlock();
+            return EndTokenCapture(new TestContext(metaComment, testToken, name, forToken, playerCount, playersToken, block));
         }
 
         /// <summary>'machine' followed by a name and '{', after an optional globalvar or playervar:
@@ -3018,13 +3446,17 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 do inheriting.Add(ParseType());
                 while (ParseOptional(TokenType.Comma));
 
+            // Its type parameters' constraints: where T : Damageable.
+            var constraints = ParseWhereClauses();
+
             // Start the class group.
             ParseExpected(TokenType.CurlyBracket_Open);
 
             ClassContext context = new ClassContext(declareToken, identifier, generics, inheritToken, inheriting, single, doc)
             {
                 Abstract = @abstract,
-                Sealed = @sealed
+                Sealed = @sealed,
+                Constraints = constraints
             };
 
             // Get the class elements.
@@ -3036,21 +3468,34 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     AddError(IParserError.New(Lexer.ScanTokenAt(Token + MetaCommentLength()).Range, "Interfaces go at the top of a file, outside classes and structs"));
                     ParseInterface();
                 }
-                else if (IsEventDeclaration() || IsListener() || IsSequence() || IsMachine())
+                else if (IsEventDeclaration() || IsListener() || IsSequence() || IsMachine() || IsWorkQueue())
                 {
                     int start = MetaCommentLength();
-                    if ((IsSequence() || IsMachine()) && !IsWord("sequence", start) && !IsWord("machine", start)) start++;
+                    if ((IsSequence() || IsMachine() || IsWorkQueue()) && !IsWord("sequence", start) && !IsWord("machine", start) && !IsWord("workqueue", start)) start++;
                     AddError(IParserError.New(Lexer.ScanTokenAt(Token + start).Range,
-                        (IsEventDeclaration() ? "Events" : IsListener() ? "Listeners" : IsSequence() ? "Sequences" : "Machines") + " go at the top of a file, outside classes and structs"));
+                        (IsEventDeclaration() ? "Events" : IsListener() ? "Listeners" : IsSequence() ? "Sequences" : IsMachine() ? "Machines" : "Work queues") + " go at the top of a file, outside classes and structs"));
                     if (IsEventDeclaration()) ParseEventDeclaration();
                     else if (IsListener()) ParseListener();
                     else if (IsSequence()) ParseSequence();
-                    else ParseMachine();
+                    else if (IsMachine()) ParseMachine();
+                    else ParseWorkQueue();
+                }
+                else if (IsSaveCode())
+                {
+                    int start = MetaCommentLength();
+                    if (!IsWord("savecode", start)) start++;
+                    AddError(IParserError.New(Lexer.ScanTokenAt(Token + start).Range, "Save codes go at the top of a file, outside classes and structs"));
+                    ParseSaveCode();
                 }
                 else if (IsRecord())
                 {
                     AddError(IParserError.New(Lexer.ScanTokenAt(Token + MetaCommentLength()).Range, "Records go at the top of a file, outside classes and structs"));
                     ParseRecord();
+                }
+                else if (IsShow())
+                {
+                    AddError(IParserError.New(Lexer.ScanTokenAt(Token + MetaCommentLength()).Range, "Shows go at the top of a file, outside classes and structs"));
+                    ParseShow();
                 }
                 else if (IsDeclaration(true))
                     context.Declarations.Add(ParseVariableOrFunctionDeclaration());
@@ -3058,6 +3503,9 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     context.Constructors.Add(ParseConstructor());
                 else if (IsDestructor())
                     context.Destructors.Add(ParseDestructor());
+                // A rule run for each object (ObjectRules.cs).
+                else if (IsClassRule())
+                    context.Rules.Add(ParseRule(inClass: true));
                 else
                 {
                     // TODO: error recovery
@@ -3105,10 +3553,12 @@ namespace Deltin.Deltinteger.Compiler.Parse
             var record = new RecordSyntax() { Keyword = keyword, OpenParen = ParseExpected(TokenType.Parentheses_Open) };
             record.Values = ParseParameters();
             record.CloseParen = ParseExpected(TokenType.Parentheses_Close);
+            var constraints = ParseWhereClauses();
 
             var context = new ClassContext(new Token("struct", keyword.Range, TokenType.Struct), identifier, generics, null, new List<IParseType>(), null, doc)
             {
-                Record = record
+                Record = record,
+                Constraints = constraints
             };
 
             // Each value is a public field, which the compiler keeps from being assigned.
@@ -3138,6 +3588,9 @@ namespace Deltin.Deltinteger.Compiler.Parse
                     // A record is never deleted: the compiler says so (Destructors.cs).
                     else if (IsDestructor())
                         context.Destructors.Add(ParseDestructor());
+                    // A record has no objects to run a rule for: the compiler says so (ObjectRules.cs).
+                    else if (IsClassRule())
+                        context.Rules.Add(ParseRule(inClass: true));
                     else
                     {
                         var before = Token;
@@ -3234,6 +3687,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
                 else if (IsModifierWord("sealed")) tokens.Sealed = token = Consume();
                 else if (IsModifierWord("readonly")) tokens.Readonly = token = Consume();
                 else if (IsModifierWord("owned")) tokens.Owned = token = Consume();
+                else if (IsModifierWord("teamvar")) tokens.TeamVar = token = Consume();
                 // 'const' before a lambda type ("const () => void action") is the type's: a constant lambda.
                 else if (Is(TokenType.Const) && !IsConstLambdaType()) tokens.Const = token = Consume();
                 else break;
@@ -3244,7 +3698,7 @@ namespace Deltin.Deltinteger.Compiler.Parse
         }
 
         /// <summary>
-        /// The word ('abstract', 'sealed', 'readonly', 'owned') used as a modifier: followed by what a declaration goes on with, a
+        /// The word ('abstract', 'sealed', 'readonly', 'owned', 'teamvar') used as a modifier: followed by what a declaration goes on with, a
         /// type, another modifier, or 'class'. Anywhere else it is a name, as it was before these modifiers.
         /// </summary>
         bool IsModifierWord(string word) => IsWord(word) && (Lexer.ScanTokenAt(Token + 1)?.TokenType switch

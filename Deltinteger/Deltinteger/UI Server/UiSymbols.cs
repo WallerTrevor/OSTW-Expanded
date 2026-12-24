@@ -1,5 +1,7 @@
 #nullable enable
 using System;
+using Deltin.Deltinteger.Parse.Settings;
+using Deltin.Deltinteger.Compiler.Parse;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -25,7 +27,7 @@ static class UiSymbols
     public static bool IsScript(string path) => ScriptExtensions.Contains(Path.GetExtension(path).ToLowerInvariant());
 
     /// <summary>Import lists already worked out, by file. Reused while the file's text is unchanged.</summary>
-    static readonly Dictionary<string, (string text, string[] imports)> importCache = new();
+    static readonly Dictionary<string, (string text, ParserSettings parser, string[] imports)> importCache = new();
 
     /// <param name="file">The file the name is in.</param>
     /// <param name="line">Where the name is (counted from 0).</param>
@@ -35,17 +37,17 @@ static class UiSymbols
     /// <param name="projectRoot">The project folder.</param>
     /// <param name="projectFiles">Every file in the project folder.</param>
     public static object Find(string file, int line, int character, Dictionary<string, string> buffers, string? preferredEntry,
-        string projectRoot, IEnumerable<string> projectFiles)
+        string projectRoot, IEnumerable<string> projectFiles, DsTomlSettings build, Uri? buildSource = null)
     {
         var stopwatch = Stopwatch.StartNew();
-        var (entries, fileGetter) = Modes(file, buffers, preferredEntry, projectFiles);
+        var (entries, fileGetter) = Modes(file, buffers, preferredEntry, projectFiles, build);
 
         string? name = null;
         var links = new Dictionary<string, (string path, DocRange range, bool declaration)>();
         var searched = new List<string>();
         foreach (var entry in entries)
         {
-            var script = new DeltinScript(new TranslateSettings(new Uri(entry), new Diagnostics(), fileGetter) { AnalyzeOnly = true });
+            var script = new DeltinScript(new TranslateSettings(new Uri(entry), new Diagnostics(), fileGetter) { AnalyzeOnly = true, SourcedSettings = new(buildSource, build) });
             searched.Add(entry);
             var key = script.ScriptFromUri(new Uri(file))?.Elements.KeyFromPosition(new DocPos(line, character)).key;
             if (key is null) continue;
@@ -109,17 +111,17 @@ static class UiSymbols
     /// editor can change it.</para>
     /// </summary>
     public static object Diagnose(string file, Dictionary<string, string> buffers, string? preferredEntry,
-        string projectRoot, IEnumerable<string> projectFiles)
+        string projectRoot, IEnumerable<string> projectFiles, DsTomlSettings build, Uri? buildSource = null)
     {
         var stopwatch = Stopwatch.StartNew();
-        var (entries, fileGetter) = Modes(file, buffers, preferredEntry, projectFiles);
+        var (entries, fileGetter) = Modes(file, buffers, preferredEntry, projectFiles, build);
 
         // A problem in a shared file shows up once per mode that imports it: keep one.
         var problems = new Dictionary<string, (string path, DocRange range, string message, string severity)>();
         foreach (var entry in entries)
         {
             var diagnostics = new Diagnostics();
-            _ = new DeltinScript(new TranslateSettings(new Uri(entry), diagnostics, fileGetter) { AnalyzeOnly = true });
+            _ = new DeltinScript(new TranslateSettings(new Uri(entry), diagnostics, fileGetter) { AnalyzeOnly = true, SourcedSettings = new(buildSource, build) });
             foreach (var published in diagnostics.GetPublishDiagnostics())
             {
                 string path = published.Uri.ToUri().LocalPath;
@@ -162,12 +164,12 @@ static class UiSymbols
     /// a file reader that gives the editor's open files before the files on disk.
     /// </summary>
     static (List<string> entries, IFileGetter fileGetter) Modes(string file, Dictionary<string, string> buffers,
-        string? preferredEntry, IEnumerable<string> projectFiles)
+        string? preferredEntry, IEnumerable<string> projectFiles, DsTomlSettings build)
     {
         string Text(string path) => buffers.TryGetValue(path, out var text) ? text : ReadText(path).text;
         var scripts = projectFiles.Where(IsScript).ToList();
         if (!scripts.Contains(file)) scripts.Add(file);
-        var entries = EntriesReaching(file, scripts, Text, preferredEntry);
+        var entries = EntriesReaching(file, scripts, Text, preferredEntry, ParserSettings.ForSymbols(build.Symbols));
 
         var sources = new List<IFileGetter>();
         foreach (var buffer in buffers)
@@ -181,10 +183,10 @@ static class UiSymbols
     /// other in a circle (a map's index imports its files, and they import the index back) count as one mode; a mode
     /// is a group that no other project file imports. One file stands for each group that reaches the file.
     /// </summary>
-    public static List<string> EntriesReaching(string file, List<string> scripts, Func<string, string> text, string? preferredEntry)
+    public static List<string> EntriesReaching(string file, List<string> scripts, Func<string, string> text, string? preferredEntry, ParserSettings? parser = null)
     {
         var known = new HashSet<string>(scripts);
-        var imports = scripts.ToDictionary(path => path, path => Imports(path, text(path)).Where(known.Contains).ToArray());
+        var imports = scripts.ToDictionary(path => path, path => Imports(path, text(path), parser).Where(known.Contains).ToArray());
 
         // Group files that reach each other (Tarjan's strongly connected components).
         var group = new Dictionary<string, int>();
@@ -279,28 +281,34 @@ static class UiSymbols
         return entries.OrderBy(path => path == preferredEntry ? 0 : 1).ToList();
     }
 
+    /// <summary>The file a package's import names ("@name", Parse/Packages.cs): set by the server, for its project.</summary>
+    public static Func<string, string?>? PackageImports;
+
     /// <summary>The scripts a file imports, as full paths, the way the compiler resolves them.</summary>
-    public static string[] Imports(string path, string text)
+    public static string[] Imports(string path, string text, ParserSettings? parser = null)
     {
+        // An import inside an #if counts in the builds that compile it (Directives.cs).
+        parser ??= ParserSettings.Default;
         lock (importCache)
-            if (importCache.TryGetValue(path, out var cached) && cached.text == text)
+            if (importCache.TryGetValue(path, out var cached) && cached.text == text && cached.parser.Equals(parser))
                 return cached.imports;
 
         var found = new List<string>();
-        var document = new Document(new Uri(path), text);
+        var document = new Document(new Uri(path), text, parser);
         var rootItems = document.ParseResult?.Syntax?.RootItems;
         if (rootItems is not null)
             RootElement.Iter(rootItems, import: import =>
             {
                 if (!import.File || import.Identifier is not null) return;
-                string? resolved = Extras.CombinePathWithDotNotation(path, import.File.Text.RemoveQuotes());
+                string written = import.File.Text.RemoveQuotes();
+                string? resolved = written.StartsWith('@') ? PackageImports?.Invoke(written) : Extras.CombinePathWithDotNotation(path, written);
                 if (resolved is not null && ScriptExtensions.Contains(Path.GetExtension(resolved).ToLowerInvariant()))
                     found.Add(resolved);
             });
 
         var imports = found.ToArray();
         lock (importCache)
-            importCache[path] = (text, imports);
+            importCache[path] = (text, parser, imports);
         return imports;
     }
 

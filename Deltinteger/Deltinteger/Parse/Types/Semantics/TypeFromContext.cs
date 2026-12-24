@@ -82,8 +82,9 @@ namespace Deltin.Deltinteger.Parse
                 var typeArgs = GetAndValidateTypeArgs(parseInfo, scope, provider.GenericTypes, typeContext.TypeArgs);
                 var instanceInfo = new GetInstanceInfo(typeArgs);
 
-                // Track the type args being used.
-                parseInfo.Script.Elements.AddTypeArgCall(new TypeArgCall(provider, typeArgs));
+                // Track the type args being used. A type only tests use isn't compiled (Tests.cs).
+                if (parseInfo.TranslateInfo.CountsUses)
+                    parseInfo.Script.Elements.AddTypeArgCall(new TypeArgCall(provider, typeArgs));
 
                 // Create the type instance and call it.
                 type = provider.GetInstance(instanceInfo);
@@ -120,8 +121,9 @@ namespace Deltin.Deltinteger.Parse
             }
 
 
-            // Track the type args being used.
-            parseInfo.Script.Elements.AddTypeArgCall(LambdaTracker.CreateTrackingCall(returnType, parameters, type.Const));
+            // Track the type args being used. A lambda type only tests use isn't compiled (Tests.cs).
+            if (parseInfo.TranslateInfo.CountsUses)
+                parseInfo.Script.Elements.AddTypeArgCall(LambdaTracker.CreateTrackingCall(returnType, parameters, type.Const));
 
 
             return new PortableLambdaType(new(
@@ -174,6 +176,9 @@ namespace Deltin.Deltinteger.Parse
 
         public static void ValidateTypeArg(ParseInfo parseInfo, AnonymousType typeArg, CodeType type, DocRange errorRange)
         {
+            // Its constraints: where T : Damageable (GenericConstraints.cs).
+            GenericConstraints.CheckArgument(parseInfo, typeArg, type, errorRange);
+
             // 'single' attribute, type-arg is not parallelable.
             if (typeArg.AnonymousTypeAttributes.Single)
             {

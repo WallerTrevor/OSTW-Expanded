@@ -24,6 +24,7 @@ namespace Deltin.Deltinteger.GlobalFunctions
             IsClassReferenceValid(deltinScript),
             CompareMap(deltinScript),
             CustomColor(deltinScript),
+            Decompressed(deltinScript),
             Destination(deltinScript),
             DestroyDummyBot(deltinScript),
             DoesLineIntersectSphere(deltinScript),

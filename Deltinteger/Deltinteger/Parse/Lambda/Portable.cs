@@ -13,6 +13,9 @@ namespace Deltin.Deltinteger.Parse.Lambda
         public bool ReturnsValue { get; protected set; }
         public bool ParameterTypesKnown { get; }
         public LambdaInvoke InvokeFunction { get; private set; }
+        /// <summary>Whether its parameters are Current Array Element and Current Array Index: the lambda of an array
+        /// function such as Filtered Array (ArrayLambdas.cs).</summary>
+        public bool ForArrayElements { get; init; }
 
         readonly Scope _scope = new Scope();
 
@@ -62,7 +65,8 @@ namespace Deltin.Deltinteger.Parse.Lambda
                 parameters: Parameters.Select(p => p.GetRealType(instanceInfo)).ToArray(),
                 returnType: ReturnType?.GetRealType(instanceInfo),
                 returnsValue: ReturnsValue,
-                parameterTypesKnown: ParameterTypesKnown));
+                parameterTypesKnown: ParameterTypesKnown))
+            { ForArrayElements = ForArrayElements };
         }
 
         public override string GetName(GetTypeName settings = default(GetTypeName))
@@ -106,6 +110,17 @@ namespace Deltin.Deltinteger.Parse.Lambda
                 parameterTypesKnown: true,
                 returnsValue: returnType != null
             ));
+
+        /// <summary>The type of an array function's lambda: a constant one whose parameters are Current Array Element and
+        /// Current Array Index.</summary>
+        public static PortableLambdaType CreateArrayElementType(CodeType returnType, params CodeType[] parameterTypes) =>
+            new PortableLambdaType(new(
+                kind: LambdaKind.Constant,
+                parameters: parameterTypes,
+                returnType: returnType,
+                parameterTypesKnown: true,
+                returnsValue: returnType != null
+            )) { ForArrayElements = true };
     }
 
     public struct PortableLambdaTypeBuilder

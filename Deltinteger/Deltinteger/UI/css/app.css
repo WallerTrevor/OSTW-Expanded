@@ -93,6 +93,7 @@ input, select, textarea {
 .outline-item.disabled .title { color: var(--faint); text-decoration: line-through; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--error); flex: none; }
 .dot.warning { background: var(--warning); }
+.dot.passed { background: var(--value); }
 .kind-tag { font-size: 10px; font-weight: 700; letter-spacing: .05em; color: var(--accent-ink); background: var(--user); border-radius: 3px; padding: 1px 5px; flex: none; }
 /* The namespace an item is in (Shapes). */
 .ns-tag { font-size: 10px; color: var(--enum); border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -156,6 +157,8 @@ input, select, textarea {
 .w-op { color: var(--muted); padding: 0 2px; }
 .w-default { color: var(--faint); }
 .w-type { color: var(--enum); }
+/* A loop's pace after its head: " · 4 per tick" (WorkSpread.cs). */
+.w-pace { color: var(--muted); font-style: italic; }
 .w-code { color: var(--code); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; background: #0b1524; border-radius: 3px; padding: 0 4px; }
 .w-missing { color: var(--error); font-style: italic; }
 .w-arg-name { color: var(--faint); }
@@ -254,6 +257,27 @@ input, select, textarea {
 .page-problems { margin: 0 2px 10px; }
 .page-problems .message { display: block; color: var(--error); font-size: 13px; }
 .page-problems .message.warning { color: var(--warning); }
+/* Packages: the box on the right, and the Packages page's cards. */
+.package-rows { list-style: none; margin: 4px 0 6px; padding: 0; }
+.package-rows li { padding: 2px 0; }
+.package-row { font-size: 13px; text-align: left; }
+.package-name { font-weight: 600; }
+.package-layer { display: inline-block; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; font-size: 11px; line-height: 16px; text-transform: uppercase; letter-spacing: 0.04em; }
+.package-layer.layer-std { border-color: var(--value); color: var(--value); }
+.package-layer.layer-systems { border-color: var(--enum); color: var(--enum); }
+.package-layer.layer-prefabs { border-color: var(--user); color: var(--user); }
+.package-sub { font-size: 12px; margin-left: 2px; }
+.package-flag { font-size: 12px; }
+.package-flag.error { color: var(--error); }
+.package-flag.warning { color: var(--warning); }
+.package-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.package-card .table { margin-bottom: 8px; }
+.package-facts th { width: 130px; text-align: left; font-weight: normal; color: var(--muted); }
+.package-cost th, .package-cost td { text-align: left; }
+.package-cost td.w-missing { font-style: normal; font-weight: 600; }
+.package-cost-note { font-size: 12px; margin: 0 0 6px; }
+.package-problems { margin: 4px 0 0; }
+.package-import td { vertical-align: top; }
 .outline-add {
   display: block; width: calc(100% - 28px); margin: 6px 14px 12px; border-style: dashed; background: none;
   color: var(--muted); font-size: 12px; padding: 5px 8px; min-height: 0; text-align: left;
@@ -300,6 +324,13 @@ input, select, textarea {
 .operators .enum-cells { display: grid; grid-template-columns: minmax(130px, 1fr) 80px minmax(0, 1.7fr); }
 .operators .enum-cells .enum-name { min-width: 0; }
 .operators .member-value { max-width: none; }
+/* A type parameter's constraints (GenericConstraints.cs): each a chip, with a button that takes it away. */
+/* The name, then what it must be beside it. */
+.type-parameters .enum-cells { display: grid; grid-template-columns: minmax(32px, max-content) minmax(0, 1fr); align-items: baseline; column-gap: 16px; }
+.constraint-list { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.constraint-chip { display: inline-flex; align-items: center; gap: 2px; padding: 0 2px 0 6px; border: 1px solid var(--line, #3a3d41); border-radius: 10px; }
+.constraint-remove { border: none; background: none; color: inherit; opacity: 0.6; cursor: pointer; padding: 0 4px; font: inherit; }
+.constraint-remove:hover, .constraint-remove:focus-visible { opacity: 1; }
 .member-tag {
   display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid var(--line); border-radius: 3px;
   color: var(--muted); font-size: 11px; line-height: 16px; vertical-align: 1px;
@@ -319,11 +350,96 @@ select.access, select.kind { font-size: 12px; padding: 2px 4px; min-height: 0; c
 .class-note { font-size: 12px; margin: -4px 2px 12px; }
 /* Inside a card (WHEN DELETED), the note lines up with the rows above it. */
 .card .class-note { margin: 4px 14px 8px; }
+/* A class's rule (ObjectRules.cs): how often it runs, a value to click and change, and its name in the workshop. */
+.every-value { text-align: left; min-width: 96px; }
+.class-rule-settings input.rename { font-size: 13px; font-weight: normal; min-width: 0; width: 110px; padding: 3px 6px; }
+.class-rule-note .workshop-name { display: block; margin-top: 4px; }
 /* How a function outside classes is called: plainly, or on a value (an extension method). */
 .called-row { margin: -4px 2px 12px; font-size: 12px; }
 .called-row select.called { font-family: ui-monospace, Menlo, Consolas, monospace; }
 .card-link { margin-left: auto; font-weight: 600; letter-spacing: 0; font-size: 12px; }
+/* Packed variables (Packing.cs): each shared variable, a bar of its 24 bits (each variable's, then those free), and
+   what each use of its variables costs. */
+.packed-shared + .packed-shared { margin-top: 14px; }
+.packed-name { margin-bottom: 6px; }
+.packed-bits { display: flex; gap: 2px; height: 8px; margin-bottom: 6px; }
+.packed-bits > span { border-radius: 2px; min-width: 3px; }
+.packed-bit-0 { background: var(--accent); }
+.packed-bit-1 { background: var(--value); }
+.packed-free { background: var(--line-soft); }
+/* Compressed arrays (Compression.cs): what they share and save, under their table. */
+.compressed-shared { margin: 8px 0 0; }
+/* A rule template's values (RuleTemplates.cs): the rule made for each, then a column for each of its names. */
+.template-rows .enum-cells { display: grid; grid-template-columns: minmax(140px, 1.2fr) repeat(var(--template-columns, 1), minmax(0, 1fr)); align-items: baseline; column-gap: 16px; }
+.template-rows .enum-cells .enum-name { min-width: 0; }
+.template-rows .template-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.template-rows .template-value.whole { grid-column: 2 / -1; }
+.template-rows .enum-cells .message { grid-column: 1 / -1; }
+.template-note { font-size: 12px; margin: 2px 12px 8px; }
+.template-problems { display: flex; flex-direction: column; gap: 4px; margin: 4px 12px; }
 .inherited { opacity: .92; }
 .inherited .row .tools { display: flex; }
 .ask-check-field { display: flex; gap: 8px; align-items: center; margin-top: 12px; color: var(--muted); font-size: 13px; }
 .ask-check-field input { margin: 0; }
+
+/* Builds: the Build box, #if lines among the rows, and the tags of what only some builds compile */
+.build-box { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 4px 0 10px; background: var(--panel); }
+.build-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.panel-section .build-head h2 { margin: 0 0 4px; }
+.build-line { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 5px 0; }
+.build-label { color: var(--muted); font-size: 12px; width: 56px; flex: none; padding-top: 3px; }
+.build-values { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1; min-width: 0; }
+.build-symbol { display: inline-flex; align-items: center; gap: 4px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; cursor: pointer; }
+.build-add { padding: 1px 8px; min-height: 24px; font-size: 12px; border-style: dashed; background: none; color: var(--muted); }
+.build-map { display: inline-flex; align-items: center; gap: 2px; background: var(--raised); border: 1px solid #2e4870; border-radius: 12px; padding: 0 2px 0 9px; font-size: 12.5px; }
+.build-map button { border: 0; background: none; min-height: 0; padding: 0 6px; color: var(--muted); }
+.build-add-map { font-size: 12px; padding: 2px 6px; max-width: 100%; }
+.build-note { font-size: 12px; margin: 6px 0 0; }
+.build-note.left-out-rules { color: var(--value); }
+.packages-box { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 4px 0 10px; background: var(--panel); }
+.panel-section .packages-head h2 { margin: 0 0 4px; }
+.package-add { padding: 1px 8px; min-height: 24px; font-size: 12px; border-style: dashed; background: none; color: var(--muted); }
+.package-note { font-size: 12px; margin: 6px 0 0; }
+.build-tag { font-size: 10px; color: var(--value); border: 1px solid #2c5a45; border-radius: 3px; padding: 0 5px; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .build-tag { display: inline-block; margin-left: 6px; vertical-align: 1px; max-width: none; }
+.badge.build-badge { background: #1d3a2e; color: var(--value); }
+.build-button, .template-button { padding: 3px 10px; min-height: 26px; font-size: 12px; }
+.w-kw { color: var(--enum); }
+.row.build .words { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; color: var(--muted); cursor: default; }
+.build-state { margin-left: 4px; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif; font-size: 11px; border-radius: 3px; padding: 0 5px; }
+.build-state.on { color: var(--value); background: #16352a; }
+.build-state.off { color: var(--muted); background: #1b2a40; }
+.row.left-out { background: repeating-linear-gradient(135deg, transparent 0 8px, #12223a 8px 16px); }
+.row.left-out .words { font-family: inherit; font-size: 13px; font-style: italic; }
+.left-out-tools { display: flex; gap: 8px; margin: 10px 0; }
+/* A check (assert) in the game's code that this build leaves out: faded, as VS Code shows it */
+.row.check-left-out .words { opacity: .55; }
+.row.check-left-out .check-tag { color: var(--muted); border-color: var(--line); }
+
+/* Dead code (DeadCode.cs): what the workshop code leaves out, tagged; a part of an if that never runs, faded */
+.dead-tag { color: var(--muted); border-color: var(--line); }
+.member-tag.dead-tag { font-style: italic; }
+.row.dead-branch .words { opacity: .55; }
+.build-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; cursor: pointer; }
+.build-dead-words { font-size: 12px; color: var(--muted); }
+.dead-code-total { margin: 6px 0 12px; }
+.dead-code-row { display: flex; gap: 6px; align-items: baseline; }
+.dead-code-name { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; }
+.dead-code-own { font-size: 12px; }
+
+/* Tests: how each went in the emulator when the project compiled */
+.test-result { padding-bottom: 6px; }
+.test-result > p, .test-result > div:not(.card-head) { padding: 0 12px; }
+.test-status-line { margin: 8px 0 6px; line-height: 1.5; }
+.test-status { font-weight: 700; }
+.test-status.passed { color: var(--value); }
+.test-status.failed { color: var(--error); }
+.test-status.warning { color: var(--warning); }
+.test-status.not-run { color: var(--muted); }
+.test-detail { font-size: 12.5px; margin: 4px 0; }
+.test-notes { font-size: 12.5px; margin: 6px 0; }
+.test-notes ul { margin: 4px 0 0; padding-left: 18px; }
+.test-notes li { margin: 2px 0; }
+.test-log li { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+.tests-line .w-missing { font-weight: 600; }
+.tests-line > span:last-child { white-space: nowrap; flex: none; }

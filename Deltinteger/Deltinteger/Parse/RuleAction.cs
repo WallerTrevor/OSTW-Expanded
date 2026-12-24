@@ -21,6 +21,11 @@ namespace Deltin.Deltinteger.Parse
         public Team Team { get; private set; }
         public PlayerSelector Player { get; private set; }
         public ElementCountCodeLens ElementCountLens { get; }
+        /// <summary>A rule template's list and names (RuleTemplates.cs): a rule is made for each value. Null for a rule.</summary>
+        public RuleTemplate Template { get; }
+        /// <summary>Where the rule is in the code, for what the editor shows about it (DeadCode.cs).</summary>
+        public RuleOrigin Origin { get; }
+        RuleSettings _settings;
 
         public double Priority;
 
@@ -29,11 +34,25 @@ namespace Deltin.Deltinteger.Parse
             Name = ruleContext.Name;
             Disabled = ruleContext.Disabled != null;
             DocRange ruleInfoRange = ruleContext.RuleToken?.Range;
+            if ((ruleContext.NameToken?.Range ?? ruleInfoRange) is DocRange nameRange && ruleContext.Range is not null)
+                Origin = new RuleOrigin(parseInfo.Script.Uri, nameRange, ruleContext.Range, Name);
 
-            GetRuleSettings(parseInfo, scope, ruleContext);
+            // A template's names may give each rule its Team or Player (RuleTemplates.cs), so they are known first.
+            GetRuleSettings(parseInfo, scope, ruleContext, RuleTemplate.NamesOf(ruleContext.Template));
+
+            // 'for' and 'every' are a class's rules' (ObjectRules.cs).
+            if ((ruleContext.ForToken ?? ruleContext.EveryToken) is { } classOnly)
+                parseInfo.Error(ObjectRules.OnlyInClass, classOnly.Range);
 
             // Store restricted calls
             CallInfo callInfo = new CallInfo(parseInfo.Script);
+
+            // A rule template: its list, then its names, which the conditions and the actions read.
+            if (ruleContext.Template is not null)
+            {
+                Template = new RuleTemplate(parseInfo.SetCallInfo(callInfo), scope, ruleContext);
+                scope = Template.Scope;
+            }
 
             // Get the conditions.
             Conditions = new ConditionAction[ruleContext.Conditions.Count];
@@ -78,6 +97,9 @@ namespace Deltin.Deltinteger.Parse
             // Check restricted calls.
             callInfo.CheckRestrictedCalls(EventType);
 
+            // Each rule's Team and Player, when a name gives them.
+            Template?.ReadSettings(_settings);
+
             // Get the rule order priority.
             if (ruleContext.Order != null)
                 Priority = ruleContext.Order.Value;
@@ -89,12 +111,27 @@ namespace Deltin.Deltinteger.Parse
             }
         }
 
-        private void GetRuleSettings(ParseInfo parseInfo, Scope scope, RuleContext ruleContext)
+        private void GetRuleSettings(ParseInfo parseInfo, Scope scope, RuleContext ruleContext, string[] templateNames)
         {
-            RuleSetting teamContext = null, playerContext = null;
+            var settings = ReadSettings(parseInfo, ruleContext.Settings, templateNames);
+            _settings = settings;
+            EventType = settings.EventType;
+            Team = settings.Team;
+            Player = settings.Player;
+        }
+
+        /// <summary>A rule's settings: Event.OnDeath, Team.Team1, Player.Slot0, each with its completion and errors. A
+        /// class's rules have them too (ObjectRules.cs). A rule template's names (<paramref name="templateNames"/>) may
+        /// give each rule its Team or Player: Team.team (RuleTemplates.cs).</summary>
+        public static RuleSettings ReadSettings(ParseInfo parseInfo, List<RuleSetting> ruleSettings, string[] templateNames = null)
+        {
+            RuleEvent EventType = RuleEvent.OngoingGlobal;
+            Team Team = Team.All;
+            PlayerSelector Player = PlayerSelector.All;
+            RuleSetting teamContext = null, playerContext = null, teamFromName = null, playerFromName = null;
             bool setEventType = false, setTeam = false, setPlayer = false;
 
-            foreach (var setting in ruleContext.Settings)
+            foreach (var setting in ruleSettings)
             {
                 // Add completion.
                 switch (setting.Setting.Text)
@@ -121,14 +158,20 @@ namespace Deltin.Deltinteger.Parse
 
                         case "Team":
                             if (setTeam) parseInfo.Script.Diagnostics.AddDiagnostic(alreadySet);
-                            Team = GetMember<Team>("Team", name, parseInfo.Script.Diagnostics, range);
+                            if (templateNames?.Contains(name) == true)
+                                teamFromName = setting;
+                            else
+                                Team = GetMember<Team>("Team", name, parseInfo.Script.Diagnostics, range);
                             setTeam = true;
                             teamContext = setting;
                             break;
 
                         case "Player":
                             if (setPlayer) parseInfo.Script.Diagnostics.AddDiagnostic(alreadySet);
-                            Player = GetMember<PlayerSelector>("Player", name, parseInfo.Script.Diagnostics, range);
+                            if (templateNames?.Contains(name) == true)
+                                playerFromName = setting;
+                            else
+                                Player = GetMember<PlayerSelector>("Player", name, parseInfo.Script.Diagnostics, range);
                             setPlayer = true;
                             playerContext = setting;
                             break;
@@ -140,19 +183,22 @@ namespace Deltin.Deltinteger.Parse
                 }
             }
 
-            // Set the event type to player if the event type was not set and player or team was changed.
-            if (!setEventType && ((setPlayer && Player != PlayerSelector.All) || (setTeam && Team != Team.All)))
+            // Set the event type to player if the event type was not set and player or team was changed. A template's
+            // name may give each rule a team or a player, so its rules are player rules.
+            if (!setEventType && ((setPlayer && (Player != PlayerSelector.All || playerFromName is not null)) || (setTeam && (Team != Team.All || teamFromName is not null))))
                 EventType = RuleEvent.OngoingPlayer;
 
             if (setEventType && EventType == RuleEvent.OngoingGlobal)
             {
                 // Syntax error if the event type is global and the team type is not default.
-                if (Team != Team.All)
+                if (Team != Team.All || teamFromName is not null)
                     parseInfo.Script.Diagnostics.Error("Can't change rule Team type with an event type of Ongoing Global.", teamContext.Range);
                 // Syntax error if the event type is global and the player type is not default.
-                if (Player != PlayerSelector.All)
+                if (Player != PlayerSelector.All || playerFromName is not null)
                     parseInfo.Script.Diagnostics.Error("Can't change rule Player type with an event type of Ongoing Global.", playerContext.Range);
             }
+
+            return new(EventType, Team, Player, setEventType || setTeam || setPlayer) { TeamFromName = teamFromName, PlayerFromName = playerFromName };
         }
 
         private static T GetMember<T>(string groupName, string name, FileDiagnostics diagnostics, DocRange range) where T : Enum
@@ -207,5 +253,13 @@ namespace Deltin.Deltinteger.Parse
             Comment = comment;
             Disabled = disabled;
         }
+    }
+
+    /// <summary>A rule's Event, Team and Player, and whether any of them was written.</summary>
+    public readonly record struct RuleSettings(RuleEvent EventType, Team Team, PlayerSelector Player, bool AnySet)
+    {
+        /// <summary>Team.team and Player.hero in a rule template (RuleTemplates.cs): each rule's comes from a name.</summary>
+        public RuleSetting TeamFromName { get; init; }
+        public RuleSetting PlayerFromName { get; init; }
     }
 }

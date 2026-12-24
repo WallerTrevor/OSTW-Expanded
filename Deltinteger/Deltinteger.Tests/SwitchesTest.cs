@@ -133,7 +133,8 @@ public class SwitchesTest
             .AssertSearchError("BossPart.Cannon is handled already, by an arm before this one")
             .AssertSearchError("This arm is never chosen: the '_' before it matches every value")
             .AssertSearchError("This switch on a Number needs a '_ => …' arm, for the values its arms don't name")
-            .AssertSearchError("This switch on a Shape needs a '_ => …' arm")
+            // Shape's members hold values: Shape.Circle(1) is a member pattern with a value to equal (SwitchPatterns.cs).
+            .AssertSearchError("This switch doesn't handle Shape.Square, or every Shape.Circle ('when' or a value to equal leaves some out): add an arm for each, or _ => …")
             .AssertSearchError("A switch expression's arms can't run actions: every arm is worked out, whichever is chosen. Use a switch statement")
             .AssertSearchError("A switch expression needs at least one arm, such as _ => 0")
             .AssertSearchError("This switch doesn't handle BossPart.Shield and BossPart.Core: add a case for each, or a default");

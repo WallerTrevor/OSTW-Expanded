@@ -153,6 +153,8 @@ namespace Deltin.Deltinteger.Parse.Variables.Build
                 // Class modifiers (ClassModifiers.cs).
                 case AttributeType.Abstract: return ClassModifiers.AbstractPlace;
                 case AttributeType.Sealed: return ClassModifiers.SealedPlace;
+                // teamvar (TeamVariables.cs).
+                case AttributeType.TeamVar: return TeamVariables.Place;
 
                 // Use attribute name
                 default:
@@ -177,6 +179,12 @@ namespace Deltin.Deltinteger.Parse.Variables.Build
                 // playervar
                 case AttributeType.PlayerVar:
                     varInfo.VariableTypeHandler.SetAttribute(false);
+                    break;
+
+                // teamvar: a global variable that holds a value for each team (TeamVariables.cs).
+                case AttributeType.TeamVar:
+                    varInfo.VariableTypeHandler.SetAttribute(true);
+                    varInfo.IsTeamVariable = true;
                     break;
 
                 // Persist
@@ -237,6 +245,9 @@ namespace Deltin.Deltinteger.Parse.Variables.Build
                 // globalvar conflicting with playervar
                 case AttributeType.GlobalVar:
                     return Conflict(collection, AttributeType.PlayerVar, "The 'globalvar' attribute cannot be used alongside the 'playervar' attribute");
+                // teamvar conflicting with globalvar and playervar (TeamVariables.cs)
+                case AttributeType.TeamVar:
+                    return Conflict(collection, AttributeType.GlobalVar, TeamVariables.OneKind) && Conflict(collection, AttributeType.PlayerVar, TeamVariables.OneKind);
                 // playervar conflicting with globalvar
                 case AttributeType.PlayerVar:
                     return Conflict(collection, AttributeType.GlobalVar, "The 'playervar' attribute cannot be used alongside the 'globalvar' attribute");

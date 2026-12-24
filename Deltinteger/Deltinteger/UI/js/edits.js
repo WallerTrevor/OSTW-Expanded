@@ -131,12 +131,16 @@ export function insertStatement(index, block, afterStatement, snippet) {
 
 // ~ Conditions ~
 
-export function insertCondition(index, rule, expressionCode) {
+/**
+ * Adds a condition after the rule's last one. With atBlock (the last one is inside an #if part), it goes on the line
+ * before the rule's block instead, after the part.
+ */
+export function insertCondition(index, rule, expressionCode, { atBlock = false } = {}) {
   const eol = index.eol;
   const conditionText = `if (${expressionCode})`;
   const conditions = rule.conditions || [];
   const last = conditions.at(-1);
-  if (last?.r) {
+  if (last?.r && !atBlock) {
     const end = index.end(last.r);
     const indent = index.indentOf(last.r[0]);
     return replace(index.text, end, end, eol + indent + conditionText);
@@ -246,26 +250,46 @@ export function renameRule(index, rule, name) {
  * Ongoing - Global also removes Team and Player, which a global rule cannot have.
  */
 export function setRuleSettings(index, rule, changes) {
+  return applyEdits(index.text, ruleSettingEdits(index, rule, changes));
+}
+
+/** The edits ([start, end, insert]) that setRuleSettings makes. */
+function ruleSettingEdits(index, rule, changes) {
   const eol = index.eol;
   const edits = [];
   const settings = rule.settings || [];
-  const insertAfter = settings.at(-1)?.r ?? rule.nameR ?? rule.ruleR;
+  // New ones go on lines of their own after the last, else after the rule's head: its name, or a class's rule's
+  // "for self" and "every 0.25" (ObjectRules.cs), whichever is written last. They line up with "rule".
+  const insertAfter = settings.at(-1)?.r ?? lastWritten(index, [rule.ruleR, rule.nameR, rule.forVarR, rule.everyR]);
   const insertAt = index.end(insertAfter);
+  const indent = rule.ruleR ? index.indentOf(rule.ruleR[0]) : '';
   let pending = '';
 
   for (const [name, value] of Object.entries(changes)) {
     const existing = settings.find(setting => setting.name === name);
     if (existing && value === null) {
       const span = lineSpan(index, existing.r, null);
-      edits.push([span.start, span.end, '']);
+      edits.push(span.whole ? [span.start, span.end, ''] : withSpaceBefore(index, span));
     } else if (existing) {
       edits.push([index.start(existing.valueR), index.end(existing.valueR), value]);
     } else if (value !== null) {
-      pending += eol + `${name}.${value}`;
+      pending += eol + indent + `${name}.${value}`;
     }
   }
   if (pending) edits.push([insertAt, insertAt, pending]);
-  return applyEdits(index.text, edits);
+  return edits;
+}
+
+/** Of some ranges (missing ones skipped), the one that ends last. */
+function lastWritten(index, ranges) {
+  return ranges.filter(Boolean).reduce((last, range) => (index.end(range) > index.end(last) ? range : last));
+}
+
+/** The edit removing a span that shares its line with other code, with the spaces before it: "rule for self" keeps no gap. */
+function withSpaceBefore(index, span) {
+  let start = span.start;
+  while (start > 0 && /[ \t]/.test(index.text[start - 1])) start--;
+  return [start, span.end, ''];
 }
 
 // ~ Enums ~
@@ -344,6 +368,40 @@ export function enumMoveValue(index, item, valueIndex, direction) {
     [index.start(value.r), index.end(value.r), index.slice(other.r)],
     [index.start(other.r), index.end(other.r), index.slice(value.r)],
   ]);
+}
+
+// ~ Rule templates ~
+// A rule template's list (RuleTemplates.cs) is written like an enum's choices: values with commas between them, in
+// brackets, "for hero in [Hero.Ana, Hero.Mercy]", on one line or one value per line. The same edits keep its style.
+
+/** Adds a value at the end of a template's list written out ([] gets its first). */
+export function templateAddValue(index, template, code) {
+  if ((template.values || []).some(value => value.r)) return enumAddValue(index, template, code);
+  const list = template.list;
+  if (list?.k !== 'array' || !list.r) return null;
+  return replace(index.text, index.start(list.r) + 1, index.end(list.r) - 1, code);
+}
+
+/** Removes a value of a template's list and the comma that went with it. */
+export function templateDeleteValue(index, template, valueIndex) {
+  return enumDeleteValue(index, template, valueIndex);
+}
+
+/** Swaps a value of a template's list with the one before (-1) or after (+1) it. */
+export function templateMoveValue(index, template, valueIndex, direction) {
+  return enumMoveValue(index, template, valueIndex, direction);
+}
+
+/**
+ * Makes a rule a template with an empty list: "for hero in []" after its name (and its order), or
+ * "for (hero, price) in []" for several names. Its values are added after.
+ */
+export function makeTemplate(index, rule, names) {
+  const after = rule.orderR ?? rule.nameR;
+  if (!after || !names.length) return null;
+  const at = index.end(after);
+  const head = names.length === 1 ? names[0] : `(${names.join(', ')})`;
+  return replace(index.text, at, at, ` for ${head} in []`);
 }
 
 /** Sets a choice's value ("= 3"), or removes it when code is empty so the choice is numbered by its position. */
@@ -536,7 +594,7 @@ export function classMethods(item) {
 
 /** The indent a class's members have: the first member's, else one step more than the class's "{". */
 function memberIndent(index, item, open) {
-  const first = [...(item.members || []), ...(item.constructors || []), ...(item.destructor ? [item.destructor] : [])].filter(member => member.r)
+  const first = [...(item.members || []), ...(item.constructors || []), ...(item.destructor ? [item.destructor] : []), ...(item.rules || [])].filter(member => member.r)
     .sort((a, b) => index.start(a.r) - index.start(b.r))[0];
   if (first && index.startsLine(first.r[0], first.r[1])) return index.indentOf(first.r[0]);
   return index.indentOf(index.position(open)[0]) + STEP;
@@ -604,6 +662,60 @@ export function classAddDestructor(index, item, code) {
 /** Adds a method after the last method, else after the destructor, the constructors or the fields, else first in the class. */
 export function classAddMethod(index, item, code) {
   return insertMember(index, item, lastOf(index, [classMethods(item), item.destructor ? [item.destructor] : [], item.constructors || [], classFields(item)]), code, true);
+}
+
+// ~ A class's rules ~
+// A class's rule runs for each of its objects (ObjectRules.cs): "rule every 0.25 { ... }" goes over all of them on an
+// interval, and "rule for self { ... }" runs for the object a player's self holds, as a rule for each player that can
+// take an Event, a Team and a Player. Its name is optional: rule: "Cool down" every 0.25 { ... }.
+
+/** Adds a rule (code) after the class's last rule, else after its methods, destructor, constructors or fields. */
+export function classAddRule(index, item, code) {
+  return insertMember(index, item, lastOf(index, [item.rules || [], classMethods(item), item.destructor ? [item.destructor] : [],
+    item.constructors || [], classFields(item)]), code, true);
+}
+
+/** A new class's rule, with no actions yet: rule: "Cool down" for self every 0.5 { }. name, forVar and every are optional. */
+export function newClassRule(name, forVar, every) {
+  return newMethod('rule' + (name ? `: ${quote(name)}` : '') + (forVar ? ` for ${forVar}` : '') + (every ? ` every ${every}` : ''));
+}
+
+/** Names a class's rule: rule every 1 becomes rule: "Cool down" every 1. An empty name takes its name away. */
+export function nameClassRule(index, rule, name) {
+  if (rule.nameR) {
+    if (name) return replaceRange(index, rule.nameR, quote(name));
+    // The ':' and the name, which follow "rule".
+    return replace(index.text, index.end(rule.ruleR), index.end(rule.nameR), '');
+  }
+  if (!name) return index.text;
+  const at = index.end(rule.ruleR);
+  return replace(index.text, at, at, `: ${quote(name)}`);
+}
+
+/**
+ * Changes what a class's rule runs for and how often: forVar is a player variable's name ("rule for self"), or null for
+ * each of the class's objects (one loop, "rule every 0.25"), which has no Event, Team or Player: those go. every is
+ * the seconds as code, or null for none. Left out (undefined), either stays as it is. The rule's head is written
+ * again: rule, its name, for, every, then any setting written among them.
+ */
+export function setClassRuleHead(index, rule, { forVar, every } = {}) {
+  const written = range => (range ? index.slice(range) : null);
+  forVar = forVar === undefined ? written(rule.forVarR) : forVar;
+  every = every === undefined ? written(rule.everyR) : every;
+  const start = index.start(rule.ruleR);
+  const end = index.end(lastWritten(index, [rule.ruleR, rule.nameR, rule.forVarR, rule.everyR]));
+  const settings = rule.settings || [];
+  const among = settings.filter(setting => index.start(setting.r) >= start && index.end(setting.r) <= end);
+  const head = 'rule' + (rule.nameR ? ': ' + written(rule.nameR) : '') + (forVar ? ` for ${forVar}` : '') + (every ? ` every ${every}` : '')
+    + (forVar ? among.map(setting => ' ' + written(setting.r)).join('') : '');
+  const edits = [[start, end, head]];
+  if (!forVar) {
+    for (const setting of settings.filter(setting => !among.includes(setting))) {
+      const span = lineSpan(index, setting.r, null);
+      edits.push(span.whole ? [span.start, span.end, ''] : withSpaceBefore(index, span));
+    }
+  }
+  return applyEdits(index.text, edits);
 }
 
 // ~ Operators ~
@@ -912,6 +1024,25 @@ export function classRemoveInherited(index, item, i) {
 // A machine is states, each a block set off by blank lines inside the machine's braces, with its exit actions right
 // after its block: "machine Brain { state Idle { … } state Chase { … } exit { … } }".
 
+// ~ Save codes ~
+// A save code lists the variables it keeps, an entry a line: "playervar savecode Progress { level(1, 50); quests[24]; }".
+
+/** A save code's entry: "level(1, 50);", "beatBoss;", "quests[24];" or "upgrades[10](0, 5);". */
+export function saveCodeEntry(name, count = null, min = null, max = null) {
+  return `${name}${count ? `[${count}]` : ''}${min !== null && min !== undefined ? `(${min}, ${max})` : ''};`;
+}
+
+/** A new save code keeping one variable: "playervar savecode Progress { level(1, 50); }", or the game's without playervar. */
+export function newSaveCode(eol, name, playervar, entryCode) {
+  return `${playervar ? 'playervar ' : ''}savecode ${name}${eol}{${eol}${STEP}${entryCode}${eol}}`;
+}
+
+/** Adds an entry on a line of its own after the save code's last, or first in its braces, as a struct's field goes. */
+export function saveCodeAddEntry(index, item, code) {
+  const entries = (item.entries || []).filter(entry => entry.r).map(entry => ({ k: 'var', r: entry.r }));
+  return structAddField(index, { r: item.r, nameR: item.nameR, members: entries }, code);
+}
+
 /** A new machine with empty states: "playervar machine Brain { state Idle { } state Chase { } }". */
 export function newMachine(eol, name, playervar, stateNames) {
   const states = stateNames.map(state => `${STEP}state ${state}${eol}${STEP}{${eol}${STEP}}`).join(eol + eol);
@@ -936,6 +1067,55 @@ export function machineAddExit(index, state) {
 /** Removes a state's exit actions: the word exit and its block. */
 export function machineRemoveExit(index, state) {
   return replace(index.text, index.end(state.body.r), index.end(state.exitBody.r), '');
+}
+
+// ~ Constraints ~
+// A type parameter's constraints are a where clause: "class Pool<T> where T : Damageable", after the type's name and
+// what it extends, and after a method's parameters, "void HitAll<T>(T[] targets) where T : Damageable"
+// (GenericConstraints.cs).
+
+/** Gives a type parameter one more constraint: added to its where clause, or a new clause after the others, else after
+ * the type's name and what it extends (before its "{", or a record's values), or after a method's ")". */
+export function addConstraint(index, item, param, typeName) {
+  const clauses = (item.constraints || []).filter(clause => clause.typesR?.length && clause.typesR.every(Boolean));
+  const own = clauses.find(clause => clause.param === param);
+  if (own) {
+    const at = index.end(own.typesR.at(-1));
+    return replace(index.text, at, at, ', ' + typeName);
+  }
+  let at;
+  if (clauses.length) at = index.end(clauses.at(-1).typesR.at(-1));
+  else if (item.k === 'function') {
+    if (!item.closeR) return null;
+    at = index.end(item.closeR);
+  } else if (item.record) {
+    if (!item.record.closeR) return null;
+    at = index.end(item.record.closeR);
+  } else {
+    const { open } = enumBraces(index, item);
+    if (open < 0) return null;
+    at = open;
+    while (at > 0 && /\s/.test(index.text[at - 1])) at--;
+  }
+  return replace(index.text, at, at, ` where ${param} : ${typeName}`);
+}
+
+/** Takes the constraint at position `i` from a type parameter's where clause, with its comma, or the whole clause when
+ * it is the only one. */
+export function removeConstraint(index, item, param, i) {
+  const clause = (item.constraints || []).find(clause => clause.param === param);
+  const written = clause?.typesR || [];
+  if (!written[i] || written.some(range => !range)) return null;
+  const text = index.text;
+  if (written.length === 1) {
+    if (!clause.whereR) return null;
+    let start = index.start(clause.whereR);
+    while (start > 0 && /[ \t]/.test(text[start - 1])) start--;
+    return replace(text, start, index.end(written[0]), '');
+  }
+  // The first goes with the comma after it; any other with the comma before it.
+  if (i === 0) return replace(text, index.start(written[0]), index.start(written[1]), '');
+  return replace(text, index.end(written[i - 1]), index.end(written[i]), '');
 }
 
 // ~ Extension methods ~
@@ -1079,4 +1259,141 @@ export function moveToNamespace(index, item, into, outermost = null) {
   const following = /^[ \t]*\r?\n/.exec(text.slice(end, end + 20));
   if (following && at !== end) end += following[0].length;
   return applyEdits(text, [[span.start, end, ''], [at, at, insert]]);
+}
+
+// ~ Builds: #if, #elif, #else and #endif lines ~
+// A directive is a line of its own, '#' first: #if DEBUG keeps the lines up to its #endif in builds with DEBUG only.
+
+/**
+ * Puts lines first..last between "#if condition" and "#endif", indented like the first of them: the lines are then
+ * built only when the condition holds.
+ */
+export function wrapInIf(index, first, last, condition) {
+  const indent = index.indentOf(first);
+  const eol = index.eol;
+  const afterLast = index.lineEndWithBreak(last);
+  // The last line of the file may have no line break after it.
+  const closing = afterLast === index.text.length && index.lineEnd(last) === afterLast
+    ? eol + indent + '#endif'
+    : indent + '#endif' + eol;
+  return applyEdits(index.text, [
+    [index.lineStart(first), index.lineStart(first), indent + '#if ' + condition + eol],
+    [afterLast, afterLast, closing],
+  ]);
+}
+
+/**
+ * Inserts a statement on a line of its own right after `line` (an #if, #elif or #else line), so it goes into that
+ * line's part. Returns the new text and the offset where the statement starts.
+ */
+export function insertStatementAfterLine(index, line, indent, snippet) {
+  const eol = index.eol;
+  const at = index.lineEndWithBreak(line);
+  // The last line of the file may have no line break after it.
+  const atEnd = at === index.text.length && index.lineEnd(line) === at;
+  const insert = (atEnd ? eol : '') + indentLines(asStatement(snippet), indent, eol) + (atEnd ? '' : eol);
+  return { text: replace(index.text, at, at, insert), at: at + (atEnd ? eol.length : 0) + indent.length };
+}
+
+/** Removes whole lines (an #if and its #endif), leaving the lines between them in every build. */
+export function removeLines(index, lines) {
+  return applyEdits(index.text, lines.map(line => [index.lineStart(line), index.lineEndWithBreak(line), '']));
+}
+
+/** Gives an #if or #elif line a new condition. `directive` is the line as the compiler reports it ({ k, r }). */
+export function setDirectiveCondition(index, directive, condition) {
+  return replace(index.text, index.start(directive.r), index.end(directive.r), '#' + directive.k + ' ' + condition);
+}
+
+// ~ Work spread: paces ~
+// A loop's pace goes after its head, "foreach (Player player in AllPlayers()) 4 per tick { … }", and a work queue's
+// after its values, "workqueue Reward(Player player) 2 per tick { … }" (WorkSpread.cs): either way, right before the
+// body.
+
+/** A pace as code: "4 per tick", or "1 every 0.5" when `every` (the seconds, as code) is given. */
+export function paceCode(count, every = null) {
+  return every ? `${count} every ${every}` : `${count} per tick`;
+}
+
+/**
+ * Sets a loop's or a work queue's pace: `code` ("4 per tick") replaces the one written, or goes in right after the
+ * head's ")"; null takes it away, with the spaces before it. Null when there is no body to write it before.
+ */
+export function setPace(index, item, code) {
+  const text = index.text;
+  if (item.pace?.r) {
+    if (code) return replaceRange(index, item.pace.r, code);
+    let start = index.start(item.pace.r);
+    while (start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) start--;
+    return replace(text, start, index.end(item.pace.r), '');
+  }
+  if (!code) return text;
+  if (!item.body?.r) return null;
+  const bodyStart = index.start(item.body.r);
+  // Back over the spaces and line breaks before the body to the head's ")". A comment between them leaves the pace
+  // just before the body.
+  let at = bodyStart;
+  while (at > 0 && /\s/.test(text[at - 1])) at--;
+  if (text[at - 1] === ')') return replace(text, at, at, ' ' + code);
+  return replace(text, bodyStart, bodyStart, code + ' ');
+}
+
+// ~ Shows (Parse/Shows.cs): "show ShieldRing for each player while (EventPlayer().shield > 0) { … }" ~
+
+/**
+ * Sets a show's condition to code, written as "while (code)" after its name, or after "for each player". Null takes the
+ * condition away, from the space before "while" to the ")" before the body: then it is always there. Null back when
+ * the head can't be read.
+ */
+export function setShowCondition(index, show, code) {
+  const text = index.text;
+  if (show.whileR) {
+    if (!show.body?.r) return null;
+    // Back over the spaces and line breaks before the body to the condition's ")".
+    let end = index.start(show.body.r);
+    while (end > 0 && /\s/.test(text[end - 1])) end--;
+    if (text[end - 1] !== ')') return null;
+    let start = index.start(show.whileR);
+    if (code !== null) return replace(text, start, end, `while (${code})`);
+    while (start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) start--;
+    return replace(text, start, end, '');
+  }
+  if (code === null) return text;
+  const after = show.forR ?? show.nameR;
+  if (!after) return null;
+  const at = index.end(after);
+  return replace(text, at, at, ` while (${code})`);
+}
+
+/** Makes a show the game's (false) or each player's (true): writes " for each player" after its name, or takes it away. */
+/**
+ * Gives a test its players: "for 2 players" after its name, or nothing for none (Tests.cs). `test` is the test as the
+ * syntax export gives it ({ nameR, forR }). Null when its name can't be found.
+ */
+export function setTestPlayers(index, test, count) {
+  const text = index.text;
+  const words = count ? ` for ${count} player${count === 1 ? '' : 's'}` : '';
+  if (test.forR) {
+    let start = index.start(test.forR);
+    while (start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) start--;
+    return replace(text, start, index.end(test.forR), words);
+  }
+  if (!count) return text;
+  if (!test.nameR) return null;
+  const at = index.end(test.nameR);
+  return replace(text, at, at, words);
+}
+
+export function setShowForEach(index, show, forEach) {
+  const text = index.text;
+  if (forEach) {
+    if (show.forR) return text;
+    if (!show.nameR) return null;
+    const at = index.end(show.nameR);
+    return replace(text, at, at, ' for each player');
+  }
+  if (!show.forR) return text;
+  let start = index.start(show.forR);
+  while (start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) start--;
+  return replace(text, start, index.end(show.forR), '');
 }

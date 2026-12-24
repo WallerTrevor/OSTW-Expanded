@@ -5,10 +5,11 @@ import { initToken, api } from './api.js';
 import { inVsCode, request, onHostMessage } from './host.js';
 import { TextIndex, contains, before } from './text.js';
 import { h, clear, span } from './dom.js';
-import { Vocabulary, actionRows, article, conditionWords, expressionWords, mainElement, localNames, localTypes, lookup, namespaceSeen, typeOf, writtenName } from './wording.js';
+import { Vocabulary, actionRows, article, conditionWords, expressionWords, isAssert, mainElement, localNames, localTypes, loopVariables, lookup, memberPatternOf, namespaceSeen, packedPlaceWords, patternNews, patternPlace, pluralName, switchPatternEnum, typeOf, unqualify, wholeName, writtenName } from './wording.js';
 import * as edits from './edits.js';
-import { openPicker, placeholder } from './picker.js';
+import { callCode, openPicker, placeholder } from './picker.js';
 import { COLLECTIONS, concreteType, friendlyType, libraryImport, operationsOf, parseCollectionType } from './collections.js';
+import { KINDS as KIND_TYPES, baseType } from './kinds.js';
 
 const $ = id => document.getElementById(id);
 const COMPILE_DELAY = 1200;
@@ -48,6 +49,9 @@ const state = {
   // What is being typed into a text box of the Basic view: { key, value, start, end }. The view is rebuilt on
   // every render (a compile finishing renders too), so the box is drawn again from this.
   draft: null,
+  // The build (UiBuild.cs), kept in ds.toml: { symbols, maps, used (every symbol the project's #if lines test), file,
+  // exists }. Files are parsed and compiled as it builds them.
+  build: null,
 };
 
 // Automated tests open the page with ?test (in VS Code: the extension marks the page) to read the editor's state.
@@ -88,8 +92,9 @@ async function start() {
     return;
   }
   if (inVsCode) listenToVsCode();
-  const [session, elements] = await Promise.all([api('session'), api('elements')]);
+  const [session, elements, build] = await Promise.all([api('session'), api('elements'), api('build')]);
   state.session = session;
+  state.build = build;
   state.vocabulary = new Vocabulary(elements);
   state.files = session.files;
   // Opened on a file (VS Code's UI button): compile a game mode that uses the file. A remembered entry is kept when
@@ -165,7 +170,7 @@ async function onDocChanged({ path, text, saved }) {
   if (!buffer) {
     // A file this page has not opened: only the names it declares matter.
     if (/\.(ostw|del)$/i.test(path)) {
-      try { rememberSymbols(path, await api('parse', { text })); } catch { return; }
+      try { rememberSymbols(path, await parseText(text)); } catch { return; }
       render();
     }
     return;
@@ -279,7 +284,7 @@ async function openFile(path) {
   // A file without rules opens on what it does have: subroutines, then classes and the like, then its variables
   // or imports.
   const lists = outlineOf(buffer);
-  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
+  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'workqueues', 'shows', 'savecodes', 'tests', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
   if (first) state.open = { list: first, ordinal: 0 };
   render();
   return true;
@@ -289,10 +294,18 @@ function currentBuffer() { return state.buffers.get(state.current); }
 function ready(buffer) { return buffer && buffer.parse && buffer.parsedText === buffer.text; }
 function isDirty(buffer) { return buffer.text !== buffer.saved; }
 
+/**
+ * Parses a file's text as the page's build compiles it: with its symbols, so what the page shows changes only when it
+ * takes another build (adoptBuild), even when ds.toml was changed elsewhere meanwhile.
+ */
+function parseText(text) {
+  return api('parse', state.build ? { text, symbols: state.build.symbols } : { text });
+}
+
 async function reparse(buffer) {
   const version = ++buffer.parseVersion;
   const text = buffer.text;
-  const result = await api('parse', { text });
+  const result = await parseText(text);
   if (version !== buffer.parseVersion) return;
   buffer.parse = result;
   buffer.parsedText = text;
@@ -415,8 +428,9 @@ async function saveInVsCode() {
 function rememberSymbols(path, parse) {
   // The namespace each item is written in ("Shapes"), as the compiler read it: none at a file's top level.
   (parse.items || []).forEach((item, i) => { if (item && parse.itemNs?.[i]) item.ns = parse.itemNs[i]; });
-  const globals = [], players = [], enums = [], types = [], structs = [], classes = [], variableTypes = [], events = [], listeners = [], sequences = [], machines = [], interfaces = [], properties = [];
-  const extensions = [], structMembers = [], tupleFunctions = [], structOperators = [];
+  const globals = [], players = [], teams = [], enums = [], types = [], structs = [], classes = [], variableTypes = [], events = [], listeners = [], sequences = [], machines = [], interfaces = [], properties = [];
+  const workQueues = [], shows = [], saveCodes = [];
+  const extensions = [], structMembers = [], tupleFunctions = [], structOperators = [], enumHolds = [];
   for (const item of parse.items || []) {
     // One in a namespace is known by its whole name, Shapes.Moved, and short is its name alone (wording.js: namespaces).
     const name = wholeItemName(item), named = { name, short: item?.name, ns: item?.ns ?? null };
@@ -426,10 +440,15 @@ function rememberSymbols(path, parse) {
     if (item?.k === 'interface' && item.name) { types.push(name); interfaces.push({ ...interfaceInfo(item), ns: item.ns ?? null }); }
     if (item?.k === 'machine' && item.name) machines.push({ ...named, states: (item.states || []).map(machineState => machineState.name).filter(Boolean), playervar: !!item.playervar, doc: item.doc ?? null, r: item.r });
     if (item?.k === 'sequence' && item.name) sequences.push({ ...named, params: item.params || [], playervar: !!item.playervar, doc: item.doc ?? null, r: item.r });
+    if (item?.k === 'workqueue' && item.name) workQueues.push({ ...named, params: item.params || [], doc: item.doc ?? null, r: item.r });
+    if (item?.k === 'show' && item.name) shows.push({ ...named, forEach: !!item.forEach, doc: item.doc ?? null, r: item.r });
+    if (item?.k === 'savecode' && item.name) saveCodes.push({ ...named, playervar: !!item.playervar, doc: item.doc ?? null, r: item.r });
     if (item?.k === 'event' && item.name) events.push({ ...named, params: item.params || [], subroutine: item.subroutine ?? null, doc: item.doc ?? null, r: item.r });
     // The event a listener listens to is found from the namespace it is in.
     if (item?.k === 'listener' && item.name) listeners.push({ name: item.name, ns: item.ns ?? null, r: item.r, nameR: item.nameR });
     if (item?.k === 'enum' && item.name) enums.push([name, (item.values || []).map(value => value.name)]);
+    // An enum whose members hold values (Circle(Number)): switches over it name members and their values (SwitchPatterns.cs).
+    if (item?.k === 'enum' && item.name && (item.values || []).some(value => value.holds?.length)) enumHolds.push([name, (item.values || []).map(value => [value.name, value.holds || []])]);
     if (item?.k === 'class' && item.name) types.push(name);
     if (item?.k === 'class' && item.kind === 'struct' && item.name) structs.push([name, edits.structFields(item).map(field => [field.name, field.type])]);
     if (item?.k === 'class' && item.kind === 'struct' && item.name) structMembers.push([name, (item.members || []).filter(member => !member.operator).map(member => member.name).filter(Boolean)]);
@@ -442,13 +461,17 @@ function rememberSymbols(path, parse) {
     // A player variable is read on players by its name alone, whatever namespace it is in.
     if (item.scope === 'global') globals.push(name);
     else if (item.scope === 'player') players.push(item.name);
+    // A team variable is read on team values by its name alone, as a player variable on players (TeamVariables.cs).
+    else if (item.scope === 'team') teams.push(item.name);
     if (item.scope && item.name && item.type) variableTypes.push([item.scope === 'global' ? name : item.name, item.type, item.scope]);
   }
   // The file's usings and the namespaces it writes, by their whole names.
   const usings = (parse.usings || []).map(using => using.name).filter(Boolean);
   const namespaces = (parse.namespaces || []).map(written => written.name).filter(Boolean);
-  state.projectSymbols.set(path, { globals, players, enums, types, structs, classes, variableTypes, events, listeners, sequences, machines, interfaces, properties,
-    extensions, structMembers, tupleFunctions, structOperators, usings, namespaces });
+  state.projectSymbols.set(path, { globals, players, teams, enums, types, structs, classes, variableTypes, events, listeners, sequences, machines, interfaces, properties, workQueues, shows, saveCodes,
+    extensions, structMembers, tupleFunctions, structOperators, enumHolds, usings, namespaces,
+    // The file has #if lines, so what it declares depends on the build.
+    hasIf: !!parse.directives });
   state.symbolsVersion++;
 }
 
@@ -498,17 +521,19 @@ function symbols() {
 function collectSymbols() {
   // The last compile knows every variable and enum, imported libraries included; the project's own files fill
   // in until it finishes and add names typed since.
-  const globals = new Set(state.compile?.globals || []), players = new Set(state.compile?.players || []);
+  const globals = new Set(state.compile?.globals || []), players = new Set(state.compile?.players || []), teams = new Set(state.compile?.teams || []);
   const enums = new Map(Object.entries(state.compile?.enums || {}).map(([name, members]) => [name, new Set(members)]));
   // The types the project's files declare their variables with (the compile does not say), and its classes' fields.
-  const globalTypes = new Map(), playerTypes = new Map(), classes = new Map(), structs = new Map(), declared = new Set();
-  const topProperties = new Map(), structMembers = new Map();
+  const globalTypes = new Map(), playerTypes = new Map(), teamTypes = new Map(), classes = new Map(), structs = new Map(), declared = new Set();
+  const topProperties = new Map(), structMembers = new Map(), enumHolds = new Map();
   for (const entry of state.projectSymbols.values()) {
     for (const info of entry.properties || []) topProperties.set(info.name, info);
     entry.globals.forEach(name => globals.add(name));
     entry.players.forEach(name => players.add(name));
+    (entry.teams || []).forEach(name => teams.add(name));
     for (const [name, members] of entry.enums || []) enums.set(name, new Set(members));
-    for (const [name, type, scope] of entry.variableTypes || []) (scope === 'global' ? globalTypes : playerTypes).set(name, type);
+    for (const [name, members] of entry.enumHolds || []) enumHolds.set(name, new Map(members));
+    for (const [name, type, scope] of entry.variableTypes || []) (scope === 'global' ? globalTypes : scope === 'team' ? teamTypes : playerTypes).set(name, type);
     // A class in a namespace goes by its name alone and by its whole name: code declares its objects either way.
     for (const info of entry.classes || []) { classes.set(info.name, info); if (info.ns) classes.set(`${info.ns}.${info.name}`, info); }
     for (const [name, fields] of entry.structs || []) structs.set(name, fields);
@@ -551,6 +576,8 @@ function collectSymbols() {
     const fields = (structs.get(name) || []).map(([field]) => field);
     if (!info.fields.every(field => fields.includes(field))) notCollections.add(name);
   }
+  // A project's own type named Position or Seconds (an enum Direction) takes the name: then it is not a kind (Kinds.cs).
+  const notKinds = new Set(Object.keys(KIND_TYPES).filter(name => declared.has(name) || enums.has(name)));
   // Every namespace's whole name ("Shapes", "Shapes.Round"), the library's included: Shapes.count is the count in Shapes.
   const namespaces = new Set((state.compile?.namespaces || []).map(info => info.name));
   for (const entry of state.projectSymbols.values()) {
@@ -570,9 +597,25 @@ function collectSymbols() {
       if (name.includes('.')) structOperators.set(name.slice(name.lastIndexOf('.') + 1), operators);
     }
   }
-  return { globals, players, enums, globalTypes, playerTypes, classFields, classProperties, classMembers, topProperties, notCollections,
-    events: collectEvents(), sequences: collectSequences(), machines: collectMachines(), interfaces: collectInterfaces(),
-    extensions: collectExtensions(), namespaces, tupleFunctions, structOperators };
+  // Packed variables (Packing.cs), from the last compile: globals by their whole names, player variables by their names.
+  const packedGlobals = new Map(), packedPlayers = new Map();
+  for (const storage of state.compile?.packed || []) {
+    for (const info of storage.vars || []) (storage.kind === 'global' ? packedGlobals : packedPlayers).set(info.name, { ...info, storage });
+  }
+  // Compressed arrays (Compression.cs), from the last compile, by their whole names: those compressed, and the arrays
+  // written out that compressing would make smaller.
+  const compressedArrays = new Map((state.compile?.compressed?.arrays || []).map(info => [info.name, info]));
+  const compressible = new Map((state.compile?.compressed?.candidates || []).map(info => [info.name, info]));
+  return { globals, players, teams, enums, enumHolds, globalTypes, playerTypes, teamTypes, classFields, classProperties, classMembers, topProperties, notCollections, notKinds,
+    events: collectEvents(), sequences: collectSequences(), machines: collectMachines(), interfaces: collectInterfaces(), workQueues: collectWorkQueues(), shows: collectShows(),
+    saveCodes: collectSaveCodes(), queries: collectQueries(),
+    extensions: collectExtensions(), namespaces, tupleFunctions, structOperators, packedGlobals, packedPlayers, compressedArrays, compressible };
+}
+
+/** The entity queries of each class and interface (EntityQueries.cs), from the last compile, by whole name: { names,
+ * classes, elements, uses }. Before the first compile there are none, and their uses read as code. */
+function collectQueries() {
+  return new Map(Object.entries(state.compile?.queries || {}));
 }
 
 /**
@@ -638,6 +681,54 @@ function collectSequences() {
 }
 
 /**
+ * The project's work queues by whole name ("Reward", or "Shapes.Reward" in namespace Shapes): { name, short, ns, params,
+ * doc, path }. The compile knows every work queue, imports from outside the folder included; the folder's files add
+ * those typed since.
+ */
+function collectWorkQueues() {
+  const queues = new Map();
+  for (const [name, info] of Object.entries(state.compile?.workQueues || {})) {
+    queues.set(name, { name, short: info.name ?? name, ns: info.ns ?? null, params: info.params || [], doc: info.doc ?? null, path: info.file ?? null });
+  }
+  for (const [path, entry] of state.projectSymbols) {
+    for (const info of entry.workQueues || []) queues.set(info.name, { ...info, path });
+  }
+  return queues;
+}
+
+/**
+ * The project's save codes by whole name ("Progress", or "Shapes.Progress" in namespace Shapes): { name, short, ns,
+ * playervar, doc, path }. The compile knows every save code, imports from outside the folder included; the folder's
+ * files add those typed since.
+ */
+function collectSaveCodes() {
+  const saveCodes = new Map();
+  for (const [name, info] of Object.entries(state.compile?.saveCodes || {})) {
+    saveCodes.set(name, { name, short: info.name ?? name, ns: info.ns ?? null, playervar: !!info.playervar, doc: info.doc ?? null, path: info.file ?? null });
+  }
+  for (const [path, entry] of state.projectSymbols) {
+    for (const info of entry.saveCodes || []) saveCodes.set(info.name, { ...info, path });
+  }
+  return saveCodes;
+}
+
+/**
+ * The project's shows by whole name ("ShieldRing", or "Shapes.ShieldRing" in namespace Shapes): { name, short, ns,
+ * forEach, doc, path }. The compile knows every show, imports from outside the folder included; the folder's files add
+ * those typed since.
+ */
+function collectShows() {
+  const shows = new Map();
+  for (const [name, info] of Object.entries(state.compile?.shows || {})) {
+    shows.set(name, { name, short: info.name ?? name, ns: info.ns ?? null, forEach: !!info.forEach, doc: info.doc ?? null, path: info.file ?? null });
+  }
+  for (const [path, entry] of state.projectSymbols) {
+    for (const info of entry.shows || []) shows.set(info.name, { ...info, path });
+  }
+  return shows;
+}
+
+/**
  * The project's machines by whole name: { name, short, ns, states, playervar, doc, path }, states being their names in
  * order. The compile knows every machine, imports from outside the folder included; the folder's files add those typed
  * since.
@@ -696,7 +787,7 @@ async function collectProjectSymbols() {
     if (state.projectSymbols.has(file.path) || !/\.(ostw|del)$/i.test(file.path)) continue;
     try {
       const { text } = await readFile(file.path);
-      rememberSymbols(file.path, await api('parse', { text }));
+      rememberSymbols(file.path, await parseText(text));
     } catch { /* an unreadable file just adds no names */ }
   }
   render();
@@ -837,7 +928,7 @@ function compileInputs() {
 }
 
 function inputsKey(buffers) {
-  return state.entry + '\n' + Object.entries(buffers).map(([path, text]) => path + '\n' + text.length + '\n' + text).join('\n');
+  return state.entry + '\n' + buildKey() + '\n' + Object.entries(buffers).map(([path, text]) => path + '\n' + text.length + '\n' + text).join('\n');
 }
 
 async function compileNow() {
@@ -850,6 +941,8 @@ async function compileNow() {
   try {
     const result = await api('compile', { entry: state.entry, buffers });
     state.compile = { ...result, key };
+    // ds.toml was changed elsewhere (in VS Code's text editor): the page reads the build again.
+    if (result.build && (buildKey(result.build) !== buildKey() || deadKey(result.build) !== deadKey())) refreshBuild();
   } catch (error) {
     state.compile = { error: error.message, diagnostics: [], key };
   } finally {
@@ -883,7 +976,8 @@ async function copyToOverwatch() {
   }
   try {
     await writeClipboard(result.code);
-    toast(`Copied (${result.elementCount.toLocaleString()} elements). In Overwatch, open the Workshop and click Paste Rule.`, 7000);
+    const failing = testsSummary(result)?.bad ?? 0;
+    toast(`Copied (${result.elementCount.toLocaleString()} elements).${failing ? ` ${failing} test${failing === 1 ? '' : 's'} failed: see Problems.` : ''} In Overwatch, open the Workshop and click Paste Rule.`, 7000);
   } catch {
     toast('Compiled. Click Copy to Overwatch again to copy it.', 6000);
   }
@@ -1058,8 +1152,21 @@ async function pasteIn() {
 
 // ~ Outline: what the open file contains ~
 
+/**
+ * Where a new item goes: after the last item at the file's top level of the first of `lists` that has one, so it is
+ * not put in a namespace it wasn't asked for; when all of them are in namespaces, after the last of the first list
+ * that has any. Null for none: the start of the file.
+ */
+function placeAfter(...lists) {
+  for (const list of lists) {
+    const found = list.filter(item => !item.ns).at(-1);
+    if (found) return found;
+  }
+  return lists.find(list => list.length)?.at(-1) ?? null;
+}
+
 function outlineOf(buffer) {
-  const lists = { rules: [], subroutines: [], events: [], sequences: [], machines: [], variables: [], imports: [], advanced: [] };
+  const lists = { rules: [], subroutines: [], events: [], sequences: [], machines: [], workqueues: [], shows: [], savecodes: [], tests: [], variables: [], imports: [], advanced: [] };
   for (const item of buffer?.parse?.items || []) {
     if (!item) continue;
     if (item.k === 'rule') lists.rules.push(item);
@@ -1067,6 +1174,10 @@ function outlineOf(buffer) {
     else if (item.k === 'event' || item.k === 'listener') lists.events.push(item);
     else if (item.k === 'sequence') lists.sequences.push(item);
     else if (item.k === 'machine') lists.machines.push(item);
+    else if (item.k === 'workqueue') lists.workqueues.push(item);
+    else if (item.k === 'show') lists.shows.push(item);
+    else if (item.k === 'savecode') lists.savecodes.push(item);
+    else if (item.k === 'test') lists.tests.push(item);
     else if (item.k === 'var') lists.variables.push(item);
     else if (item.k === 'import') lists.imports.push(item);
     else lists.advanced.push(item);
@@ -1075,13 +1186,13 @@ function outlineOf(buffer) {
 }
 
 function openItem(lists) {
-  const { list, ordinal, member, ctor, dtor, set } = state.open;
+  const { list, ordinal, member, ctor, dtor, set, crule } = state.open;
   // A property at the top of a file: its set (set is its place among the file's variables).
   if (list === 'variables' && set !== undefined) {
     const property = lists.variables[set];
     return property?.property?.setBody ? setPage(property) : { page: 'variables' };
   }
-  if (list === 'variables' || list === 'imports' || list === 'namespaces') return { page: list };
+  if (list === 'variables' || list === 'imports' || list === 'namespaces' || list === 'leftout' || list === 'packages' || list === 'deadcode') return { page: list };
   const item = lists[list]?.[ordinal];
   if (!item) return null;
   if (member !== undefined && item.k === 'machine') return item.states?.[member] ? { ...item.states[member], machine: item, index: member } : item;
@@ -1097,6 +1208,8 @@ function openItem(lists) {
   }
   // So does the destructor, which delete runs.
   if (dtor !== undefined) return item.destructor ? { ...item.destructor, k: 'function', name: item.name, dtor: true } : item;
+  // A class's rule (ObjectRules.cs) has a page like a rule's.
+  if (crule !== undefined) return item.rules?.[crule] ? { ...item.rules[crule], k: 'classRule', owner: item, index: crule } : item;
   return item;
 }
 
@@ -1109,12 +1222,16 @@ function setPage(property) {
 function eventSummary(rule) {
   const vocabulary = state.vocabulary;
   const get = name => rule.settings?.find(setting => setting.name === name)?.value;
-  const event = get('Event') ?? (get('Team') || get('Player') ? 'OngoingPlayer' : 'OngoingGlobal');
+  // A class's rule for a player variable's object (rule for self) runs for each player unless it says.
+  const event = get('Event') ?? (rule.forR || get('Team') || get('Player') ? 'OngoingPlayer' : 'OngoingGlobal');
   const eventName = vocabulary.enumMember('Event', event)?.name ?? event;
   const parts = [eventName];
   const team = get('Team'), player = get('Player');
-  if (team && team !== 'All') parts.push(vocabulary.enumMember('Team', team)?.name ?? team);
-  if (player && player !== 'All') parts.push(vocabulary.enumMember('Player', player)?.name ?? player);
+  // A rule template's name (RuleTemplates.cs): each rule made has its own.
+  const own = new Set(templateNamesOf(rule));
+  const words = (enumName, value) => own.has(value) ? `each rule's ${value}` : vocabulary.enumMember(enumName, value)?.name ?? value;
+  if (team && team !== 'All') parts.push(words('Team', team));
+  if (player && player !== 'All') parts.push(words('Player', player));
   return parts.join(' · ');
 }
 
@@ -1168,17 +1285,23 @@ function assignProblems(problems, rows) {
 
 // ~ Rendering ~
 
-function context(buffer, locals = null, { types = null, thisClass = null, machine = null, namespace = undefined } = {}) {
+function context(buffer, locals = null, { types = null, thisClass = null, machine = null, namespace = undefined, typeParameters = null, loops = null } = {}) {
   return { vocabulary: state.vocabulary, index: buffer.index, symbols: symbols(), locals, localTypes: types, thisClass, machine,
+    // The type parameters in reach and their constraints (GenericConstraints.cs): T -> ['Damageable'].
+    typeParameters,
+    // The foreach variables among the locals, which exist only inside their loops.
+    loopVariables: loops,
     // The namespace the code is in (the open item's, unless given) and the file's usings: how it reaches names.
     namespace: namespace !== undefined ? namespace : openRootItem(buffer)?.ns ?? null,
-    usings: (buffer.parse?.usings || []).map(using => using.name).filter(Boolean) };
+    usings: (buffer.parse?.usings || []).map(using => using.name).filter(Boolean),
+    // A project with an assert of its own calls it by the name, not the built-in check (Asserts.cs).
+    ownAssert: !!state.compile?.asserts?.own };
 }
 
 /** The item at the top of the file that is open: a rule, a class (for one of its methods), an event... */
 function openRootItem(buffer) {
   const { list, ordinal } = state.open || {};
-  return list === 'variables' || list === 'imports' || list === 'namespaces' ? null : outlineOf(buffer)[list]?.[ordinal] ?? null;
+  return list === 'variables' || list === 'imports' || list === 'namespaces' || list === 'leftout' || list === 'packages' || list === 'deadcode' ? null : outlineOf(buffer)[list]?.[ordinal] ?? null;
 }
 
 function render() {
@@ -1216,7 +1339,7 @@ function renderTopbar() {
   $('mode-code').classList.toggle('on', state.mode === 'code');
 }
 
-function outlineButton({ title, sub, selected, highlighted, disabled, problems, tag, ns, onclick }) {
+function outlineButton({ title, sub, selected, highlighted, disabled, problems, tag, ns, build, buildTitle, dead, passed, onclick }) {
   const severity = problems?.some(problem => problem.severity === 'error') ? 'error' : problems?.length ? 'warning' : null;
   return h('button', {
     type: 'button',
@@ -1224,7 +1347,12 @@ function outlineButton({ title, sub, selected, highlighted, disabled, problems, 
     onclick,
   },
   h('span', { class: 'title' }, h('span', null, title), tag ? span('kind-tag', tag) : null,
-    ns ? h('span', { class: 'ns-tag', title: `In namespace ${ns}` }, ns) : null, severity ? span('dot ' + severity) : null),
+    ns ? h('span', { class: 'ns-tag', title: `In namespace ${ns}` }, ns) : null,
+    // Inside #if parts: the builds that compile it.
+    build ? h('span', { class: 'build-tag', title: buildTitle ?? `Built only ${build.startsWith('if ') ? '' : 'in builds '}${build}` }, build) : null,
+    // Left out as dead code (DeadCode.cs).
+    dead ? h('span', { class: 'build-tag dead-tag', title: deadTitle(dead) }, DEAD_CODE_GROUPS.find(group => group.kind === dead.kind)?.tag ?? dead.kind) : null,
+    severity ? span('dot ' + severity) : passed ? h('span', { class: 'dot passed', title: 'Passed' }) : null),
   sub && !state.compact ? span('sub', sub) : null);
 }
 
@@ -1244,8 +1372,9 @@ function renderOutline() {
   };
 
   section('Rules', lists.rules.length, lists.rules.map((rule, ordinal) => matches(rule) ? outlineButton({
-    title: rule.name ?? '(no name)',
-    sub: eventSummary(rule), ns: rule.ns,
+    title: rule.name ?? '(no name)', tag: templateTag(buffer, rule),
+    sub: eventSummary(rule), ns: rule.ns, build: buildTag(buffer, rule.r[0]) ?? mapTag(rule), buildTitle: buildTag(buffer, rule.r[0]) ? null : MAP_TAG_TITLE,
+    dead: deadFindingIn(buffer, rule, ['never runs', 'nothing left']),
     selected: state.open.list === 'rules' && state.open.ordinal === ordinal,
     highlighted: state.highlighted.has(ordinal),
     disabled: !!rule.disabledR,
@@ -1262,8 +1391,13 @@ function renderOutline() {
     },
   }) : null).filter(Boolean));
 
+  // Parts of the file the build leaves out: a rule under #if DEBUG in a build without DEBUG.
+  const leftOut = leftOutOutline(buffer);
+  if (leftOut.length) section('Left out of this build', leftOut.length, leftOut);
+
   if (lists.subroutines.length) section('Subroutines', lists.subroutines.length, lists.subroutines.map((item, ordinal) => matches(item) ? outlineButton({
-    title: item.subroutine, sub: item.name + '()', ns: item.ns, selected: state.open.list === 'subroutines' && state.open.ordinal === ordinal,
+    title: item.subroutine, sub: item.name + '()', ns: item.ns, build: buildTag(buffer, item.r[0]), selected: state.open.list === 'subroutines' && state.open.ordinal === ordinal,
+    dead: deadFindingIn(buffer, item, ['uncalled']),
     problems: problemsInside(problems, item.r), onclick: () => select({ list: 'subroutines', ordinal }),
   }) : null).filter(Boolean));
 
@@ -1271,7 +1405,7 @@ function renderOutline() {
   outline.append(h('h2', { class: 'outline-heading' }, span('', 'Events'), span('', String(lists.events.length))));
   outline.append(...lists.events.map((item, ordinal) => matches(item) ? outlineButton({
     title: item.k === 'event' ? item.name ?? '(no name)' : 'On ' + (item.name ?? '?'),
-    tag: item.k === 'event' ? 'EVENT' : 'LISTENER', ns: item.ns,
+    tag: item.k === 'event' ? 'EVENT' : 'LISTENER', ns: item.ns, build: buildTag(buffer, item.r[0]),
     sub: item.k === 'event' ? eventOutlineSummary(item) : actionCountText(item.body),
     selected: state.open.list === 'events' && state.open.ordinal === ordinal,
     problems: problemsInside(problems, item.r), onclick: () => select({ list: 'events', ordinal }),
@@ -1283,7 +1417,7 @@ function renderOutline() {
   // Sequences: actions that run over time once started. Shown even when empty, for its "+ Add sequence" button.
   outline.append(h('h2', { class: 'outline-heading' }, span('', 'Sequences'), span('', String(lists.sequences.length))));
   outline.append(...lists.sequences.map((item, ordinal) => matches(item) ? outlineButton({
-    title: item.name ?? '(no name)', tag: 'SEQUENCE', sub: sequenceOutlineSummary(item), ns: item.ns,
+    title: item.name ?? '(no name)', tag: 'SEQUENCE', sub: sequenceOutlineSummary(item), ns: item.ns, build: buildTag(buffer, item.r[0]),
     selected: state.open.list === 'sequences' && state.open.ordinal === ordinal,
     problems: problemsInside(problems, item.r), onclick: () => select({ list: 'sequences', ordinal }),
   }) : null).filter(Boolean));
@@ -1293,12 +1427,54 @@ function renderOutline() {
   // Machines: states that run one at a time. Shown even when empty, for its "+ Add machine" button.
   outline.append(h('h2', { class: 'outline-heading' }, span('', 'Machines'), span('', String(lists.machines.length))));
   outline.append(...lists.machines.map((item, ordinal) => matches(item) ? outlineButton({
-    title: item.name ?? '(no name)', tag: 'MACHINE', sub: machineOutlineSummary(item), ns: item.ns,
+    title: item.name ?? '(no name)', tag: 'MACHINE', sub: machineOutlineSummary(item), ns: item.ns, build: buildTag(buffer, item.r[0]),
     selected: state.open.list === 'machines' && state.open.ordinal === ordinal,
     problems: problemsInside(problems, item.r), onclick: () => select({ list: 'machines', ordinal }),
   }) : null).filter(Boolean));
   outline.append(h('div', { class: 'outline-adds' },
     h('button', { type: 'button', class: 'outline-add', onclick: () => addMachine(buffer) }, '+ Add machine')));
+
+  // Work queues: work any rule adds, done a few at a time. Shown even when empty, for its "+ Add work queue" button.
+  outline.append(h('h2', { class: 'outline-heading' }, span('', 'Work queues'), span('', String(lists.workqueues.length))));
+  outline.append(...lists.workqueues.map((item, ordinal) => matches(item) ? outlineButton({
+    title: item.name ?? '(no name)', tag: 'WORK QUEUE', sub: workQueueOutlineSummary(buffer, item), ns: item.ns, build: buildTag(buffer, item.r[0]),
+    selected: state.open.list === 'workqueues' && state.open.ordinal === ordinal,
+    problems: problemsInside(problems, item.r), onclick: () => select({ list: 'workqueues', ordinal }),
+  }) : null).filter(Boolean));
+  outline.append(h('div', { class: 'outline-adds' },
+    h('button', { type: 'button', class: 'outline-add', onclick: () => addWorkQueue(buffer) }, '+ Add work queue')));
+
+  // Shows: effects, icons and texts there while a condition holds. Shown even when empty, for its "+ Add show" button.
+  outline.append(h('h2', { class: 'outline-heading' }, span('', 'Shows'), span('', String(lists.shows.length))));
+  outline.append(...lists.shows.map((item, ordinal) => matches(item) ? outlineButton({
+    title: item.name ?? '(no name)', tag: 'SHOW', sub: showOutlineSummary(buffer, item), ns: item.ns, build: buildTag(buffer, item.r[0]),
+    selected: state.open.list === 'shows' && state.open.ordinal === ordinal,
+    problems: problemsInside(problems, item.r), onclick: () => select({ list: 'shows', ordinal }),
+  }) : null).filter(Boolean));
+  outline.append(h('div', { class: 'outline-adds' },
+    h('button', { type: 'button', class: 'outline-add', onclick: () => addShow(buffer) }, '+ Add show')));
+
+  // Save codes: variables kept between games in codes players copy down. Shown even when empty, for its "+ Add save code"
+  // button.
+  outline.append(h('h2', { class: 'outline-heading' }, span('', 'Save codes'), span('', String(lists.savecodes.length))));
+  outline.append(...lists.savecodes.map((item, ordinal) => matches(item) ? outlineButton({
+    title: item.name ?? '(no name)', tag: 'SAVE CODE', sub: saveCodeOutlineSummary(item), ns: item.ns, build: buildTag(buffer, item.r[0]),
+    selected: state.open.list === 'savecodes' && state.open.ordinal === ordinal,
+    problems: problemsInside(problems, item.r), onclick: () => select({ list: 'savecodes', ordinal }),
+  }) : null).filter(Boolean));
+  outline.append(h('div', { class: 'outline-adds' },
+    h('button', { type: 'button', class: 'outline-add', onclick: () => addSaveCode(buffer) }, '+ Add save code')));
+
+  // Tests: actions that check the project's code, run in the emulator when it compiles. Shown even when empty, for its
+  // "+ Add test" button.
+  outline.append(h('h2', { class: 'outline-heading' }, span('', 'Tests'), span('', String(lists.tests.length))));
+  outline.append(...lists.tests.map((item, ordinal) => matches(item) ? outlineButton({
+    title: item.name ?? '(no name)', tag: 'TEST', sub: testOutlineSummary(buffer, item), ns: item.ns, build: buildTag(buffer, item.r[0]),
+    selected: state.open.list === 'tests' && state.open.ordinal === ordinal, passed: testResult(buffer, item)?.status === 'passed',
+    problems: problemsInside(problems, item.r), onclick: () => select({ list: 'tests', ordinal }),
+  }) : null).filter(Boolean));
+  outline.append(h('div', { class: 'outline-adds' },
+    h('button', { type: 'button', class: 'outline-add', onclick: () => addTest(buffer) }, '+ Add test')));
 
   outline.append(h('h2', { class: 'outline-heading' }, span('', 'Variables'), span('', String(lists.variables.length))));
   outline.append(outlineButton({ title: 'Global and player variables', sub: describeVariables(lists.variables), selected: state.open.list === 'variables', onclick: () => select({ list: 'variables', ordinal: 0 }) }));
@@ -1307,6 +1483,14 @@ function renderOutline() {
     outline.append(h('h2', { class: 'outline-heading' }, span('', 'Imports'), span('', String(lists.imports.length))));
     outline.append(outlineButton({ title: 'Imported files', sub: lists.imports.map(item => item.file).join(', ').slice(0, 80), selected: state.open.list === 'imports', onclick: () => select({ list: 'imports', ordinal: 0 }) }));
   }
+  // The project's packages (ds.toml's [packages], and those imported with @), as the last compile chose them. Shown even
+  // when it has none, for its "+ Use package" button.
+  const usedPackages = state.compile?.packages?.list ?? [];
+  outline.append(h('h2', { class: 'outline-heading' }, span('', 'Packages'), span('', String(usedPackages.length))));
+  if (usedPackages.length) outline.append(outlineButton({ title: 'Packages and their versions', sub: usedPackages.map(item => `${item.name} ${item.version}`).join(', ').slice(0, 80),
+    selected: state.open.list === 'packages', problems: usedPackages.flatMap(item => item.problems), onclick: () => openPackages() }));
+  outline.append(h('div', { class: 'outline-adds' },
+    h('button', { type: 'button', class: 'outline-add', onclick: () => usePackage(buffer) }, '+ Use package')));
 
   // The file's namespaces and usings. Shown even when it has none, for adding them.
   const written = buffer.parse.namespaces || [], usings = buffer.parse.usings || [];
@@ -1318,7 +1502,7 @@ function renderOutline() {
   // Enums, classes, structs and other code. Shown even when empty, for its "+ Add …" buttons.
   outline.append(h('h2', { class: 'outline-heading' }, span('', 'Advanced'), span('', String(lists.advanced.length))));
   outline.append(...lists.advanced.map((item, ordinal) => matches(item) ? outlineButton({
-    title: item.name ?? kindName(item), tag: kindName(item).toUpperCase(), ns: item.ns,
+    title: item.name ?? kindName(item), tag: kindName(item).toUpperCase(), ns: item.ns, build: buildTag(buffer, item.r[0]),
     sub: item.k === 'interface' ? interfaceOutlineSummary(item) : isExtension(item) ? `on ${article(friendlyType(item.params[0].type ?? 'value'))}` : null,
     selected: state.open.list === 'advanced' && state.open.ordinal === ordinal,
     problems: problemsInside(problems, item.r), onclick: () => select({ list: 'advanced', ordinal }),
@@ -1333,7 +1517,8 @@ function renderOutline() {
 function describeVariables(variables) {
   const globals = variables.filter(variable => variable.scope === 'global').length;
   const players = variables.filter(variable => variable.scope === 'player').length;
-  return `${globals} global · ${players} player`;
+  const teams = variables.filter(variable => variable.scope === 'team').length;
+  return `${globals} global · ${players} player` + (teams ? ` · ${teams} team` : '');
 }
 
 function kindName(item) {
@@ -1346,7 +1531,12 @@ function kindName(item) {
     case 'listener': return 'listener';
     case 'sequence': return 'sequence';
     case 'machine': return 'machine';
+    case 'workqueue': return 'work queue';
+    case 'show': return 'show';
+    case 'savecode': return 'save code';
+    case 'test': return 'test';
     case 'machineState': return 'state';
+    case 'classRule': return 'rule';
     case 'interface': return 'interface';
     case 'typeAlias': return 'type';
     case 'vanillaRule': return 'workshop rule';
@@ -1381,12 +1571,18 @@ function renderMain() {
   if (item.page === 'variables') return renderVariables(main, buffer, lists.variables);
   if (item.page === 'imports') return renderImports(main, buffer, lists.imports);
   if (item.page === 'namespaces') return renderNamespaces(main, buffer);
+  if (item.page === 'leftout') return renderLeftOut(main, buffer, state.open.ordinal);
+  if (item.page === 'packages') return renderPackages(main, buffer);
+  if (item.page === 'deadcode') return renderDeadCode(main);
   renderItem(main, buffer, item, problems);
+  // What #if lines choose among a class's members (an enum's values, a machine's states): its cards show this build's.
+  if (INNER_BUILD_PAGES.has(item.k)) renderInnerBuild(main, buffer, item);
   namespaceHead(main, buffer, openRootItem(buffer));
 }
 
 function renderItem(main, buffer, item, problems) {
   if (item.k === 'rule') return renderRule(main, buffer, item, problems);
+  if (item.k === 'classRule') return renderClassRule(main, buffer, item, problems);
   if (item.k === 'function') return renderFunction(main, buffer, item, problems);
   if (item.k === 'class') return item.record ? renderRecord(main, buffer, item, problems) : item.kind === 'struct' ? renderStruct(main, buffer, item) : renderClass(main, buffer, item, problems);
   if (item.k === 'enum') return renderEnum(main, buffer, item);
@@ -1394,6 +1590,10 @@ function renderItem(main, buffer, item, problems) {
   if (item.k === 'listener') return renderListener(main, buffer, item, problems);
   if (item.k === 'sequence') return renderSequence(main, buffer, item, problems);
   if (item.k === 'machine') return renderMachine(main, buffer, item, problems);
+  if (item.k === 'workqueue') return renderWorkQueue(main, buffer, item, problems);
+  if (item.k === 'show') return renderShow(main, buffer, item, problems);
+  if (item.k === 'savecode') return renderSaveCode(main, buffer, item, problems);
+  if (item.k === 'test') return renderTest(main, buffer, item, problems);
   if (item.k === 'machineState') return renderMachineState(main, buffer, item, problems);
   if (item.k === 'interface') return renderInterface(main, buffer, item, problems);
   return renderSealed(main, buffer, item, kindName(item));
@@ -1402,7 +1602,10 @@ function renderItem(main, buffer, item, problems) {
 // ~ A rule ~
 
 function renderRule(main, buffer, rule, problems) {
-  const ruleContext = context(buffer, localNames(rule.body), { types: localTypes(rule.body) });
+  // A rule template's names (RuleTemplates.cs) are read like parameters: each rule made has its own values.
+  const templateParameters = templateNames(buffer, rule);
+  const ruleContext = context(buffer, localNames(rule.body, templateParameters), { types: localTypes(rule.body, templateParameters) });
+  ruleContext.templateNames = templateParameters;
 
   // Name, editable in place.
   const nameHeading = state.editing === 'rule-name'
@@ -1419,27 +1622,255 @@ function renderRule(main, buffer, rule, problems) {
         onblur: event => { if (event.target.isConnected && state.editing === 'rule-name') commitRename(buffer, rule, event.target.value); },
       })
     : h('h1', { title: 'Click to rename', onclick: () => startEditing('rule-name') }, 'Rule: ', rule.name ?? '(no name)');
-  main.append(h('div', { class: 'rule-head' }, nameHeading, rule.disabledR ? span('badge off', 'Disabled') : null));
+  main.append(h('div', { class: 'rule-head' }, nameHeading, rule.disabledR ? span('badge off', 'Disabled') : null, ruleBuildTools(buffer, rule),
+    rule.template ? null : h('button', { type: 'button', class: 'template-button',
+      title: 'Write this rule once and make a rule for each value of a list as the code compiles, as if each were written by hand: Buy Ana, Buy Mercy…',
+      onclick: () => makeTemplate(buffer, rule) }, 'For each…')));
 
   main.append(h('section', { class: 'card' }, h('div', { class: 'card-head' }, 'EVENT'), settingsRow(buffer, rule)));
+  if (rule.template) main.append(templateCard(buffer, rule, problems, ruleContext));
 
   const conditionRows = (rule.conditions || []).map((condition, i) => ({ condition, range: condition.r, key: 'c' + i }));
-  const actionList = actionRows(rule.body, ruleContext).map(row => ({ ...row, range: row.statement?.r ?? row.range, key: rowKey(buffer, row) }));
-  const assigned = assignProblems(problemsInside(problems, rule.r), [...conditionRows, ...actionList]);
-  revealRow([...conditionRows, ...actionList]);
+  const conditionList = conditionRowsWithBuild(buffer, rule, conditionRows);
+  const actionList = withBuildRows(buffer, rule.body?.r?.[0] ?? 0, rule.body?.r?.[2] ?? 0,
+    actionRows(rule.body, ruleContext).map(row => ({ ...row, range: row.statement?.r ?? row.range, key: rowKey(buffer, row) })));
+  const assigned = assignProblems(problemsInside(problems, rule.r), [...conditionList, ...actionList]);
+  revealRow([...conditionList, ...actionList]);
 
   const conditionsCard = h('section', { class: 'card conditions' },
     h('div', { class: 'card-head' }, `CONDITIONS (${conditionRows.length})`),
-    h('ul', { class: 'rows' }, conditionRows.map((row, i) => conditionRow(buffer, rule, row, i, ruleContext, assigned.get(row)))),
+    h('ul', { class: 'rows' }, listedConditions(buffer, rule, conditionList, conditionRows, ruleContext, assigned)),
     h('button', { type: 'button', class: 'add-row', onclick: () => addCondition(buffer, rule, ruleContext) }, '+ Add condition'));
 
   const actionsCard = h('section', { class: 'card actions' },
-    h('div', { class: 'card-head' }, `ACTIONS (${actionList.length})`),
-    actionList.length ? h('ul', { class: 'rows' }, numberedRows(actionList).map(row => actionRow(buffer, rule.body, row, ruleContext, assigned.get(row))))
+    h('div', { class: 'card-head' }, `ACTIONS (${actionCount(actionList)})`),
+    actionList.length ? h('ul', { class: 'rows' }, listedRows(buffer, rule.body, actionList, ruleContext, assigned))
       : h('p', { class: 'empty-note' }, 'No actions yet.'),
     h('button', { type: 'button', class: 'add-row', onclick: () => addAction(buffer, rule.body, actionList, ruleContext, { playerVariables: !ruleIsGlobal(rule), eventPlayer: !ruleIsGlobal(rule) }) }, '+ Add action'));
 
   main.append(h('div', { class: 'columns' }, conditionsCard, actionsCard));
+}
+
+// ~ Rule templates ~
+// rule: "Buy {hero}" for (hero, price) in [(Hero.Ana, 500), (Hero.Mercy, 750)] (RuleTemplates.cs): a rule written once,
+// made into a rule for each value of its list as the code compiles. Its names read each rule's own value.
+
+/** A rule template's names, from its head alone: hero, or hero and price. */
+function templateNamesOf(rule) {
+  const template = rule?.template;
+  if (!template) return [];
+  return template.name ? [template.name] : patternNews(template.targets).map(target => target.name);
+}
+
+/** What the last compile says of a rule template: its names' types, the macro holding its list, the rules it makes. */
+function compiledTemplate(buffer, rule) {
+  if (!rule?.template || !rule.ruleR) return null;
+  return (state.compile?.templates || []).find(info => info.file === buffer.path && info.line === rule.ruleR[0] && info.character === rule.ruleR[1]) ?? null;
+}
+
+/** A rule template's names as the parameters its conditions and actions read, with the types the compile gives. */
+function templateNames(buffer, rule) {
+  const compiled = compiledTemplate(buffer, rule);
+  return templateNamesOf(rule).map(name => ({ name, type: compiled?.types?.[compiled.names.indexOf(name)] ?? null }));
+}
+
+/** The outline's tag of a rule template: how many rules it makes. */
+function templateTag(buffer, rule) {
+  if (!rule.template) return null;
+  const count = rule.template.values?.length ?? compiledTemplate(buffer, rule)?.rules?.length;
+  return count === undefined ? 'for each' : `${count} rule${count === 1 ? '' : 's'}`;
+}
+
+/** The columns of a template's card: its one name, or each value its pattern takes apart ((hero, price) nested). */
+function templateColumns(buffer, template) {
+  if (template.name) return [template.name];
+  return (template.targets || []).map(target => target.k === 'new' ? target.name : target.k === 'skip' ? '_' : buffer.index.slice(target.r));
+}
+
+/** Each part of a value written in a template's list, as its columns show it: a tuple's values, else the whole value. */
+function templateParts(buffer, template, columns, i) {
+  const value = template.values[i];
+  const node = template.list?.values?.[i];
+  if (columns.length > 1 && value.parts?.length === columns.length) {
+    return value.parts.map((part, j) => ({ text: part ? buffer.index.slice(part) : '', node: node?.k === 'tuple' ? node.values?.[j]?.v : null }));
+  }
+  return [{ text: buffer.index.slice(value.r), node, whole: columns.length > 1 }];
+}
+
+/**
+ * The MADE FOR EACH card of a rule template: a row for each value of its list, with the name of the rule made for it
+ * and its values. A list written in the rule is edited here; a macro's where the macro is declared.
+ */
+function templateCard(buffer, rule, problems, ruleContext) {
+  const template = rule.template;
+  const compiled = compiledTemplate(buffer, rule);
+  const columns = templateColumns(buffer, template);
+  const values = template.values;
+  const made = compiled?.rules || [];
+  const inside = problemsInside(problems, template.r);
+  const shown = new Set();
+  const style = `--template-columns:${columns.length}`;
+  const rows = values
+    ? values.map((value, i) => {
+        const own = inside.filter(problem => contains(value.r, problem.r[0], problem.r[1]));
+        own.forEach(problem => shown.add(problem));
+        return templateRow(buffer, rule, columns, i, made[i], own, style, ruleContext);
+      })
+    : made.map((info, i) => h('li', { class: 'row' }, span('number', String(i + 1)),
+        h('div', { class: 'enum-cells template-cells', style }, h('span', { class: 'enum-name' }, span('w-var', info.name)))));
+  const rest = inside.filter(problem => !shown.has(problem));
+  const named = columns.length === 1 ? columns[0] : columns.slice(0, -1).join(', ') + ' and ' + columns.at(-1);
+  const placeholderName = templateNamesOf(rule)[0];
+  return h('section', { class: 'card template' },
+    h('div', { class: 'card-head' }, `MADE FOR EACH (${values?.length ?? made.length})`,
+      span('card-note', ['Rule made', ...columns].join(' · '))),
+    h('p', { class: 'muted template-note' },
+      `A rule is made for each value of the list as the code compiles, as if each were written by hand: ${named} ${columns.length === 1 ? 'is' : 'are'} each rule's own, `
+      + `written in where its conditions and actions use ${columns.length === 1 ? 'it' : 'them'}.`
+      + (placeholderName ? ` {${placeholderName}} in the rule's name is replaced by its value; with no {…}, the first value is added after the name.` : '')),
+    rows.length ? h('ul', { class: 'rows enum-rows template-rows' }, rows)
+      : h('p', { class: 'empty-note' }, values ? 'No values yet, so the template makes no rules.' : 'No rules made yet.'),
+    rest.length ? h('div', { class: 'template-problems' }, problemMessages(rest)) : null,
+    values
+      ? h('button', { type: 'button', class: 'add-row', onclick: () => addTemplateValue(buffer, rule, columns) }, '+ Add value')
+      : h('p', { class: 'muted template-note' }, compiled?.macro
+          ? `The values are those of the macro ${compiled.macro}: change them where it is declared.`
+          : 'The list is not written out here: change it in the code.'));
+}
+
+function templateRow(buffer, rule, columns, i, made, rowProblems, style, ruleContext) {
+  const key = 't' + i;
+  const count = rule.template.values.length;
+  const parts = templateParts(buffer, rule.template, columns, i);
+  return h('li', {
+    class: ['row', state.activeRow === key && 'active', rowProblems.length && 'has-error'].filter(Boolean).join(' '),
+    onclick: () => activate(key, null),
+  },
+  span('number', String(i + 1)),
+  h('div', { class: 'enum-cells template-cells', style },
+    h('span', { class: 'enum-name' }, made ? span('w-var', made.name) : span('muted', '…')),
+    parts.map(part => h('span', { class: 'template-value' + (part.whole ? ' whole' : ''), title: part.text },
+      part.node ? expressionWords(part.node, ruleContext) : span('w-code', part.text))),
+    problemMessages(rowProblems)),
+  h('span', { class: 'tools' },
+    rowTool('Edit', () => editTemplateValue(buffer, rule, columns, i)),
+    rowTool('↑', () => moveTemplateValue(buffer, rule, i, -1), { title: 'Move up', 'aria-label': 'Move up', disabled: i === 0 }),
+    rowTool('↓', () => moveTemplateValue(buffer, rule, i, 1), { title: 'Move down', 'aria-label': 'Move down', disabled: i === count - 1 }),
+    rowTool('Delete', () => deleteTemplateValue(buffer, rule, i), { class: 'danger' })));
+}
+
+/** Words reserved by the language, which can't name a template's value. */
+const RESERVED = new Set(['rule', 'for', 'in', 'if', 'else', 'while', 'foreach', 'return', 'break', 'continue', 'define', 'class', 'struct',
+  'enum', 'new', 'delete', 'true', 'false', 'null', 'this', 'globalvar', 'playervar', 'void', 'import', 'disabled', 'switch', 'case', 'default']);
+
+/** What is wrong with names given for a template ("hero" or "hero, price"), or null. */
+function templateNamesProblem(names) {
+  if (!names.length || names.some(name => !name)) return 'Give a name, or several with commas between them: hero, price.';
+  const bad = names.find(name => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name === '_');
+  if (bad !== undefined) return `${bad} can't be a name: use letters, digits and _, starting with a letter.`;
+  const reserved = names.find(name => RESERVED.has(name));
+  if (reserved) return `${reserved} is a word of the language: choose another name.`;
+  const twice = names.find((name, i) => names.indexOf(name) !== i);
+  if (twice) return `${twice} is given twice.`;
+  return null;
+}
+
+/** Makes a plain rule a template: its names now, its values with + Add value. */
+async function makeTemplate(buffer, rule) {
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const split = text => text.split(',').map(name => name.trim());
+  const answer = await askFields({
+    title: 'Make a rule for each value of a list',
+    message: 'The rule is written once and made for each value as the code compiles, as if each were written by hand. '
+      + 'Name what each rule has of its own (a hero, or a hero and a price): the conditions and actions use the names, and each rule made reads its own values. Then add the values.',
+    okLabel: 'Make for each',
+    fields: [{ key: 'names', value: '', placeholder: 'hero, or hero, price for several' }],
+    check: values => templateNamesProblem(split(values.names)),
+  });
+  if (!answer) return;
+  const names = split(answer.names);
+  const text = edits.makeTemplate(buffer.index, rule, names);
+  if (!text) { toast('Could not find where this rule\'s name ends. Write "for … in [...]" after it in the code.', 6000); return; }
+  await applyText(buffer, text);
+  toast(`Add a value for each rule to make: each gives ${names.join(' and ')}. Write {${names[0]}} in the rule's name to name each rule by its own.`, 8000);
+}
+
+/** The code of a value of a template's list from a dialog's answers: one, or a tuple of several. */
+function templateValueCode(columns, answer, whole) {
+  if (whole || columns.length === 1) return answer.v0.trim();
+  return `(${columns.map((_, i) => answer['v' + i].trim()).join(', ')})`;
+}
+
+/** The dialog asking for a value of a template's list, a box for each of its names. */
+function askTemplateValue(buffer, rule, columns, { title, okLabel, current = null }) {
+  const types = new Map(templateNames(buffer, rule).map(name => [name.name, name.type]));
+  const known = symbols();
+  const whole = current?.length === 1 && columns.length > 1;
+  const boxes = whole ? ['value'] : columns;
+  return askFields({
+    title, okLabel,
+    message: (boxes.length === 1 ? 'Write it as code' : 'Write each as code') + ': Hero.Ana, 500, "Text", Vector(10, 0, 5)…'
+      + (whole ? ` It isn't a tuple written out, so it is changed whole: (${columns.join(', ')}).` : ''),
+    fields: boxes.map((column, i) => ({ key: 'v' + i, label: column, value: current?.[i]?.text ?? '',
+      placeholder: types.get(column) ? startingCode(types.get(column), known, false) : '' })),
+    check: values => boxes.some((_, i) => !values['v' + i].trim()) ? (boxes.length === 1 ? 'Write a value.' : 'Write a value in each box.') : null,
+  }).then(answer => answer ? templateValueCode(columns, answer, whole) : null);
+}
+
+async function addTemplateValue(buffer, rule, columns) {
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const code = await askTemplateValue(buffer, rule, columns, { title: 'Add a value: a rule is made for it', okLabel: 'Add value' });
+  if (code === null) return;
+  const text = edits.templateAddValue(buffer.index, rule.template, code);
+  if (!text) { toast('Could not find the list\'s brackets. Add the value in the code.', 6000); return; }
+  await applyText(buffer, text);
+}
+
+async function editTemplateValue(buffer, rule, columns, i) {
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const value = rule.template.values?.[i];
+  if (!value) return;
+  const current = templateParts(buffer, rule.template, columns, i);
+  const code = await askTemplateValue(buffer, rule, columns, { title: `Change the value of rule ${i + 1}`, okLabel: 'Change', current });
+  if (code === null) return;
+  await applyText(buffer, edits.replaceRange(buffer.index, value.r, code));
+}
+
+async function moveTemplateValue(buffer, rule, i, direction) {
+  const text = edits.templateMoveValue(buffer.index, rule.template, i, direction);
+  if (text) await applyText(buffer, text);
+}
+
+async function deleteTemplateValue(buffer, rule, i) {
+  await applyText(buffer, edits.templateDeleteValue(buffer.index, rule.template, i));
+}
+
+/**
+ * The picker's entries for a rule template's names: each rule's own value compared, and what a player does with one
+ * (plays the hero, goes to the place, sees the text).
+ */
+function templateEntries(mode, nodeContext, { eventPlayer = false } = {}) {
+  const names = nodeContext.templateNames || [];
+  if (!names.length) return [];
+  const known = nodeContext.symbols;
+  const entries = [];
+  for (const { name, type } of names) {
+    const about = `${name} is this rule's own value from the template's list: each rule made has its own, written in where the rule uses ${name}.`;
+    if (mode === 'condition') {
+      if (eventPlayer && type === 'Hero') {
+        entries.push({ name: `Hero Of(Event Player) == ${name}`, doc: `${about} True while the event player plays it.`, code: `HeroOf(EventPlayer()) == ${name}` });
+        entries.push({ name: `Hero Of(Event Player) != ${name}`, doc: `${about} True while the event player doesn't play it.`, code: `HeroOf(EventPlayer()) != ${name}` });
+      }
+      if (eventPlayer && (type === 'Vector' || type === 'Position')) entries.push({ name: `Distance Between(Event Player, ${name}) < 2`, doc: `${about} True while the event player is near it.`, code: `DistanceBetween(EventPlayer(), ${name}) < 2`, editAfter: true });
+      if (eventPlayer && type === 'Button') entries.push({ name: `Is Button Held(Event Player, ${name})`, doc: `${about} True while the event player holds it.`, code: `IsButtonHeld(EventPlayer(), ${name})` });
+      entries.push({ name: `${name} == ${typeName(type ?? 'define')}`, doc: `${about} Compares it.`, code: `${name} == ${startingCode(type ?? 'Number', known, eventPlayer)}`, editAfter: true });
+    } else if (eventPlayer) {
+      if (type === 'Hero') entries.push({ name: `Start Forcing Player To Be Hero(Event Player, ${name})`, doc: `${about} Makes the event player play it.`, code: `ForcePlayerHero(EventPlayer(), ${name})` });
+      if (type === 'Vector' || type === 'Position') entries.push({ name: `Teleport(Event Player, ${name})`, doc: `${about} Moves the event player there.`, code: `Teleport(EventPlayer(), ${name})` });
+      if (type === 'String') entries.push({ name: `Small Message(Event Player, ${name})`, doc: `${about} Shows it to the event player.`, code: `SmallMessage(EventPlayer(), ${name})` });
+    }
+  }
+  return entries.length ? [{ title: "This rule's values", entries }] : [];
 }
 
 function commitRename(buffer, rule, name) {
@@ -1453,10 +1884,20 @@ function rowKey(buffer, row) {
   return range ? 'a' + buffer.index.start(range) + (row.structure ? 's' : '') + (row.end ? 'e' : '') : null;
 }
 
-/** Numbers the rows in place: they stay the same objects, which the problem lookup is keyed by. */
-function numberedRows(rows) {
-  rows.forEach((row, i) => { row.number = i + 1; });
-  return rows;
+/** An action list's rows (actionRows), keyed, with the block's #if lines and left-out parts among them. */
+function bodyRows(buffer, body, nodeContext) {
+  const rows = actionRows(body, nodeContext).map(row => ({ ...row, range: row.statement?.r ?? row.range, key: rowKey(buffer, row) }));
+  return body?.r ? withBuildRows(buffer, body.r[0], body.r[2], rows) : rows;
+}
+
+/** A rule's condition rows with the #if lines and left-out parts between its head and its actions. */
+function conditionRowsWithBuild(buffer, rule, conditionRows) {
+  return withBuildRows(buffer, rule.r[0], rule.body?.r?.[0] ?? rule.r[2], conditionRows);
+}
+
+function listedConditions(buffer, rule, list, conditionRows, ruleContext, assigned) {
+  return list.map(row => row.build ? buildRow(buffer, row, assigned.get(row))
+    : conditionRow(buffer, rule, row, conditionRows.indexOf(row), ruleContext, assigned.get(row)));
 }
 
 function settingsRow(buffer, rule) {
@@ -1464,18 +1905,25 @@ function settingsRow(buffer, rule) {
   const current = name => rule.settings?.find(setting => setting.name === name)?.value;
   const event = current('Event') ?? (current('Team') || current('Player') ? 'OngoingPlayer' : 'OngoingGlobal');
   const isGlobal = ruleIsGlobal(rule);
+  // A rule template's names: Team.team gives each rule made the team its value is (RuleTemplates.cs). Each drop-down
+  // offers the names whose values it can take (a name not compiled yet, or the one chosen, too).
+  const named = templateNames(buffer, rule);
+  const own = (types, value) => named.filter(({ name, type }) => name === value || !type || types.includes(type))
+    .map(({ name }) => ({ code: name, name: `Each rule's ${name}` }));
 
-  const dropdown = (label, enumName, value, onchange, filter = () => true) => h('label', null, label,
+  const dropdown = (label, enumName, value, onchange, filter = () => true, extra = []) => h('label', null, label,
     h('select', { onchange: event => onchange(event.target.value) },
-      (vocabulary.enums.get(enumName)?.members || []).filter(filter).map(member =>
+      [...(vocabulary.enums.get(enumName)?.members || []).filter(filter), ...extra].map(member =>
         h('option', { value: member.code, selected: member.code === value }, member.name))));
 
   const change = changes => applyText(buffer, edits.setRuleSettings(buffer.index, rule, changes));
   return h('div', { class: 'settings-row' },
     dropdown('Event', 'Event', event, value => change(value === 'OngoingGlobal' ? { Event: value, Team: null, Player: null } : { Event: value }),
       member => member.code !== 'Subroutine'),
-    isGlobal ? null : dropdown('Team', 'Team', current('Team') ?? 'All', value => change({ Team: value === 'All' ? null : value })),
-    isGlobal ? null : dropdown('Player', 'Player', current('Player') ?? 'All', value => change({ Player: value === 'All' ? null : value })));
+    isGlobal ? null : dropdown('Team', 'Team', current('Team') ?? 'All', value => change({ Team: value === 'All' ? null : value }), undefined,
+      own(['Team'], current('Team'))),
+    isGlobal ? null : dropdown('Player', 'Player', current('Player') ?? 'All', value => change({ Player: value === 'All' ? null : value }), undefined,
+      own(['Hero', 'Number'], current('Player'))));
 }
 
 function conditionRow(buffer, rule, row, i, ruleContext, rowProblems) {
@@ -1503,9 +1951,18 @@ function actionRow(buffer, block, row, ruleContext, rowProblems) {
   const tools = [];
   if (!editing) {
     if (row.editRange) tools.push(h('button', { type: 'button', onclick: () => startEditing(row.key) }, 'Edit'));
+    // A loop's pace (WorkSpread.cs): it waits now and then, so a long loop doesn't do all its work in one tick.
+    if (statement && (statement.k === 'while' || statement.k === 'for' || statement.k === 'foreach')) {
+      tools.push(h('button', { type: 'button', title: 'Wait now and then as it loops, so a long loop keeps the server load down',
+        onclick: () => changePace(buffer, statement, 'loop') }, 'Pace'));
+    }
     if (statement && row.parentBody) {
       tools.push(h('button', { type: 'button', title: 'Move up', 'aria-label': 'Move up', onclick: () => move(buffer, statement, row.parentBody, -1) }, '↑'));
       tools.push(h('button', { type: 'button', title: 'Move down', 'aria-label': 'Move down', onclick: () => move(buffer, statement, row.parentBody, 1) }, '↓'));
+    }
+    if (statement) {
+      tools.push(h('button', { type: 'button', title: 'Build this action only with a symbol, like DEBUG: puts #if and #endif lines around it.',
+        onclick: () => wrapStatement(buffer, statement) }, '#if'));
     }
     if (statement) tools.push(h('button', { type: 'button', class: 'danger', onclick: () => applyText(buffer, edits.deleteSpan(buffer.index, statement.r, statement.cmR)) }, 'Delete'));
     // A switch over one of the project's enums that the compiler says misses members: add a case for each.
@@ -1515,34 +1972,96 @@ function actionRow(buffer, block, row, ruleContext, rowProblems) {
       tools.unshift(h('button', { type: 'button', title: missing.join(', '), onclick: () => addMissingCases(buffer, statement, missing) }, 'Add missing cases'));
     }
   }
+  const check = gameCheck(buffer, statement, ruleContext);
+  // In a part of an if that never runs (DeadCode.cs): faded, as VS Code shows it.
+  const deadBranch = !row.end ? deadBranchAt(buffer, row) : null;
   return h('li', {
-    class: ['row', row.structure && 'structure', state.activeRow === row.key && 'active', rowProblems && 'has-error'].filter(Boolean).join(' '),
+    class: ['row', row.structure && 'structure', state.activeRow === row.key && 'active', rowProblems && 'has-error', check && !check.checked && 'check-left-out', deadBranch && 'dead-branch'].filter(Boolean).join(' '),
     style: `padding-left:${12 + row.depth * 22}px`,
-    onclick: () => activate(row.key, statement, ruleContext),
+    // A case's row has no statement: its help is the case's (SwitchPatterns.cs).
+    onclick: () => activate(row.key, statement ?? row.helpNode, ruleContext),
   },
   span('number', String(row.number)),
-  h('div', { class: 'words-wrap' }, statement?.cm ? span('comment', statement.cm) : null, words, problemMessages(rowProblems)),
+  h('div', { class: 'words-wrap' }, statement?.cm ? span('comment', statement.cm) : null, words,
+    row.buildInside ? h('span', { class: 'build-tag', title: 'An #if line inside this action chooses some of it: other builds compile it differently.' }, '#if inside') : null,
+    check ? checkTag(check) : null,
+    deadBranch && (row.statement?.k === 'if' || row.structure) ? h('span', { class: 'build-tag dead-tag', title: deadTitle(deadBranch) }, 'never runs') : null,
+    problemMessages(rowProblems)),
   tools.length ? h('span', { class: 'tools' }, tools) : null);
 }
 
-/** The members of the project enum a switch statement is over that no case names: ["BossPart.Shield", …]. */
+/** A row that is a check (assert) in the game's code (Asserts.cs): whether this build checks it, and, from the last compile
+ * when it is current, the times it was compiled and the elements it adds. Null for any other row, and on a test's page. */
+function gameCheck(buffer, statement, nodeContext) {
+  if (nodeContext?.test || statement?.k !== 'expr' || !isAssert(statement.e, nodeContext)) return null;
+  const asserts = state.compile?.asserts;
+  if (!asserts) return null;
+  const at = statement.e.r;
+  const found = at && compileIsCurrent() ? asserts.list.find(info => info.file === buffer.path && info.r[0] === at[0] && info.r[1] === at[1]) : null;
+  return { checked: asserts.checked, found };
+}
+
+/** The tag on a check's row: "Not in this build", or what it costs in this one. */
+function checkTag(check) {
+  if (!check.checked) {
+    return h('span', { class: 'build-tag check-tag', title: 'Builds without the symbol DEBUG leave the game\'s checks out, condition and all. Tick DEBUG under Build to check them.' }, 'Not in this build');
+  }
+  const found = check.found;
+  const cost = !found || !found.compiled ? ''
+    : !found.elements ? ': always true'
+    : `: ${found.elements} element${found.elements === 1 ? '' : 's'}${found.compiled > 1 ? `, compiled ${found.compiled} times` : ''}`;
+  const title = 'This build has DEBUG, so it checks it: when the value isn\'t true, the Inspector log and every player are told.'
+    + (found && found.compiled && !found.elements ? ' The compiler works out that it is always true, so it adds nothing.'
+      : found?.compiled > 1 ? ' It is compiled once for each call of the function it is in.' : '');
+  return h('span', { class: 'build-tag check-tag', title }, `Checked${cost}`);
+}
+
+/**
+ * The cases to add for the members of the project enum a switch statement is over that its cases don't handle:
+ * ["BossPart.Shield", "Shape.Square(_, _)", …]. A case with 'when', or with a value to equal, handles only some of its
+ * member's values; a member that holds values gets a place for each, '_' (SwitchPatterns.cs).
+ */
 function missingCases(statement, nodeContext) {
   const body = statement.body || [];
   if (body.some(child => child?.k === 'case' && child.isDefault)) return [];
   const type = typeOf(statement.value, nodeContext);
-  const members = type ? nodeContext?.symbols?.enums?.get(type) : null;
+  // The enum by its whole name: written as Shape with using, or Geo.Shape.
+  const enums = nodeContext?.symbols?.enums;
+  const whole = type ? wholeName(enums, type, nodeContext) : null;
+  const members = whole ? enums.get(whole) : null;
   if (!members) return [];
-  const named = new Set(body.filter(child => child?.k === 'case' && !child.isDefault)
-    .map(child => child.value?.k === 'dot' && child.value.left?.k === 'id' && child.value.left.name === type && child.value.right?.k === 'id' ? child.value.right.name : null)
-    .filter(Boolean));
-  return [...members].filter(member => !named.has(member)).map(member => `${type}.${member}`);
+  const cases = body.filter(child => child?.k === 'case' && !child.isDefault);
+  const patternEnum = switchPatternEnum(statement.value, cases.map(child => child.value), nodeContext);
+  const named = new Set(cases.filter(child => !child.guard).map(child => {
+    if (patternEnum) {
+      const pattern = memberPatternOf(child.value, patternEnum, nodeContext);
+      return pattern && pattern.args.every(argument => !patternPlace(argument).value) ? pattern.member : null;
+    }
+    const value = unqualify(child.value, nodeContext);
+    return value?.k === 'dot' && value.left?.k === 'id' && !value.left.index && wholeName(enums, value.left.name, nodeContext) === whole
+      && value.right?.k === 'id' && !value.right.index ? value.right.name : null;
+  }).filter(Boolean));
+  const written = enumWritten(whole, nodeContext);
+  return [...members].filter(member => !named.has(member)).map(member => `${written}.${member}${placesCode(patternEnum?.holds.get(member))}`);
+}
+
+/** An enum's name as code here writes it: its own name when that means it here, else its whole name (Geo.Shape). */
+function enumWritten(whole, nodeContext) {
+  const short = whole.slice(whole.lastIndexOf('.') + 1);
+  return wholeName(nodeContext?.symbols?.enums, short, nodeContext) === whole ? short : whole;
+}
+
+/** A member pattern's places, one '_' for each value the member holds: "(_, _)", or "" for none. */
+function placesCode(holds) {
+  return holds?.length ? `(${holds.map(() => '_').join(', ')})` : '';
 }
 
 async function addMissingCases(buffer, statement, names) {
   const text = edits.switchAddCases(buffer.index, statement, names);
   if (!text) { toast('Could not find where this switch ends. Add the cases in the code.', 6000); return; }
   await applyText(buffer, text);
-  toast(`Added ${names.length === 1 ? 'a case' : names.length + ' cases'} for ${names.join(', ')}. Each does nothing yet: add its actions.`, 6000);
+  toast(`Added ${names.length === 1 ? 'a case' : names.length + ' cases'} for ${names.join(', ')}. Each does nothing yet: add its actions.`
+    + (names.some(name => name.includes('(')) ? ' Put a name in place of a _ to read that value.' : ''), 6000);
 }
 
 function problemMessages(problems) {
@@ -1561,7 +2080,7 @@ function activate(key, node, nodeContext = null) {
 
 function startEditing(key) {
   if (state.editing !== key) state.draft = null;
-  if (!/^(rule-name|enum-|struct-|class-|event-|sequence-|machine-|state-|interface-|namespace-)/.test(key)) state.activeRow = key;
+  if (!/^(rule-name|enum-|struct-|class-|event-|sequence-|machine-|state-|interface-|namespace-|workqueue-|show-|savecode-|test-)/.test(key)) state.activeRow = key;
   state.editing = key;
   render();
 }
@@ -1647,12 +2166,20 @@ function inlineEditor(buffer, range) {
 }
 
 async function move(buffer, statement, siblings, direction) {
-  const text = edits.moveStatement(buffer.index, statement, siblings.filter(Boolean), direction);
+  const list = siblings.filter(Boolean);
+  const other = list[list.indexOf(statement) + direction];
+  if (other && buildPartsKey(buffer, statement.r[0]) !== buildPartsKey(buffer, other.r[0])) {
+    toast('An #if line is in the way: moving the action past it would change the builds that compile it. Move it in the code instead.', 8000);
+    return;
+  }
+  const text = edits.moveStatement(buffer.index, statement, list, direction);
   if (text) await applyText(buffer, text);
 }
 
 /** A rule that runs once for the whole game, not for each player: player variables need a player there. */
 function ruleIsGlobal(rule) {
+  // A class's rule over each of its objects is one global loop; one for a player variable's object is a player's.
+  if (rule.k === 'classRule') return !rule.forR;
   const setting = name => rule.settings?.find(entry => entry.name === name)?.value;
   return (setting('Event') ?? (setting('Team') || setting('Player') ? 'OngoingPlayer' : 'OngoingGlobal')) === 'OngoingGlobal';
 }
@@ -1721,7 +2248,7 @@ function tupleEntries(mode, nodeContext, { playerVariables = true, eventPlayer =
       // A new local variable, named after the function: Strongest gives strongest, or strongest2 when that is taken.
       const base = lowerFirst(info.short ?? info.name);
       let name = base;
-      for (let number = 2; locals.has(name) || known.globals.has(name) || known.players.has(name); number++) name = base + number;
+      for (let number = 2; locals.has(name) || known.globals.has(name) || known.players.has(name) || known.teams.has(name); number++) name = base + number;
       const required = (info.params || []).filter(parameter => !parameter.def);
       entries.push({
         name: `Keep what ${info.short ?? info.name} gives back`,
@@ -1736,7 +2263,7 @@ function tupleEntries(mode, nodeContext, { playerVariables = true, eventPlayer =
       const names = elements.map((element, i) => {
         const wanted = /^Item\d+$/.test(element.name) ? `value${i + 1}` : element.name;
         let free = wanted;
-        for (let number = 2; locals.has(free) || known.globals.has(free) || known.players.has(free) || chosen.has(free); number++) free = wanted + number;
+        for (let number = 2; locals.has(free) || known.globals.has(free) || known.players.has(free) || known.teams.has(free) || chosen.has(free); number++) free = wanted + number;
         chosen.add(free);
         return free;
       });
@@ -1790,7 +2317,8 @@ function startingCode(type, known, eventPlayer) {
   if (type === 'Player') return eventPlayer ? 'EventPlayer()' : 'null';
   const members = known.enums.get(type);
   if (members?.size) return `${type}.${[...members][0]}`;
-  return placeholder({ type }, state.vocabulary);
+  // A Position starts as a Vector does, Seconds as a Number (kinds.js).
+  return placeholder({ type: baseType(type, known.notKinds) }, state.vocabulary);
 }
 
 /**
@@ -1860,6 +2388,249 @@ function sequenceEntries(mode, nodeContext, { eventPlayer = false } = {}) {
     });
   }
   return [{ title: 'Sequences', entries }];
+}
+
+/**
+ * The picker's entries for the project's work queues: "Add To …" and "Clear …" actions, or "Work waits in …"
+ * conditions. Add gives each value that must be given a value to start from, to change on the row.
+ */
+function workQueueEntries(mode, nodeContext, { eventPlayer = false } = {}) {
+  const known = nodeContext.symbols;
+  const queues = [...known.workQueues.values()].sort((a, b) => a.name.localeCompare(b.name));
+  if (!queues.length) return [];
+  const entries = [];
+  for (const info of queues) {
+    const name = writtenName(known.workQueues, info, nodeContext);
+    if (mode === 'condition') {
+      entries.push({ name: `Work waits in ${name}`, doc: `True while ${name} has work waiting: added and not taken yet.`, code: `${name}.Count > 0` });
+      continue;
+    }
+    const required = (info.params || []).filter(parameter => !parameter.def);
+    entries.push({
+      name: `Add To ${name}`,
+      doc: [info.doc, `Adds work: ${name}'s actions run for these values after the work added before, a few at a time.`,
+        info.params?.length ? `It takes ${info.params.map(parameter => `${parameter.name} (${typeName(parameter.type)})`).join(', ')}.` : null].filter(Boolean).join(' '),
+      code: `${name}.Add(${required.map(parameter => startingCode(parameter.type, known, eventPlayer)).join(', ')})`,
+    });
+    entries.push({ name: `Clear ${name}`, doc: `Drops the work waiting in ${name}. Work it has already taken goes on to its end.`, code: `${name}.Clear()` });
+  }
+  return [{ title: 'Work queues', entries }];
+}
+
+// ~ Entity queries: Drone.All, Drone.Count and Drone.Where(drone => …) (Types/Classes/EntityQueries.cs) ~
+// Every class and interface has them: its objects that exist, in the order of their slots, made with a Filtered Array
+// over the slots objects live in. A member of the class's own with the name wins. A class's page and an interface's
+// show them in a QUERIES card, with what each use costs and where the game uses them; the picker offers loops over
+// them and conditions on them.
+
+/** The variable name for one of a type's objects: Drone → drone. */
+function objectName(type) {
+  const short = type.slice(type.lastIndexOf('.') + 1);
+  return short[0].toLowerCase() + short.slice(1);
+}
+
+/** A condition on one of a type's objects for code to start from: a Number field of its own or its base's (not a
+ * static one), "drone.Health < 50", else "drone != null". */
+function objectCondition(type) {
+  const variable = objectName(type);
+  const shortName = name => name.slice(name.lastIndexOf('.') + 1);
+  for (let info = classSummary(shortName(type)), depth = 0; info && depth < 20; info = info.base ? classSummary(shortName(info.base)) : null, depth++) {
+    const field = (info.fields || []).find(field => field.type === 'Number' && !(field.attrs || []).includes('static'));
+    if (field) return `${variable}.${field.name} < 50`;
+  }
+  return `${variable} != null`;
+}
+
+/** "16 elements", "1 element". */
+function elementsText(count) {
+  return `${count} element${count === 1 ? '' : 's'}`;
+}
+
+/** The QUERIES card of a class's or interface's page: each query, what it gives, what a use costs, and its uses. */
+function queriesCard(item, kind) {
+  const whole = wholeItemName(item);
+  const info = symbols().queries.get(whole);
+  const shown = item.name;
+  const variable = objectName(shown);
+  const many = pluralName(shown);
+  const condition = objectCondition(whole);
+  const all = [
+    { member: 'All', code: `${shown}.All`, words: `All ${many}`, gives: `${shown}[]`, about: `Every ${shown} that exists, in the order of their slots.`, cost: info?.elements?.all },
+    { member: 'Count', code: `${shown}.Count`, words: `Number Of ${many}`, gives: 'Number', about: 'How many there are.', cost: info?.elements?.count },
+    { member: 'Where', code: `${shown}.Where(${variable} => ${condition})`, words: `Filtered Array(All ${many}, …)`, gives: `${shown}[]`,
+      about: `The ones the condition is true for, ${variable} being each ${shown}.`, cost: info?.elements?.where, plus: true },
+  ];
+  // Before the first compile, all three; after, those the class has (a member of its own with the name wins).
+  const queries = info ? all.filter(query => info.names?.includes(query.member)) : all;
+  const taken = info ? all.filter(query => !info.names?.includes(query.member)) : [];
+  const rows = queries.map(query => {
+    const uses = (info?.uses || []).filter(use => use.q === query.member);
+    const cost = query.cost === undefined || query.cost === null ? null
+      : `${elementsText(query.cost)}${query.plus ? ' and the condition\'s' : ''} each use`;
+    return h('li', { class: 'row query-row' },
+      h('div', { class: 'enum-cells' },
+        h('span', { class: 'enum-name' }, span('w-code', query.code), span('muted', '  ·  '), span('w-fn', query.words)),
+        h('span', { class: 'member-type' }, span('w-type', query.gives)),
+        span('muted', query.about + (cost ? ` ${cost[0].toUpperCase()}${cost.slice(1)}.` : ''))),
+      h('span', { class: 'tools' },
+        info ? rowTool(`Uses (${uses.length})`, () => showQueryUses(`${shown}.${query.member}`, uses)) : null));
+  });
+  const classes = info?.classes || [];
+  const whose = !info ? null
+    : !classes.length ? `No class that can be made is a ${shown} yet, so these are always empty.`
+    : kind === 'interface' || classes.length > 1 || classes[0] !== shown
+      ? `They are the objects of ${classes.map(name => pluralName(name)).join(', ').replace(/, ([^,]*)$/, ' and $1')}.`
+      : null;
+  return h('section', { class: 'card queries-card' },
+    h('div', { class: 'card-head' }, `QUERIES (${queries.length})`, span('card-note', 'Code · reads as · gives · each use costs')),
+    queries.length ? h('ul', { class: 'rows enum-rows class-rows' }, rows) : h('p', { class: 'empty-note' }, `None: ${shown}'s own members take the names.`),
+    whose ? h('p', { class: 'muted class-note' }, whose) : null,
+    taken.length ? h('p', { class: 'muted class-note' }, taken.map(query =>
+      `${shown} has a member named ${query.member} of its own (or its parent's), so ${shown}.${query.member} is that.`).join(' ')) : null,
+    h('p', { class: 'muted class-note' }, `They are worked out each time they are read, from the slots objects live in. A foreach over ${shown}.All or `
+      + `${shown}.Where(…) works the list out once, so deleting them in the loop skips none.`
+      + (info ? '' : ' Costs and uses show once the project compiles.')));
+}
+
+/** The uses list (in the help panel) of a query: the places the compile found it. */
+function showQueryUses(title, uses) {
+  state.uses = { title, links: uses.map(use => ({ path: use.file, r: use.r, line: use.line })), searched: 1, unknown: false, heading: null, empty: 'The game doesn\'t use it' };
+  render();
+}
+
+/**
+ * The picker's entries for the queries of the project's classes and interfaces: "For each Drone", "For each Drone
+ * where …" and "Delete every Drone" actions, or "Number Of Drones" and "Any Drone where …" conditions.
+ */
+function queryEntries(mode, nodeContext) {
+  const known = nodeContext.symbols;
+  const types = [...(known.queries || new Map()).entries()].filter(([, info]) => info.names?.length).sort(([a], [b]) => a.localeCompare(b));
+  const entries = [];
+  for (const [whole, info] of types) {
+    // In code that sees its namespace, its name alone.
+    const short = whole.slice(whole.lastIndexOf('.') + 1);
+    const name = lookup(known.queries, short, nodeContext) === info ? short : whole;
+    // By the name code here writes: Fleet.Wing, Number Of Fleet.Wings.
+    const many = name.slice(0, name.lastIndexOf('.') + 1) + pluralName(name);
+    const variable = objectName(whole);
+    const condition = objectCondition(whole);
+    const has = member => info.names.includes(member);
+    const change = `Change ${condition} to the condition: ${variable} is each ${short}.`;
+    if (mode === 'condition') {
+      if (has('Count')) entries.push({ name: `Number Of ${many} > 0`, doc: `True while a ${short} exists. Change > 0 to the count to check.`, code: `${name}.Count > 0`, editAfter: true });
+      if (has('Where')) entries.push({ name: `Any ${name} where …`, doc: `True while one ${short} or more is one the condition is true for. ${change}`,
+        code: `${name}.Where(${variable} => ${condition}).Length > 0`, editAfter: true });
+      continue;
+    }
+    if (has('All')) {
+      entries.push({ name: `For each ${name}`, doc: `Runs the actions inside for each ${short} that exists, in the order of their slots, ${variable} being the one it is on.`,
+        code: `foreach (${name} ${variable} in ${name}.All)\n{\n}` });
+      entries.push({ name: `Delete every ${name}`, doc: `Deletes each ${short} that exists. The list is worked out once, so none is skipped.`,
+        code: `foreach (${name} ${variable} in ${name}.All)\n    delete ${variable};` });
+    }
+    if (has('Where')) entries.push({ name: `For each ${name} where …`, doc: `Runs the actions inside for each ${short} the condition is true for. ${change}`,
+      code: `foreach (${name} ${variable} in ${name}.Where(${variable} => ${condition}))\n{\n}`, editAfter: true });
+  }
+  return entries.length ? [{ title: 'Objects', entries }] : [];
+}
+
+/**
+ * The picker's entries for switches over the project's enums (SwitchExpressions.cs, SwitchPatterns.cs): "Switch on
+ * Global.shape" writes a switch statement with a case for each member, each with a break. A member that holds values
+ * gets a place for each, '_': a name in one reads that value in the case's actions.
+ */
+function switchEntries(mode, nodeContext, { playerVariables = true } = {}) {
+  if (mode !== 'action') return [];
+  const known = nodeContext.symbols;
+  const locals = nodeContext.locals ?? new Set();
+  const variables = [...(nodeContext.localTypes || [])].map(([name, type]) => ({ name, type, shown: name }));
+  for (const [name, type] of known.globalTypes) if (!locals.has(name)) variables.push({ name, type, shown: 'Global.' + name });
+  if (playerVariables) for (const [name, type] of known.playerTypes) if (!locals.has(name)) variables.push({ name, type, shown: 'Event Player.' + name });
+  const entries = [];
+  for (const variable of variables) {
+    const type = (variable.type || '').replace(/\?$/, '');
+    const whole = wholeName(known.enums, type, nodeContext);
+    if (!whole) continue;
+    const written = enumWritten(whole, nodeContext);
+    const members = [...known.enums.get(whole)];
+    const holds = known.enumHolds?.get(whole);
+    const holding = members.find(member => holds?.get(member)?.length);
+    const cases = members.map(member => `    case ${written}.${member}${placesCode(holds?.get(member))}:\n        break;`);
+    entries.push({
+      name: `Switch on ${variable.shown}`,
+      doc: `Runs the actions of the case for the member ${variable.shown} is: a case for each of ${written}'s ${members.length} members, each with a break. Add each case's actions.`
+        + (holding ? ` A member that holds values has a place for each, _: put a name in one to read that value, as case ${written}.${holding}(${holds.get(holding).map((held, i) => i ? '_' : 'value').join(', ')}): does.` : '')
+        + ' For a case that needs more, add when and a condition after it.',
+      code: `switch (${variable.name})\n{\n${cases.join('\n')}\n}`,
+    });
+  }
+  return entries.length ? [{ title: 'Switches', entries }] : [];
+}
+
+/**
+ * The picker's entries for the project's save codes: "Show … code", "Ask for … code", "Make … code" and "Load … code"
+ * actions, or "… keypad is open" conditions. A player's save code (playervar) takes the player: Event Player in a rule
+ * for each player, elsewhere null, and then the row opens for editing to choose one. Anyone can type the game's code: the
+ * host, outside a rule for each player.
+ */
+function saveCodeEntries(mode, nodeContext, { eventPlayer = false } = {}) {
+  const known = nodeContext.symbols;
+  const saveCodes = [...known.saveCodes.values()].sort((a, b) => a.name.localeCompare(b.name));
+  if (!saveCodes.length) return [];
+  const entries = [];
+  for (const info of saveCodes) {
+    const name = writtenName(known.saveCodes, info, nodeContext);
+    // Who types on the keypad: Event Player, a player to choose (null), or the host for the game's code.
+    const typer = eventPlayer ? 'EventPlayer()' : info.playervar ? 'null' : 'HostPlayer()';
+    const pickTyper = typer === 'null' ? 'Change null to the player.' : null;
+    if (mode === 'condition') {
+      entries.push({
+        name: `${name} keypad is open`,
+        doc: [`True while the player has ${name}'s keypad open: from Ask for ${name} code until they press DONE. Interact types `
+          + 'on the keypad, so a rule that uses Interact can check first that this is false.', pickTyper].filter(Boolean).join(' '),
+        code: `${name}.IsAsking(${typer})`,
+        editAfter: !!pickTyper,
+      });
+      continue;
+    }
+    // Whose code: a player's save code's code is the player's, the game's has none to give.
+    const owner = info.playervar ? (eventPlayer ? 'EventPlayer()' : 'null') : null;
+    const pickOwner = owner === 'null' ? 'Change null to the player.' : null;
+    const codeCall = `${name}.Code(${owner ?? ''})`;
+    const whose = info.playervar ? (eventPlayer ? 'the Event Player\'s' : 'a player\'s') : 'the game\'s';
+    const hud = state.vocabulary.element('CreateHudText');
+    if (hud) entries.push({
+      name: `Show ${name} code`,
+      doc: [info.doc, `Makes ${whose} code and shows it in a HUD text${info.playervar ? ' to them' : ''}, to copy down for the next `
+        + `game. Making the code again (Make ${name} code) changes what it shows.`, pickOwner].filter(Boolean).join(' '),
+      code: callCode(hud, state.vocabulary, parameter => parameter.name === 'Visible To' ? (owner ?? 'AllPlayers()')
+        : parameter.name === 'Header' ? codeCall
+        : parameter.name === 'Subheader' ? '"Your save code: write it down for next time"'
+        : parameter.name === 'Location' ? 'Location.Top' : null),
+      editAfter: !!pickOwner,
+    });
+    entries.push({
+      name: `Ask for ${name} code`,
+      doc: [`Puts a keypad in front of the player to type ${info.playervar ? 'their' : 'the game\'s'} code from an earlier game: they `
+        + 'aim at a key and press Interact, and DONE loads the code, or says it is wrong. Ask when a player joins.', pickTyper].filter(Boolean).join(' '),
+      code: `${name}.AskForCode(${typer})`,
+      editAfter: !!pickTyper,
+    });
+    entries.push({
+      name: `Make ${name} code`,
+      doc: [`Makes ${whose} code again, from the variables as they are now: a HUD text showing it shows the new one.`, pickOwner].filter(Boolean).join(' '),
+      code: codeCall,
+      editAfter: !!pickOwner,
+    });
+    entries.push({
+      name: `Load ${name} code`,
+      doc: `Checks a code given as text and, when it is right, sets ${whose} variables from it. Players type their codes on the keypad `
+        + `(Ask for ${name} code): this is for a code the game knows. Change "2222" to the code.`,
+      code: `${name}.Load(${[owner, '"2222"'].filter(Boolean).join(', ')})`,
+      editAfter: true,
+    });
+  }
+  return [{ title: 'Save codes', entries }];
 }
 
 /**
@@ -1976,31 +2747,105 @@ function extensionEntries(mode, nodeContext, { eventPlayer = false } = {}) {
   return entries.length ? [{ title: 'Functions on values', entries }] : [];
 }
 
+/**
+ * The picker's group for the project's team variables (TeamVariables.cs): set a team's value ("Team.Team1.score =
+ * Number", the team and the value to change), and in a rule for each player the event player's team's ("score +=
+ * Number"); in conditions, compare one.
+ */
+function teamEntries(mode, nodeContext, { eventPlayer = false } = {}) {
+  const known = nodeContext.symbols;
+  if (!known.teams?.size) return [];
+  const entries = [];
+  for (const name of [...known.teams].sort()) {
+    const type = known.teamTypes?.get(name) ?? 'define';
+    const value = startingCode(type, known, eventPlayer);
+    const shown = typeName(type);
+    const about = `${name} is a team variable: a value for each team, Team 1's and Team 2's, kept in one global variable.`;
+    const team = `Change Team.Team1 to the team: Team.Team2, TeamOf(EventPlayer()), or a Team variable.`;
+    if (mode === 'condition') {
+      entries.push({ name: `Team.Team1.${name} == ${shown}`, doc: `${about} Compares Team 1's. ${team}`, code: `Team.Team1.${name} == ${value}`, editAfter: true });
+      if (eventPlayer) entries.push({ name: `${name} == ${shown} (the event player's team)`, doc: `${about} Compares the event player's team's.`, code: `${name} == ${value}`, editAfter: true });
+      continue;
+    }
+    entries.push({ name: `Team.Team1.${name} = ${shown}`, doc: `${about} Sets Team 1's. ${team}`, code: `Team.Team1.${name} = ${value}`, editAfter: true });
+    if (eventPlayer) {
+      entries.push({ name: `${name} = ${shown} (the event player's team)`, doc: `${about} Sets the event player's team's.`, code: `${name} = ${value}`, editAfter: true });
+      if (baseType(type, nodeContext.symbols.notKinds) === 'Number') entries.push({ name: `${name} += Number (the event player's team)`, doc: `${about} Adds to the event player's team's.`, code: `${name} += 1`, editAfter: true });
+    }
+  }
+  return entries.length ? [{ title: 'Team variables', entries }] : [];
+}
+
+/** The picker's entries for waiting on the @Compressed arrays (Compression.cs), when the last compile had some:
+ * Decompressed() as a condition, and an action that waits for it. */
+function compressedEntries(mode) {
+  const compressed = state.compile?.compressed;
+  if (!compressed?.arrays?.length) return [];
+  const ticks = `${compressed.ticks} tick${compressed.ticks === 1 ? '' : 's'}`;
+  const about = `The @Compressed arrays are decompressed at the start of the game, one string of text a tick (${ticks}): until then they are empty or part-filled.`;
+  return [{ title: 'Compressed arrays', entries: [mode === 'condition'
+    ? { name: 'Decompressed', doc: `True once every compressed array is decompressed. ${about}`, code: 'Decompressed()' }
+    : { name: 'Wait until decompressed', doc: `Waits until every compressed array is decompressed. ${about}`, code: 'WaitUntil(Decompressed(), 99999);' }] }];
+}
+
+/** The picker's groups for a condition: the project's sequences, machines, functions… For each player (eventPlayer),
+ * Event Player and player variables are in reach. */
+function conditionGroups(nodeContext, eventPlayer) {
+  return [...templateEntries('condition', nodeContext, { eventPlayer }),
+    ...sequenceEntries('condition', nodeContext, { eventPlayer }),
+    ...workQueueEntries('condition', nodeContext),
+    ...saveCodeEntries('condition', nodeContext, { eventPlayer }),
+    ...queryEntries('condition', nodeContext),
+    ...machineEntries('condition', nodeContext, { eventPlayer }),
+    ...extensionEntries('condition', nodeContext, { eventPlayer }),
+    ...teamEntries('condition', nodeContext, { eventPlayer }),
+    ...compressedEntries('condition'),
+    ...collectionEntries('condition', nodeContext, { playerVariables: eventPlayer, eventPlayer }),
+    ...tupleEntries('condition', nodeContext, { playerVariables: eventPlayer, eventPlayer }),
+    ...operatorEntries('condition', nodeContext, { playerVariables: eventPlayer }),
+    ...mapEntries('condition')];
+}
+
 function addCondition(buffer, rule, nodeContext) {
   openPicker({
     mode: 'condition', vocabulary: state.vocabulary,
-    groups: [...sequenceEntries('condition', nodeContext, { eventPlayer: !ruleIsGlobal(rule) }),
-      ...machineEntries('condition', nodeContext, { eventPlayer: !ruleIsGlobal(rule) }),
-      ...extensionEntries('condition', nodeContext, { eventPlayer: !ruleIsGlobal(rule) }),
-      ...collectionEntries('condition', nodeContext, { playerVariables: !ruleIsGlobal(rule), eventPlayer: !ruleIsGlobal(rule) }),
-      ...tupleEntries('condition', nodeContext, { playerVariables: !ruleIsGlobal(rule), eventPlayer: !ruleIsGlobal(rule) }),
-      ...operatorEntries('condition', nodeContext, { playerVariables: !ruleIsGlobal(rule) })],
-    onPick: ({ code }) => applyText(buffer, edits.insertCondition(buffer.index, rule, code)),
+    groups: conditionGroups(nodeContext, !ruleIsGlobal(rule)),
+    onPick: ({ code }) => {
+      // The last condition is in an #if part the actions aren't in: the new one goes after that part.
+      const last = rule.conditions?.at(-1);
+      const atBlock = !!last?.r && !!rule.body?.r && buildPartsKey(buffer, last.r[0]) !== buildPartsKey(buffer, rule.body.r[0]);
+      applyText(buffer, edits.insertCondition(buffer.index, rule, code, { atBlock }));
+    },
   });
 }
 
 function addAction(buffer, block, rows, nodeContext, { playerVariables = true, eventPlayer = false, ownMachine = false } = {}) {
   const active = rows.find(row => row.key === state.activeRow && row.statement && row.parentBody);
+  // An #if, #elif or #else line chosen, whose part is built: the new action goes first in that part.
+  const part = rows.find(row => row.key === state.activeRow && row.directive && row.directive.k !== 'endif' && row.directive.on);
+  const nextAction = part ? rows.slice(rows.indexOf(part) + 1).find(row => row.statement) : null;
   openPicker({
     mode: 'action', vocabulary: state.vocabulary,
-    groups: [...(ownMachine ? ownMachineEntries(nodeContext) : []),
+    groups: [...testEntries('action', nodeContext), ...(ownMachine ? ownMachineEntries(nodeContext) : []),
+      ...templateEntries('action', nodeContext, { eventPlayer }),
       ...eventEntries(nodeContext, { eventPlayer }), ...sequenceEntries('action', nodeContext, { eventPlayer }),
+      ...workQueueEntries('action', nodeContext, { eventPlayer }),
+      ...saveCodeEntries('action', nodeContext, { eventPlayer }),
+      ...queryEntries('action', nodeContext),
+      ...switchEntries('action', nodeContext, { playerVariables }),
       ...machineEntries('action', nodeContext, { eventPlayer }), ...extensionEntries('action', nodeContext, { eventPlayer }),
+      ...constraintEntries('action', nodeContext),
+      ...teamEntries('action', nodeContext, { eventPlayer }),
+      ...compressedEntries('action'),
       ...collectionEntries('action', nodeContext, { playerVariables, eventPlayer }),
       ...tupleEntries('action', nodeContext, { playerVariables, eventPlayer }),
-      ...operatorEntries('action', nodeContext, { playerVariables })],
+      ...operatorEntries('action', nodeContext, { playerVariables }),
+      ...mapEntries('action'), ...checkEntries('action', nodeContext)],
     onPick: ({ code, editAfter }) => {
-      const result = edits.insertStatement(buffer.index, block, active?.statement ?? null, code);
+      const result = part
+        ? edits.insertStatementAfterLine(buffer.index, part.directive.line,
+          buffer.index.indentOf(nextAction ? nextAction.statement.r[0] : part.directive.line), code)
+        : edits.insertStatement(buffer.index, block, active?.statement ?? null, code);
       applyText(buffer, result.text, { selectAt: result.at, edit: editAfter });
     },
   });
@@ -2018,14 +2863,16 @@ function renderFunction(main, buffer, item, problems) {
     for (const name of classFieldNames(owner)) locals.add(name);
     for (const [name, type] of symbols().classFields.get(owner.name) || []) if (!types.has(name)) types.set(name, type);
   }
-  const functionContext = context(buffer, locals, { types, thisClass: owner?.name ?? null });
+  // Its type parameters and its class's, with their constraints: a T value's calls are those of T's interfaces.
+  const functionContext = context(buffer, locals, { types, thisClass: owner?.name ?? null, typeParameters: typeParameterMap(item, owner), loops: loopVariables(item.body) });
   const parameters = (item.params || []).map(parameter => `${(parameter.attrs || []).includes('this') ? 'this ' : ''}${parameter.type ? parameter.type + ' ' : ''}${parameter.name}`).join(', ');
+  const typeArguments = item.typeArgs?.length ? `<${item.typeArgs.join(', ')}>` : '';
   const heading = item.propertySet ? `Property: ${owner ? owner.name + '.' : ''}${item.name} (set)`
     : item.operator ? `Operator: ${operatorShape(item)}${item.ret ? ` gives ${article(typeName(item.ret))}` : ''}`
     : item.ctor ? `Constructor: new ${item.name}(${parameters})`
     : item.dtor ? `Destructor: when a ${item.name} is deleted`
-    : owner ? `${item.macro ? 'Macro' : 'Method'}: ${owner.name}.${item.name}(${parameters})`
-    : item.subroutine ? `Subroutine: ${item.subroutine}` : `${item.macro ? 'Macro' : 'Function'}: ${item.name}(${parameters})`;
+    : owner ? `${item.macro ? 'Macro' : 'Method'}: ${owner.name}.${item.name}${typeArguments}(${parameters})`
+    : item.subroutine ? `Subroutine: ${item.subroutine}` : `${item.macro ? 'Macro' : 'Function'}: ${item.name}${typeArguments}(${parameters})`;
   const tags = [...(item.attrs || []), ...(owner && item.subroutine ? [`subroutine "${item.subroutine}"`] : [])];
   if (owner) {
     main.append(h('button', { type: 'button', class: 'back-link', onclick: () => select({ list: 'advanced', ordinal }) },
@@ -2036,6 +2883,12 @@ function renderFunction(main, buffer, item, problems) {
   }
   main.append(h('div', { class: 'rule-head' }, h('h1', null, heading), tags.length ? span('badge', tags.join(' ')) : null));
   if (item.doc) main.append(h('p', { class: 'help-doc' }, item.doc));
+  // A generic method's type parameters and what each must be (GenericConstraints.cs).
+  renderTypeParameters(main, buffer, item, key => {
+    const name = typeParametersOf(item)[Number(key.slice(1))];
+    const inside = problemsInside(problems || [], constraintRange(item, name));
+    return inside.length ? inside : null;
+  });
   if (item.propertySet) {
     main.append(h('p', { class: 'muted class-note' },
       `These actions run when ${item.name} is assigned: with =, with +=, -= and the like, and with ++ and --. value is the new value.`));
@@ -2055,12 +2908,12 @@ function renderFunction(main, buffer, item, problems) {
   }
   if (!item.body) return renderSealed(main, buffer, item, 'macro');
 
-  const rows = actionRows(item.body, functionContext).map(row => ({ ...row, range: row.statement?.r ?? row.range, key: rowKey(buffer, row) }));
+  const rows = bodyRows(buffer, item.body, functionContext);
   const assigned = assignProblems(problemsInside(problems, item.r), rows);
   revealRow(rows);
   main.append(h('section', { class: 'card actions' },
-    h('div', { class: 'card-head' }, `ACTIONS (${rows.length})`),
-    rows.length ? h('ul', { class: 'rows' }, numberedRows(rows).map(row => actionRow(buffer, item.body, row, functionContext, assigned.get(row))))
+    h('div', { class: 'card-head' }, `ACTIONS (${actionCount(rows)})`),
+    rows.length ? h('ul', { class: 'rows' }, listedRows(buffer, item.body, rows, functionContext, assigned))
       : h('p', { class: 'empty-note' }, 'No actions yet.'),
     h('button', { type: 'button', class: 'add-row', onclick: () => addAction(buffer, item.body, rows, functionContext) }, '+ Add action')));
 }
@@ -2151,7 +3004,7 @@ async function setCalledOnValue(buffer, item, on) {
     const target = changeTarget(path, result.files);
     if (!target) return stop('Nothing changed', `Could not read ${relative(path)}, so nothing was changed.`);
     const open = state.buffers.get(path);
-    const parse = open && ready(open) ? open.parse : await api('parse', { text: target.text });
+    const parse = open && ready(open) ? open.parse : await parseText(target.text);
     const index = open ? open.index : new TextIndex(target.text);
     const extra = path === buffer.path ? [[...edits.wordAndSpaces(index, thisR), '']] : [];
     const changed = edits.plainCalls(index, parse, ranges, extra);
@@ -2426,17 +3279,20 @@ function classNamed(buffer, name) {
   return ordinal < 0 ? null : { item: advanced[ordinal], ordinal };
 }
 
-/** The method ({ member }) or constructor ({ ctor }) of a class that holds a range, or {} when neither does. */
+/** The method ({ member }), constructor ({ ctor }), destructor ({ dtor }) or rule ({ crule }) of a class that holds a range, or {}. */
 function blockAt(item, range) {
   const inside = block => block.r && block.body && contains(block.r, range[0], range[1]);
   const member = (item.members || []).findIndex(other => other.k === 'function' && inside(other));
   if (member >= 0) return { member };
   const ctor = (item.constructors || []).findIndex(inside);
   if (ctor >= 0) return { ctor };
+  // A rule's head ("rule for self") is its own too: what it runs for and how often are on its page.
+  const crule = (item.rules || []).findIndex(rule => rule.r && contains(rule.r, range[0], range[1]));
+  if (crule >= 0) return { crule };
   return item.destructor && inside(item.destructor) ? { dtor: 0 } : {};
 }
 
-/** Opens the method or constructor of a class that starts at an offset (one just added), else the class. */
+/** Opens the method, constructor or rule of a class that starts at an offset (one just added), else the class. */
 function openBlockAt(buffer, className, offset) {
   const found = classNamed(buffer, className);
   if (!found) return;
@@ -2467,13 +3323,14 @@ function renderClass(main, buffer, item, problems) {
   const methods = edits.classMethods(item);
   const properties = (item.members || []).filter(isProperty);
   const constructors = item.constructors || [];
+  const rules = item.rules || [];
   const others = (item.members || []).filter(member => !fields.includes(member) && !methods.includes(member) && !properties.includes(member));
   const base = baseName(item);
   const title = state.editing === 'class-name'
     ? inlineInput({ key: 'class-name', value: item.name, label: 'Class name', onCommit: name => renameType(buffer, item, name) })
     : h('h1', { title: 'Click to rename', onclick: () => startEditing('class-name') }, 'Class: ', item.name);
   main.append(h('div', { class: 'rule-head' }, title,
-    item.generics?.length ? span('badge', `<${item.generics.join(', ')}>`) : null,
+    genericsBadge(item),
     classKindSelect(buffer, item),
     base ? h('button', { type: 'button', class: 'badge badge-link', title: `Open ${base}`, onclick: () => openClass(base) }, 'extends ' + item.inherits[inheritedNames(item).indexOf(base)]) : null,
     h('span', { class: 'head-tools' },
@@ -2493,7 +3350,9 @@ function renderClass(main, buffer, item, problems) {
     ...constructors.map((ctor, i) => ({ key: 'k' + i, range: ctor.r })),
     ...(item.destructor ? [{ key: 'd', range: item.destructor.r }] : []),
     ...methods.map((method, i) => ({ key: 'm' + i, range: method.r })),
+    ...rules.map((rule, i) => ({ key: 'r' + i, range: rule.r })),
     ...implementedNames(item).map((name, i) => ({ key: 'n' + i, range: item.inheritsR?.[inheritedNames(item).indexOf(name)] ?? null })),
+    ...typeParametersOf(item).map((name, i) => ({ key: 'g' + i, range: constraintRange(item, name) })),
   ];
   const inside = problemsInside(problems, item.r);
   const assigned = assignProblems(inside, rows);
@@ -2518,6 +3377,7 @@ function renderClass(main, buffer, item, problems) {
     }
   }
 
+  renderTypeParameters(main, buffer, item, problemsOf);
   main.append(h('datalist', { id: 'class-types' }, typeChoices(buffer).map(choice => h('option', { value: choice }))));
   main.append(h('section', { class: 'card' },
     h('div', { class: 'card-head' }, `FIELDS (${fields.length})`, span('card-note', 'Type · starts as · kind · who can use it')),
@@ -2546,6 +3406,19 @@ function renderClass(main, buffer, item, problems) {
       implementing.get(signatureKey(method.name, method.params)))))
       : h('p', { class: 'empty-note' }, 'No methods yet.'),
     h('button', { type: 'button', class: 'add-row', onclick: () => addMethod(buffer, item) }, '+ Add method')));
+
+  // Rules that run by themselves for each object (ObjectRules.cs). A class with type parameters can't have them.
+  const generic = typeParametersOf(item).length > 0;
+  if (!generic || rules.length) {
+    main.append(h('section', { class: 'card class-rules' },
+      h('div', { class: 'card-head' }, `RULES (${rules.length})`, span('card-note', 'Runs for · how often · its actions')),
+      rules.length ? h('ul', { class: 'rows enum-rows class-rows' }, rules.map((rule, i) => classRuleRow(buffer, item, rule, i, problemsOf('r' + i))))
+        : h('p', { class: 'empty-note' }, `None. A rule of ${item.name} runs by itself for each ${item.name}: for all of them every few seconds, or for the one each player's player variable holds.`),
+      generic ? null : h('button', { type: 'button', class: 'add-row', onclick: () => addClassRule(buffer, item) }, '+ Add rule')));
+  }
+
+  // Drone.All, Drone.Count and Drone.Where(…) (EntityQueries.cs). A class with type parameters has none.
+  if (!generic && item.kind === 'class') main.append(queriesCard(item, 'class'));
 
   renderImplements(main, buffer, item, problemsOf);
   renderInherited(main, buffer, item, methods);
@@ -2671,6 +3544,179 @@ function renderImplements(main, buffer, item, problemsOf) {
     h('div', { class: 'card-head' }, `IMPLEMENTS (${names.length})`, span('card-note', `Code can keep a ${item.name} in a variable of these types and call their methods on it`)),
     rows.length ? h('ul', { class: 'rows enum-rows class-rows' }, rows) : h('p', { class: 'empty-note' }, 'No interfaces.'),
     h('button', { type: 'button', class: 'add-row', onclick: () => implementInterface(buffer, item) }, '+ Implement an interface')));
+}
+
+// ~ Type parameters and their constraints (GenericConstraints.cs) ~
+// "class Pool<T> where T : Damageable": a type given for T must implement Damageable, and a T value has its methods.
+// After a method's parameters too: "void HitAll<T>(T[] targets) where T : Damageable".
+
+/** The types a type parameter's where clause names, as written. */
+function constraintsOf(item, param) {
+  return (item.constraints || []).find(clause => clause.param === param)?.types || [];
+}
+
+/** Where a type parameter's where clause is written, from 'where' to its last type, or null. */
+function constraintRange(item, param) {
+  const clause = (item.constraints || []).find(other => other.param === param);
+  const last = clause?.typesR?.at(-1);
+  return clause?.whereR && last ? [clause.whereR[0], clause.whereR[1], last[2], last[3]] : null;
+}
+
+/** A type's or method's type parameters. */
+function typeParametersOf(item) {
+  return (item.k === 'function' ? item.typeArgs : item.generics) || [];
+}
+
+/** "<T> where T : Damageable": the type parameters as code writes them, with their where clauses. */
+function genericsText(item) {
+  const names = typeParametersOf(item);
+  if (!names.length) return '';
+  return `<${names.join(', ')}>` + names.filter(name => constraintsOf(item, name).length)
+    .map(name => ` where ${name} : ${constraintsOf(item, name).join(', ')}`).join('');
+}
+
+/** What a type given for a type parameter must be: "implement Damageable and be Enemy or extend it". */
+function constraintNeeds(types) {
+  return types.map(type => interfaceNames().has(type) ? `implement ${type}` : `be ${type} or a class that extends it`).join(' and ');
+}
+
+/** The header's badge of a generic type: its type parameters and their constraints. */
+function genericsBadge(item) {
+  return typeParametersOf(item).length ? span('badge', genericsText(item)) : null;
+}
+
+/**
+ * The TYPE PARAMETERS card of a generic class, struct, record or method: each type parameter, what a type given for
+ * it must be (its constraints, each with a button that takes it away), and "+ Constraint".
+ */
+function renderTypeParameters(main, buffer, item, problemsOf = null) {
+  const names = typeParametersOf(item);
+  if (!names.length) return;
+  const rows = names.map((name, i) => {
+    const types = constraintsOf(item, name);
+    const key = 'g' + i;
+    const rowProblems = problemsOf?.(key);
+    const chips = types.map((type, position) => h('span', { class: 'constraint-chip' },
+      h('button', { type: 'button', class: 'link', title: `Open ${type}`, onclick: event => { event.stopPropagation(); interfaceNames().has(type) ? openInterface(type) : openClass(type); } }, type),
+      h('button', { type: 'button', class: 'constraint-remove', title: `Take ${type} away: ${name} no longer has to ${constraintNeeds([type])}`,
+        'aria-label': `Take ${type} away from ${name}`, onclick: event => { event.stopPropagation(); removeConstraintOf(buffer, item, name, position); } }, '×')));
+    return h('li', {
+      class: ['row', state.activeRow === key && 'active', rowProblems && 'has-error'].filter(Boolean).join(' '),
+      onclick: () => activate(key, null),
+    },
+    span('number', String(i + 1)),
+    h('div', { class: 'enum-cells' },
+      h('span', { class: 'enum-name' }, span('w-type', name)),
+      rowProblems ? problemMessages(rowProblems)
+        : types.length ? h('span', { class: 'constraint-list' }, chips,
+          span('muted', ` A type given for ${name} must ${constraintNeeds(types)}, and ${name}'s values have ${types.length === 1 ? 'its' : 'their'} methods.`))
+        : span('muted', `Any type. ${name}'s values have no methods of their own: a constraint gives them some.`)),
+    h('span', { class: 'tools' }, rowTool('+ Constraint', () => addConstraintTo(buffer, item, name))));
+  });
+  main.append(h('section', { class: 'card type-parameters' },
+    h('div', { class: 'card-head' }, `TYPE PARAMETERS (${names.length})`, span('card-note', 'What a type given for each must be: where T : Damageable')),
+    h('ul', { class: 'rows enum-rows class-rows' }, rows),
+    h('button', { type: 'button', class: 'add-row', onclick: () => addConstraintTo(buffer, item, null) }, '+ Add constraint')));
+}
+
+/** Asks for an interface or a class, and adds it to the type parameter's where clause (or writes one). Without a type
+ * parameter, asks which first, when there are several. */
+async function addConstraintTo(buffer, item, param) {
+  if (!param) {
+    const names = typeParametersOf(item);
+    if (names.length > 1) {
+      const which = await askFields({
+        title: 'Which type parameter?', message: `${item.name} has ${names.length}: a constraint says what a type given for one must be.`, okLabel: 'Next',
+        fields: [{ key: 'param', label: 'Type parameter', value: names[0], choices: names.map(name => [name, name]) }],
+      });
+      if (!which) return;
+      param = which.param;
+    } else param = names[0];
+  }
+  const have = constraintsOf(item, param);
+  const hasClass = have.some(type => !interfaceNames().has(type));
+  const interfaces = [...symbols().interfaces.keys()].filter(name => !have.includes(name)).sort();
+  // One class at most: a value can't be of two.
+  const classes = hasClass ? [] : [...new Set([...state.projectSymbols.values()].flatMap(entry => (entry.classes || []).map(info => info.name)))]
+    .filter(name => !have.includes(name)).sort();
+  if (!interfaces.length && !classes.length) {
+    toast(have.length ? `${param} has every interface of this project already${hasClass ? ', and a class' : ''}.` : 'This project has no interfaces or classes yet: a constraint is one of them.', 6000);
+    return;
+  }
+  const describe = name => {
+    const methods = interfaceMethodsOf(name);
+    return `${name} (interface): ${methods.length ? methods.map(methodText).join(', ') : 'no methods yet'}`.slice(0, 120);
+  };
+  const owner = item.k === 'function' ? item.name : item.name;
+  const answer = await askFields({
+    title: `What must ${param} be?`,
+    message: `A type given for ${param} (as in ${owner}<Zombie>) must then implement the interface, or be the class or extend it, and ${param}'s values have its methods: where ${param} : Damageable.`,
+    okLabel: 'Add',
+    fields: [{ key: 'type', label: 'Interface or class', value: (interfaces[0] ?? classes[0]),
+      choices: [...interfaces.map(name => [name, describe(name)]), ...classes.map(name => [name, `${name} (class)`])] }],
+  });
+  if (!answer) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const fresh = item.k === 'function' ? item : classNamed(buffer, item.name)?.item ?? item;
+  const result = edits.addConstraint(buffer.index, fresh, param, answer.type);
+  if (!result) { toast(`Could not find where ${owner}'s where clause goes. Add "where ${param} : ${answer.type}" in the code.`, 6000); return; }
+  await applyText(buffer, result);
+  toast(`A type given for ${param} must ${constraintNeeds([answer.type])} now, and ${param}'s values have its methods.`, 7000);
+}
+
+/** Takes the constraint at `position` away from the type parameter: its where clause loses it, or goes. */
+async function removeConstraintOf(buffer, item, param, position) {
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const fresh = item.k === 'function' ? item : classNamed(buffer, item.name)?.item ?? item;
+  const type = constraintsOf(fresh, param)[position];
+  const result = edits.removeConstraint(buffer.index, fresh, param, position);
+  if (!result) { toast(`Could not find ${param}'s where clause. Take ${type ?? 'it'} away in the code.`, 6000); return; }
+  await applyText(buffer, result);
+  toast(`${param} no longer has to ${constraintNeeds([type])}. Undo brings it back.`, 7000);
+}
+
+/** The type parameters code can see, with their constraints: a method's own and its class's. */
+function typeParameterMap(...items) {
+  const map = new Map();
+  for (const item of items.filter(Boolean))
+    for (const name of typeParametersOf(item)) if (!map.has(name)) map.set(name, constraintsOf(item, name));
+  return map;
+}
+
+/**
+ * The picker's group for values of a constrained type parameter: target.TakeDamage(0) for each local, parameter or
+ * field of type T, for each method of T's constraints.
+ */
+function constraintEntries(mode, nodeContext) {
+  const parameters = nodeContext.typeParameters;
+  if (!parameters?.size || !nodeContext.localTypes) return [];
+  const known = nodeContext.symbols;
+  const entries = [];
+  for (const [local, type] of nodeContext.localTypes) {
+    const types = parameters.get(type);
+    // A foreach's variable exists only inside its loop, and the picker can add an action anywhere.
+    if (!types?.length || !nodeContext.locals?.has(local) || nodeContext.loopVariables?.has(local)) continue;
+    for (const constraint of types) {
+      const methods = interfaceNames().has(constraint) ? interfaceMethodsOf(constraint)
+        : (classSummary(constraint)?.methods || []).filter(method => !(method.attrs || []).includes('static') && !(method.attrs || []).includes('private'));
+      for (const method of methods) {
+        const returns = method.ret && method.ret !== 'void';
+        if (mode === 'condition' ? !returns : false) continue;
+        const parameterList = Array.isArray(method.params) ? method.params : [];
+        const call = `${local}.${method.name}(${parameterList.filter(parameter => !parameter.def).map(parameter => startingCode(parameter.type, known, false)).join(', ')})`;
+        const compared = mode === 'condition' && method.ret !== 'Boolean';
+        entries.push({
+          name: `${local}.${method.name} (${constraint})`,
+          doc: [method.doc, `${constraint}'s ${method.name}, on ${local}, a ${type}: it runs the ${method.name} of the class ${type} is where this runs.`,
+            compared ? `It gives ${article(typeName(method.ret))}: change what it is compared with.` : null].filter(Boolean).join(' '),
+          code: compared ? `${call} == ${startingCode(method.ret, known, false)}` : call,
+          editAfter: parameterList.some(parameter => !parameter.def) || compared,
+        });
+      }
+    }
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  return entries.length ? [{ title: 'Methods of type parameters', entries }] : [];
 }
 
 /** A drop-down of who can use a member: a change rewrites its public, protected or private. */
@@ -3207,6 +4253,235 @@ async function deleteDestructor(buffer, item) {
   toast(`Deleted the destructor. Undo brings it back.`);
 }
 
+// ~ A class's rules ~
+// A class's rule runs by itself for each of its objects (ObjectRules.cs), with this the object, as in its methods:
+// "rule every 0.25" is one global rule that goes over all of them on that interval, and "rule for self" a rule for
+// each player whose player variable self holds one, with Event Player the player. Its page is a rule's, with what it
+// runs for and how often in place of its event.
+
+/** What names a class's rule when it has no name: "every 0.25" or "for self", as in the workshop ("Turret: every 0.25"). */
+function classRuleName(rule) {
+  if (rule.forR) return `for ${rule.forVar ?? '?'}`;
+  // As the compiler names it: a number as it reads it (.5 is 0.5), any other interval "…".
+  const every = rule.every?.trim() ?? '';
+  return `every ${/^(\d+\.?\d*|\.\d+)$/.test(every) ? String(Number(every)) : '…'}`;
+}
+
+function secondsText(every) {
+  return every === '1' ? '1 second' : `${every} seconds`;
+}
+
+/** What a class's rule runs for and when, in words: "every 0.25 seconds, for each Turret" or "for each player's self · Player Died". */
+function classRuleRuns(owner, rule) {
+  if (!rule.forR) return `every ${secondsText(rule.every ?? '?')}, for each ${owner.name}`;
+  return [`for each player's ${rule.forVar ?? '?'}`, eventSummary(rule), rule.every ? `again every ${secondsText(rule.every)}` : null].filter(Boolean).join(' · ');
+}
+
+/** The player variables that can hold a class's objects: of its type, of a class it extends or of an interface it implements. */
+function playerVariablesHolding(className) {
+  const kinds = new Set();
+  for (let info = classSummary(className), depth = 0; info && depth < 20; info = info.base ? classSummary(info.base) : null, depth++) {
+    kinds.add(info.name);
+    if (info.ns) kinds.add(`${info.ns}.${info.name}`);
+    for (const name of info.interfaces || []) kinds.add(name);
+  }
+  return [...symbols().playerTypes].filter(([, type]) => kinds.has(type)).map(([name]) => name).sort();
+}
+
+/** How a class's rule runs, in a sentence, for its page. */
+function classRuleNote(owner, rule) {
+  const subclasses = subclassesOf(owner.name);
+  const and = subclasses.length ? ` (and each ${subclasses.join(', each ')}, which extend${subclasses.length === 1 ? 's' : ''} it)` : '';
+  if (!rule.forR) {
+    return `Every ${secondsText(rule.every ?? '?')}, this rule goes over each ${owner.name}${and} and runs its actions for each whose conditions hold, with this the object. `
+      + `It is one rule for all of them, a global rule: it has no Event Player. A wait holds up the objects after it; return goes on to the next object.`;
+  }
+  return `A rule for each player whose ${rule.forVar ?? '?'} holds a ${owner.name}${and}: this is that ${owner.name}, and Event Player the player. `
+    + (rule.every ? `While its conditions hold, it runs again every ${secondsText(rule.every)}.` : 'It runs each time its conditions become true.');
+}
+
+function classRuleRow(buffer, item, rule, i, rowProblems) {
+  const key = 'r' + i;
+  const open = () => select({ list: 'advanced', ordinal: state.open.ordinal, crule: i });
+  const conditions = (rule.conditions || []).length;
+  return h('li', {
+    class: ['row', 'class-rule-row', state.activeRow === key && 'active', rowProblems && 'has-error', rule.disabledR && 'disabled'].filter(Boolean).join(' '),
+    onclick: () => activate(key, null),
+  },
+  span('number', String(i + 1)),
+  h('div', { class: 'enum-cells' },
+    h('span', { class: 'enum-name', ondblclick: open, title: 'Double-click to open' },
+      rule.doc ? span('comment', rule.doc) : null,
+      span('w-fn', rule.name ?? classRuleName(rule)),
+      span('member-tag', classRuleRuns(item, rule)),
+      conditions ? span('member-tag', conditions === 1 ? '1 condition' : `${conditions} conditions`) : null,
+      span('member-tag', actionCountText(rule.body)),
+      rule.disabledR ? span('member-tag', 'disabled') : null),
+    problemSummary(rowProblems)),
+  h('span', { class: 'tools' },
+    rowTool('Open', open),
+    rowTool(rule.disabledR ? 'Enable' : 'Disable', () => applyText(buffer, edits.toggleRuleDisabled(buffer.index, rule))),
+    rowTool('Delete', () => deleteClassRule(buffer, item, i), { class: 'danger' })));
+}
+
+async function addClassRule(buffer, item) {
+  const holders = playerVariablesHolding(item.name);
+  // What the rule is named in the workshop without a name, and what Every means, follow what it runs for.
+  const everyLabel = runs => runs ? 'Every (seconds; empty: it runs each time its conditions become true)' : 'Every (seconds)';
+  const unnamed = (runs, every) => `Empty: "${item.name}: ${runs ? 'for ' + runs : 'every ' + (every.trim() || '…')}" in the workshop`;
+  const answer = await askFields({
+    title: `Add a rule to ${item.name}`,
+    message: `A rule of ${item.name} runs by itself for each ${item.name}, with this the object, as in its methods.`
+      + (holders.length ? '' : ` To run one for the ${item.name} a player has, declare a player variable that holds it, as in playervar ${item.name} ${lowerFirst(item.name)};.`),
+    okLabel: 'Add rule',
+    fields: [
+      { key: 'runs', label: 'Runs for', value: '', choices: [['', `Each ${item.name}: one loop over them all, on an interval`],
+        ...holders.map(name => [name, `The ${item.name} in each player's ${name}: a rule for each player`])] },
+      { key: 'every', label: everyLabel(''), value: '1' },
+      { key: 'name', label: 'Name (optional)', placeholder: unnamed('', '1') },
+    ],
+    onInput: (key, inputs) => {
+      inputs.every.closest('label').querySelector('.ask-label').textContent = everyLabel(inputs.runs.value);
+      inputs.name.placeholder = unnamed(inputs.runs.value, inputs.every.value);
+    },
+    check: ({ runs, every, name }) => (!runs && !every.trim() ? `A rule over every ${item.name} runs on an interval: give it one, such as 0.25.` : null)
+      ?? (/[;{}"]/.test(every) ? 'Every is a number of seconds, such as 0.25.' : null)
+      ?? (name.includes('"') ? 'A rule\'s name can\'t have " in it.' : null),
+  });
+  if (!answer) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const fresh = classNamed(buffer, item.name)?.item ?? item;
+  const result = edits.classAddRule(buffer.index, fresh, edits.newClassRule(answer.name.trim(), answer.runs || null, answer.every.trim() || null));
+  if (!result) { toast('Could not find where the rules of this class go. Add the rule in the code.', 6000); return; }
+  await applyText(buffer, result.text);
+  openBlockAt(buffer, item.name, result.at);
+  toast(`Added a rule to ${item.name}. Add its conditions and actions here.`);
+}
+
+async function deleteClassRule(buffer, item, i) {
+  const rule = item.rules?.[i];
+  if (!rule) return;
+  const before = buffer.text;
+  const answer = await ask({
+    title: `Delete the rule ${rule.name ?? classRuleName(rule)} of ${item.name}?`,
+    message: `Its actions then no longer run for each ${item.name}.`,
+    buttons: [{ label: 'Cancel', value: 'cancel', autofocus: true }, { label: 'Delete', value: 'delete', class: 'danger' }] });
+  if (answer !== 'delete') { render(); return; }
+  if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
+  state.activeRow = null;
+  // From its page, back to the class's.
+  if (state.open.crule !== undefined) state.open = { list: 'advanced', ordinal: state.open.ordinal };
+  await applyText(buffer, edits.deleteMember(buffer.index, rule));
+  toast('Deleted the rule. Undo brings it back.');
+}
+
+function renderClassRule(main, buffer, rule, problems) {
+  const owner = rule.owner;
+  const locals = localNames(rule.body);
+  const types = localTypes(rule.body);
+  // Its class's fields are the object's own (Heat is this Turret's Heat), as in a method.
+  for (const name of classFieldNames(owner)) locals.add(name);
+  for (const [name, type] of symbols().classFields.get(owner.name) || []) if (!types.has(name)) types.set(name, type);
+  const ruleContext = context(buffer, locals, { types, thisClass: owner.name, loops: loopVariables(rule.body) });
+  const forPlayer = !ruleIsGlobal(rule);
+
+  main.append(h('button', { type: 'button', class: 'back-link', onclick: () => select({ list: 'advanced', ordinal: state.open.ordinal }) }, `← Class ${owner.name}`));
+  const title = state.editing === 'class-rule-name'
+    ? inlineInput({ key: 'class-rule-name', value: rule.name ?? '', label: 'Rule name', placeholder: `Empty: ${classRuleName(rule)}`,
+        onCommit: name => nameClassRule(buffer, rule, name.trim()) })
+    : h('h1', { title: 'Click to rename', onclick: () => startEditing('class-rule-name') }, 'Rule: ', rule.name ?? span('muted', classRuleName(rule)));
+  main.append(h('div', { class: 'rule-head' }, title, rule.disabledR ? span('badge off', 'Disabled') : null,
+    h('span', { class: 'head-tools' },
+      h('button', { type: 'button', onclick: () => applyText(buffer, edits.toggleRuleDisabled(buffer.index, rule)) }, rule.disabledR ? 'Enable' : 'Disable'),
+      h('button', { type: 'button', class: 'danger', onclick: () => deleteClassRule(buffer, owner, rule.index) }, 'Delete rule'))));
+  // Its '#' comment, as a method's.
+  if (rule.doc) main.append(h('p', { class: 'help-doc' }, rule.doc));
+  main.append(h('p', { class: 'muted class-note class-rule-note' }, classRuleNote(owner, rule),
+    span('workshop-name', ` In the workshop: ${owner.name}: ${rule.name ?? classRuleName(rule)}.`)));
+
+  const conditionRows = (rule.conditions || []).map((condition, i) => ({ condition, range: condition.r, key: 'c' + i }));
+  const conditionList = conditionRowsWithBuild(buffer, rule, conditionRows);
+  const actionList = bodyRows(buffer, rule.body, ruleContext);
+  const inside = problemsInside(problems, rule.r);
+  const assigned = assignProblems(inside, [...conditionList, ...actionList]);
+  revealRow([...conditionList, ...actionList]);
+  // What its head says (what it runs for, how often, its event): problems no row holds.
+  const headProblems = inside.filter(problem => ![...assigned.values()].some(list => list.includes(problem)));
+  main.append(h('section', { class: 'card class-rule-runs' }, h('div', { class: 'card-head' }, 'RUNS'),
+    classRuleRunsRow(buffer, rule),
+    headProblems.length ? h('div', { class: 'page-problems' }, problemMessages(headProblems)) : null));
+
+  const conditionsCard = h('section', { class: 'card conditions' },
+    h('div', { class: 'card-head' }, `CONDITIONS (${conditionRows.length})`),
+    h('ul', { class: 'rows' }, listedConditions(buffer, rule, conditionList, conditionRows, ruleContext, assigned)),
+    h('button', { type: 'button', class: 'add-row', onclick: () => addCondition(buffer, rule, ruleContext) }, '+ Add condition'));
+
+  const actionsCard = h('section', { class: 'card actions' },
+    h('div', { class: 'card-head' }, `ACTIONS (${actionCount(actionList)})`),
+    actionList.length ? h('ul', { class: 'rows' }, listedRows(buffer, rule.body, actionList, ruleContext, assigned))
+      : h('p', { class: 'empty-note' }, 'No actions yet.'),
+    h('button', { type: 'button', class: 'add-row', onclick: () => addAction(buffer, rule.body, actionList, ruleContext, { playerVariables: forPlayer, eventPlayer: forPlayer }) }, '+ Add action'));
+
+  main.append(h('div', { class: 'columns' }, conditionsCard, actionsCard));
+}
+
+/** What a class's rule runs for, how often and (for a player variable's object) its Event, Team and Player. */
+function classRuleRunsRow(buffer, rule) {
+  const owner = rule.owner;
+  const vocabulary = state.vocabulary;
+  const holders = playerVariablesHolding(owner.name);
+  // One written that can't hold it (the compiler says so) is still shown, as the one chosen.
+  if (rule.forR && rule.forVar && !holders.includes(rule.forVar)) holders.unshift(rule.forVar);
+  const every = rule.everyR ? buffer.index.slice(rule.everyR) : '';
+  const runsFor = h('label', null, 'Runs for',
+    h('select', { class: 'runs-for', onchange: event => setRunsFor(buffer, rule, event.target.value || null) },
+      h('option', { value: '', selected: !rule.forR }, `each ${owner.name}: one loop over them all`),
+      holders.map(name => h('option', { value: name, selected: !!rule.forR && rule.forVar === name }, `the ${owner.name} in each player's ${name}`))));
+  const everyValue = state.editing === 'class-rule-every'
+    ? inlineInput({ key: 'class-rule-every', value: every, label: 'Every (seconds)', placeholder: rule.forR ? 'Empty: not again' : '0.25',
+        onCommit: value => setEvery(buffer, rule, value.trim()) })
+    : h('button', { type: 'button', class: 'every-value', title: 'Click to change', onclick: () => startEditing('class-rule-every') },
+        every ? secondsText(every) : 'not again');
+  const current = name => rule.settings?.find(setting => setting.name === name)?.value;
+  const change = changes => applyText(buffer, edits.setRuleSettings(buffer.index, rule, changes));
+  const dropdown = (label, enumName, value, onchange, filter = () => true) => h('label', null, label,
+    h('select', { onchange: event => onchange(event.target.value) },
+      (vocabulary.enums.get(enumName)?.members || []).filter(filter).map(member =>
+        h('option', { value: member.code, selected: member.code === value }, member.name))));
+  // A player's rule: its event, which can't be Ongoing - Global, and the players it runs for.
+  const settings = rule.forR ? [
+    dropdown('Event', 'Event', current('Event') ?? 'OngoingPlayer', value => change({ Event: value }), member => !['OngoingGlobal', 'Subroutine'].includes(member.code)),
+    dropdown('Team', 'Team', current('Team') ?? 'All', value => change({ Team: value === 'All' ? null : value })),
+    dropdown('Player', 'Player', current('Player') ?? 'All', value => change({ Player: value === 'All' ? null : value })),
+  ] : [];
+  return h('div', { class: 'settings-row class-rule-settings' }, runsFor, h('label', null, 'Every', everyValue), ...settings);
+}
+
+/** Runs a class's rule for a player variable's object (name), or for each object (null): one loop on an interval. */
+function setRunsFor(buffer, rule, name) {
+  const every = rule.everyR ? buffer.index.slice(rule.everyR) : null;
+  // The loop runs on an interval: it keeps the rule's, else gets one. Its Event, Team and Player go.
+  if (!name) {
+    applyText(buffer, edits.setClassRuleHead(buffer.index, rule, { forVar: null, every: every || '1' }));
+    if (rule.settings?.length) toast(`A rule over every ${rule.owner.name} is one global loop: its Event, Team and Player are gone. Undo brings them back.`, 7000);
+    return;
+  }
+  applyText(buffer, edits.setClassRuleHead(buffer.index, rule, { forVar: name }));
+}
+
+function setEvery(buffer, rule, every) {
+  if (!every && !rule.forR) { toast(`A rule over every ${rule.owner.name} runs on an interval: give it one, such as 0.25.`, 6000); render(); return; }
+  if (/[;{}"]/.test(every)) { toast('Every is a number of seconds, such as 0.25.', 6000); render(); return; }
+  if (every === (rule.everyR ? buffer.index.slice(rule.everyR) : '')) { render(); return; }
+  applyText(buffer, edits.setClassRuleHead(buffer.index, rule, { every: every || null }));
+}
+
+function nameClassRule(buffer, rule, name) {
+  if (name.includes('"')) { toast('A rule\'s name can\'t have " in it.', 6000); render(); return; }
+  if (name === (rule.name ?? '')) { render(); return; }
+  applyText(buffer, edits.nameClassRule(buffer.index, rule, name));
+}
+
 async function deleteConstructor(buffer, item, i) {
   const ctor = item.constructors[i];
   const before = buffer.text;
@@ -3582,6 +4857,7 @@ function renderInterface(main, buffer, item, problems) {
     h('div', { class: 'card-head' }, `CLASSES (${classes.length})`, span('card-note', 'The classes that implement it')),
     classRows.length ? h('ul', { class: 'rows enum-rows class-rows' }, classRows)
       : h('p', { class: 'empty-note' }, `No class implements ${item.name} yet, so calling its methods does nothing. Use "+ Implement an interface" on a class's page.`)));
+  main.append(queriesCard(item, 'interface'));
 
   const variable = item.name[0].toLowerCase() + item.name.slice(1);
   main.append(h('p', { class: 'muted enum-note' },
@@ -3884,8 +5160,10 @@ function typeNames(buffer) {
   const names = new Set([...state.vocabulary.enums.keys(), ...symbols().enums.keys()]);
   for (const item of outlineOf(buffer).advanced) if (item.name) names.add(item.name);
   for (const entry of state.projectSymbols.values()) (entry.types || []).forEach(name => names.add(name));
-  // A machine is a type too: its states are values of it. So is an interface.
+  // A machine is a type too: its states are values of it. So is an interface, and a work queue.
   for (const name of symbols().machines.keys()) names.add(name);
+  for (const name of symbols().workQueues.keys()) names.add(name);
+  for (const name of symbols().saveCodes.keys()) names.add(name);
   for (const name of symbols().interfaces.keys()) names.add(name);
   return names;
 }
@@ -3991,7 +5269,7 @@ async function deleteType(buffer, item, word) {
   if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
   await applyText(buffer, edits.deleteDeclaration(buffer.index, item));
   const lists = outlineOf(buffer);
-  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
+  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'workqueues', 'shows', 'savecodes', 'tests', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
   select({ list: first ?? 'rules', ordinal: 0 });
   toast(`Deleted ${word} ${item.name}. Undo brings it back.`);
 }
@@ -4043,6 +5321,8 @@ function eventNameProblem(name, ignore = null) {
   if (problem) return problem;
   if (name !== ignore && symbols().events.has(name)) return `There is already an event called ${name}. Pick another name.`;
   if (symbols().machines.has(name)) return `There is already a machine called ${name}. Pick another name.`;
+  if (symbols().workQueues.has(name)) return `There is already a work queue called ${name}. Pick another name.`;
+  if (symbols().saveCodes.has(name)) return `There is already a save code called ${name}. Pick another name.`;
   if (state.vocabulary.element(name)) return `The workshop already uses the name ${name}. Pick another name.`;
   return null;
 }
@@ -4217,7 +5497,7 @@ async function deleteEvent(buffer, item, listeners) {
   if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
   await applyText(buffer, edits.deleteDeclaration(buffer.index, item));
   const lists = outlineOf(buffer);
-  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
+  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'workqueues', 'shows', 'savecodes', 'tests', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
   select({ list: first ?? 'rules', ordinal: 0 });
   toast(`Deleted event ${item.name}. Undo brings it back.`);
 }
@@ -4239,7 +5519,7 @@ async function addEvent(buffer) {
   const name = answer.name.trim();
   const lists = outlineOf(buffer);
   // After the file's last event, else after its variables, so it reads before the rules that fire it.
-  const after = lists.events.filter(item => item.k === 'event').at(-1) ?? lists.variables.at(-1) ?? lists.imports.at(-1) ?? null;
+  const after = placeAfter(lists.events.filter(item => item.k === 'event'), lists.variables, lists.imports);
   await applyText(buffer, edits.insertBlock(buffer.index, after?.r ?? null, `event ${name}(${readParameters(answer.params).code});`));
   const ordinal = outlineOf(buffer).events.findIndex(item => item.k === 'event' && item.name === name);
   if (ordinal >= 0) select({ list: 'events', ordinal });
@@ -4288,7 +5568,7 @@ async function deleteListener(buffer, item) {
   }
   await applyText(buffer, edits.deleteDeclaration(buffer.index, item));
   const lists = outlineOf(buffer);
-  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
+  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'workqueues', 'shows', 'savecodes', 'tests', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
   select({ list: first ?? 'rules', ordinal: 0 });
   toast(`Deleted the listener of ${item.name}. Undo brings it back.`);
 }
@@ -4329,14 +5609,14 @@ function renderListener(main, buffer, item, problems) {
           h('span', { class: 'muted' }, eventParameterNote(parameter))))))));
   }
 
-  const rows = actionRows(item.body, listenerContext).map(row => ({ ...row, range: row.statement?.r ?? row.range, key: rowKey(buffer, row) }));
+  const rows = bodyRows(buffer, item.body, listenerContext);
   const assigned = assignProblems(problemsInside(problems, item.r), rows);
   const outside = problemsInside(problems, item.r).filter(problem => ![...assigned.values()].some(list => list.includes(problem)));
   if (outside.length) main.append(h('div', { class: 'page-problems' }, problemMessages(outside)));
   revealRow(rows);
   if (item.body) main.append(h('section', { class: 'card actions' },
-    h('div', { class: 'card-head' }, `ACTIONS (${rows.length})`),
-    rows.length ? h('ul', { class: 'rows' }, numberedRows(rows).map(row => actionRow(buffer, item.body, row, listenerContext, assigned.get(row))))
+    h('div', { class: 'card-head' }, `ACTIONS (${actionCount(rows)})`),
+    rows.length ? h('ul', { class: 'rows' }, listedRows(buffer, item.body, rows, listenerContext, assigned))
       : h('p', { class: 'empty-note' }, 'No actions yet.'),
     h('button', { type: 'button', class: 'add-row', onclick: () => addAction(buffer, item.body, rows, listenerContext) }, '+ Add action')));
   main.append(h('p', { class: 'muted enum-note' }, `These actions run where ${item.name} is fired, after the listeners before this one. Return ends this listener early; the next one still runs.`));
@@ -4369,8 +5649,10 @@ function sequenceNameProblem(name, ignore = null) {
   const known = symbols();
   if (known.sequences.has(name)) return `There is already a sequence called ${name}. Pick another name.`;
   if (known.machines.has(name)) return `There is already a machine called ${name}. Pick another name.`;
+  if (known.workQueues.has(name)) return `There is already a work queue called ${name}. Pick another name.`;
+  if (known.saveCodes.has(name)) return `There is already a save code called ${name}. Pick another name.`;
   if (known.events.has(name)) return `There is already an event called ${name}. Pick another name.`;
-  if (known.globals.has(name) || known.players.has(name)) return `There is already a variable called ${name}. Pick another name.`;
+  if (known.globals.has(name) || known.players.has(name) || known.teams.has(name)) return `There is already a variable called ${name}. Pick another name.`;
   if (known.enums.has(name)) return `There is already an enum called ${name}. Pick another name.`;
   if (state.vocabulary.element(name)) return `The workshop already uses the name ${name}. Pick another name.`;
   return null;
@@ -4428,14 +5710,14 @@ function renderSequence(main, buffer, item, problems) {
           parameter.nameR ? h('button', { type: 'button', onclick: event => { event.stopPropagation(); startEditing(key); } }, 'Rename') : null));
     })) : h('p', { class: 'empty-note' }, 'None: starting it gives it no values.')));
 
-  const rows = actionRows(item.body, sequenceContext).map(row => ({ ...row, range: row.statement?.r ?? row.range, key: rowKey(buffer, row) }));
+  const rows = bodyRows(buffer, item.body, sequenceContext);
   const assigned = assignProblems(problemsInside(problems, item.r), rows);
   const outside = problemsInside(problems, item.r).filter(problem => ![...assigned.values()].some(list => list.includes(problem)));
   if (outside.length) main.append(h('div', { class: 'page-problems' }, problemMessages(outside)));
   revealRow(rows);
   if (item.body) main.append(h('section', { class: 'card actions' },
-    h('div', { class: 'card-head' }, `ACTIONS (${rows.length})`),
-    rows.length ? h('ul', { class: 'rows' }, numberedRows(rows).map(row => actionRow(buffer, item.body, row, sequenceContext, assigned.get(row))))
+    h('div', { class: 'card-head' }, `ACTIONS (${actionCount(rows)})`),
+    rows.length ? h('ul', { class: 'rows' }, listedRows(buffer, item.body, rows, sequenceContext, assigned))
       : h('p', { class: 'empty-note' }, 'No actions yet.'),
     h('button', { type: 'button', class: 'add-row', onclick: () => addAction(buffer, item.body, rows, sequenceContext, { playerVariables: forEachPlayer, eventPlayer: forEachPlayer }) }, '+ Add action')));
   main.append(h('p', { class: 'muted enum-note' },
@@ -4504,7 +5786,7 @@ async function deleteSequence(buffer, item) {
   if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
   await applyText(buffer, edits.deleteDeclaration(buffer.index, item));
   const lists = outlineOf(buffer);
-  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
+  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'workqueues', 'shows', 'savecodes', 'tests', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
   select({ list: first ?? 'rules', ordinal: 0 });
   toast(`Deleted sequence ${item.name}. Undo brings it back.`);
 }
@@ -4527,12 +5809,1042 @@ async function addSequence(buffer) {
   const name = answer.name.trim();
   const lists = outlineOf(buffer);
   // After the file's last sequence, else its events or variables, so it reads before the rules that start it.
-  const after = lists.sequences.at(-1) ?? lists.events.at(-1) ?? lists.variables.at(-1) ?? lists.imports.at(-1) ?? null;
+  const after = placeAfter(lists.sequences, lists.events, lists.variables, lists.imports);
   const scope = answer.scope === 'player' ? 'playervar ' : '';
   await applyText(buffer, edits.insertBlock(buffer.index, after?.r ?? null, `${scope}sequence ${name}(${readParameters(answer.params).code})\n{\n}`));
   const ordinal = outlineOf(buffer).sequences.findIndex(item => item.name === name);
   if (ordinal >= 0) select({ list: 'sequences', ordinal });
   toast(`Added sequence ${name}. Add its actions, with waits between them, then start it from a rule with "Start ${name}".`, 8000);
+}
+
+// ~ Work spread: paces and work queues ~
+// A loop with a pace waits now and then as it loops, so a long loop doesn't do all its work in one server tick:
+// "foreach (Player player in AllPlayers()) 4 per tick { … }" does 4, waits a tick, does 4 more (WorkSpread.cs). A work
+// queue is work any rule adds, done by a rule of its own a few at a time, first added first:
+// "workqueue Reward(Player player, Number amount) 2 per tick { … }". Actions add work (Reward.Add(EventPlayer(), 5)),
+// drop what waits (Reward.Clear()) and check how much waits (Reward.Count). Its rule is the game's, so its actions
+// can't use Event Player: its values say whom the work is for.
+
+/** What a pace does, in words: "4 at a time, a tick apart", "1 at a time, 0.5 seconds apart". No pace is 1 per tick. */
+function paceDescription(buffer, pace) {
+  const slice = node => (node?.r && node.k !== 'missing' ? buffer.index.slice(node.r) : '?');
+  const seconds = pace?.every ? slice(pace.every) : null;
+  return `${pace ? slice(pace.count) : '1'} at a time, ${seconds ? `${seconds} ${seconds === '1' ? 'second' : 'seconds'} apart` : 'a tick apart'}`;
+}
+
+/**
+ * Asks how fast a loop or a work queue goes and writes its pace (edits.setPace): how many go in a batch, and a wait of a
+ * tick between batches ("4 per tick") or of some seconds ("1 every 0.5"). A loop can have none and do every pass at
+ * once; a work queue with none goes 1 per tick.
+ */
+async function changePace(buffer, target, kind) {
+  const queue = kind === 'queue';
+  const pace = target.pace;
+  const slice = node => (node?.r && node.k !== 'missing' ? buffer.index.slice(node.r) : '');
+  const wait = pace ? (pace.every ? 'every' : 'tick') : queue ? 'tick' : 'none';
+  const before = buffer.text;
+  const answer = await askFields({
+    title: queue ? `Pace of ${target.name}` : 'Pace of this loop',
+    message: queue
+      ? 'Its rule takes a batch of work, waits, then takes another, until none is left. Smaller batches or longer waits keep the server load down; bigger ones get through the work sooner.'
+      : 'The loop does a batch of passes, waits, then does another, so a long loop doesn\'t do all its work in one server tick. The first batch runs at once, and nothing waits after the last.',
+    okLabel: 'Set pace',
+    fields: [
+      { key: 'wait', label: 'Waits', value: wait, choices: [
+        ...(queue ? [] : [['none', 'Never: every pass at once']]),
+        ['tick', 'A tick (0.016 seconds) between batches'],
+        ['every', 'Some seconds between batches']] },
+      { key: 'count', label: queue ? 'Pieces of work in a batch' : 'Passes in a batch', value: slice(pace?.count) || (queue ? '1' : '4'), placeholder: '4', hidden: wait === 'none' },
+      { key: 'seconds', label: 'Seconds between batches', value: slice(pace?.every) || '0.5', placeholder: '0.5', hidden: wait !== 'every' },
+    ],
+    onInput: (key, inputs) => {
+      inputs.count.closest('label').hidden = inputs.wait.value === 'none';
+      inputs.seconds.closest('label').hidden = inputs.wait.value !== 'every';
+    },
+    check: ({ wait, count, seconds }) => {
+      if (wait === 'none') return null;
+      count = count.trim();
+      if (!count || /[;{}"]/.test(count)) return 'Give how many go in a batch, such as 4.';
+      if (/^[\d.]+$/.test(count) && !(Number.isInteger(Number(count)) && Number(count) >= 1)) return 'How many go in a batch is a whole number, 1 or more.';
+      if (wait !== 'every') return null;
+      seconds = seconds.trim();
+      if (!seconds || /[;{}"]/.test(seconds)) return 'Give the seconds between batches, such as 0.5.';
+      if (/^[\d.]+$/.test(seconds) && !(Number(seconds) > 0)) return 'A wait lasts more than 0 seconds: 0.016 is a tick.';
+      return null;
+    },
+  });
+  if (!answer) return;
+  if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
+  const code = answer.wait === 'none' ? null : edits.paceCode(answer.count.trim(), answer.wait === 'every' ? answer.seconds.trim() : null);
+  const text = edits.setPace(buffer.index, target, code);
+  if (text === null) { toast('Could not find where the pace goes. Write it in the code after the head, as in: foreach (Player player in AllPlayers()) 4 per tick', 8000); return; }
+  if (text !== buffer.text) await applyText(buffer, text);
+}
+
+/** "(Player player, Number amount) · 2 per tick": a work queue's values and pace, for the outline. */
+function workQueueOutlineSummary(buffer, item) {
+  return `(${parametersText(item.params)}) · ${item.pace?.r ? buffer.index.slice(item.pace.r) : '1 per tick'}`;
+}
+
+/** Why a work queue cannot be called `name`, or null. `ignore` is the work queue being renamed. */
+function workQueueNameProblem(buffer, name, ignore = null) {
+  if (!name) return 'Give the work queue a name.';
+  const problem = nameProblem(name);
+  if (problem) return problem;
+  if (name === ignore) return null;
+  const known = symbols();
+  if (known.workQueues.has(name)) return `There is already a work queue called ${name}. Pick another name.`;
+  if (known.saveCodes.has(name)) return `There is already a save code called ${name}. Pick another name.`;
+  if (known.sequences.has(name)) return `There is already a sequence called ${name}. Pick another name.`;
+  if (known.machines.has(name)) return `There is already a machine called ${name}. Pick another name.`;
+  if (known.events.has(name)) return `There is already an event called ${name}. Pick another name.`;
+  if (known.globals.has(name) || known.players.has(name) || known.teams.has(name)) return `There is already a variable called ${name}. Pick another name.`;
+  if (typeNames(buffer).has(name)) return `There is already a type called ${name}. Pick another name.`;
+  if (state.vocabulary.element(name)) return `The workshop already uses the name ${name}. Pick another name.`;
+  return null;
+}
+
+/** Why typed values cannot be a work queue's, or null: as a method's, but kept in arrays while they wait, so not ref or in. */
+function workQueueParametersProblem(code) {
+  const read = readParameters(code);
+  if (read.problem) return read.problem;
+  if (/(^|,)\s*(ref|in)\s/.test(read.code)) return 'A work queue keeps its values in arrays while they wait, so they cannot be ref or in.';
+  return null;
+}
+
+function renderWorkQueue(main, buffer, item, problems) {
+  const params = item.params || [];
+  const queueContext = context(buffer, localNames(item.body, params), { types: localTypes(item.body, params) });
+  const title = state.editing === 'workqueue-name'
+    ? inlineInput({ key: 'workqueue-name', value: item.name ?? '', label: 'Work queue name', onCommit: name => renameWorkQueue(buffer, item, name) })
+    : h('h1', { title: 'Click to rename', onclick: () => startEditing('workqueue-name') }, 'Work queue: ', item.name ?? '(no name)');
+  main.append(h('div', { class: 'rule-head' }, title,
+    span('badge', item.pace?.r ? buffer.index.slice(item.pace.r) : '1 per tick'),
+    h('span', { class: 'head-tools' },
+      item.nameR ? h('button', { type: 'button', onclick: () => showUses(buffer, item.nameR, item.name, item.name,
+        { heading: `Where ${item.name} is used`, empty: 'Nothing adds work to it yet' }) }, 'Where it is used') : null,
+      h('button', { type: 'button', class: 'danger', onclick: () => deleteWorkQueue(buffer, item) }, 'Delete work queue'))));
+  if (item.doc) main.append(h('p', { class: 'help-doc' }, item.doc));
+
+  // How fast: how many pieces of work go in a batch, and how long it waits between batches.
+  main.append(h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, 'PACE', h('button', { type: 'button', onclick: () => changePace(buffer, item, 'queue') }, 'Change')),
+    h('div', { class: 'settings-row' },
+      h('strong', null, paceDescription(buffer, item.pace)),
+      span('muted', (item.pace ? '' : 'None written, so 1 per tick. ')
+        + 'Its rule takes a batch of work, waits, then takes another, until none is left. Smaller batches or longer waits keep the server load down; bigger ones get through the work sooner.'))));
+
+  // The values Add gives each piece of work: its actions use them by name.
+  main.append(h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, `VALUES IT TAKES (${params.length})`,
+      h('button', { type: 'button', onclick: () => changeWorkQueueParameters(buffer, item) }, 'Change')),
+    params.length ? h('ul', { class: 'rows enum-rows' }, params.map((parameter, i) => {
+      const key = 'workqueue-param:' + i;
+      const nameCell = state.editing === key && parameter.nameR
+        ? inlineInput({ key, value: parameter.name, label: 'Value name',
+            onCommit: name => renameSymbol(buffer, parameter.nameR, parameter.name, name, `${item.name}'s ${parameter.name}`) })
+        : h('span', { class: 'w-var', ondblclick: () => parameter.nameR && startEditing(key) }, parameter.name);
+      return h('li', { class: 'row' },
+        span('number', String(i + 1)),
+        h('div', { class: 'enum-cells' },
+          h('span', { class: 'enum-name' }, nameCell, span('muted', ' ' + typeName(parameter.type))),
+          h('span', { class: 'muted' }, parameter.def ? `Can be left out when adding work: then it is ${parameter.def === 'default' ? 'its default' : parameter.def}.` : '')),
+        h('span', { class: 'tools' },
+          parameter.nameR ? h('button', { type: 'button', onclick: event => { event.stopPropagation(); startEditing(key); } }, 'Rename') : null));
+    })) : h('p', { class: 'empty-note' }, 'None: every piece of work is the same, and the work queue counts how many wait.')));
+
+  const rows = bodyRows(buffer, item.body, queueContext);
+  const assigned = assignProblems(problemsInside(problems, item.r), rows);
+  const outside = problemsInside(problems, item.r).filter(problem => ![...assigned.values()].some(list => list.includes(problem)));
+  if (outside.length) main.append(h('div', { class: 'page-problems' }, problemMessages(outside)));
+  revealRow(rows);
+  if (item.body) main.append(h('section', { class: 'card actions' },
+    h('div', { class: 'card-head' }, `ACTIONS (${actionCount(rows)})`),
+    rows.length ? h('ul', { class: 'rows' }, listedRows(buffer, item.body, rows, queueContext, assigned))
+      : h('p', { class: 'empty-note' }, 'No actions yet.'),
+    h('button', { type: 'button', class: 'add-row', onclick: () => addAction(buffer, item.body, rows, queueContext, { playerVariables: false, eventPlayer: false }) }, '+ Add action')));
+  main.append(h('p', { class: 'muted enum-note' },
+    'These actions run once for each piece of work, first added first, in a rule of the work queue\'s own: Wait pauses the '
+    + 'work queue, not the rule that added the work. Return ends one piece of work and goes on to the next. The rule is the '
+    + 'game\'s, so its actions can\'t use Event Player: give the player as a value.'));
+}
+
+async function renameWorkQueue(buffer, item, name) {
+  name = name.trim();
+  if (name === item.name) { render(); return; }
+  const problem = workQueueNameProblem(buffer, name, item.name);
+  if (problem) { toast(problem, 6000); render(); return; }
+  await renameSymbol(buffer, item.nameR, item.name, name, `work queue ${item.name}`);
+}
+
+/** Changes the values a work queue takes. Places that add work then need to give the new values: Problems lists them. */
+async function changeWorkQueueParameters(buffer, item) {
+  const current = item.paramsR ? buffer.index.slice(item.paramsR) : '';
+  const answer = await askFields({
+    title: `Values ${item.name} takes`,
+    message: 'Each is a type and a name, such as Player player, Number amount. Adding work gives them; its actions use them by name. '
+      + 'Changing them can break the places that add work or the actions that use them: those show in Problems until changed.',
+    okLabel: 'Change',
+    fields: [{ key: 'params', label: 'Values (empty for none)', value: current, placeholder: 'Player player, Number amount' }],
+    check: ({ params }) => workQueueParametersProblem(params),
+  });
+  if (!answer) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const fresh = outlineOf(buffer).workqueues.find(other => other.name === item.name);
+  if (!fresh?.nameR) { toast('Could not find the work queue. Change it in the code.'); return; }
+  const code = readParameters(answer.params).code;
+  const text = buffer.text;
+  let start, end;
+  if (fresh.paramsR) { start = buffer.index.start(fresh.paramsR); end = buffer.index.end(fresh.paramsR); }
+  else {
+    // No values yet: between its brackets.
+    const open = text.indexOf('(', buffer.index.end(fresh.nameR));
+    const close = open < 0 ? -1 : text.indexOf(')', open);
+    if (close < 0 || text.slice(open + 1, close).trim()) { toast('Could not find the brackets of the work queue. Change it in the code.'); return; }
+    start = open + 1; end = close;
+  }
+  if (text.slice(start, end) === code) return;
+  await applyText(buffer, edits.applyEdits(text, [[start, end, code]]));
+}
+
+async function deleteWorkQueue(buffer, item) {
+  const before = buffer.text;
+  const result = item.nameR ? await findUses(buffer, item.nameR, item.name) : { found: false, links: [] };
+  if (!(await confirmDelete(`Delete work queue ${item.name}?`, result, usesOnly(result)))) { render(); return; }
+  if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
+  await applyText(buffer, edits.deleteDeclaration(buffer.index, item));
+  const lists = outlineOf(buffer);
+  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'workqueues', 'shows', 'savecodes', 'tests', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
+  select({ list: first ?? 'rules', ordinal: 0 });
+  toast(`Deleted work queue ${item.name}. Undo brings it back.`);
+}
+
+async function addWorkQueue(buffer) {
+  const answer = await askFields({
+    title: 'New work queue',
+    message: 'A work queue is work any rule can add, done by a rule of its own a few at a time, first added first, so a burst of '
+      + 'work doesn\'t all happen in one server tick: rewards for every player when a round ends, or a wave of spawns.',
+    okLabel: 'Add work queue',
+    fields: [
+      { key: 'name', label: 'Name', placeholder: 'Reward' },
+      { key: 'params', label: 'Values each piece of work has (optional)', placeholder: 'Player player, Number amount' },
+      { key: 'count', label: 'Pieces of work in a batch, a tick apart', value: '1', placeholder: '1' },
+    ],
+    check: ({ name, params, count }) => workQueueNameProblem(buffer, name.trim()) ?? workQueueParametersProblem(params)
+      ?? (/^\d+$/.test(count.trim()) && Number(count.trim()) >= 1 ? null : 'Pieces of work in a batch is a whole number, 1 or more.'),
+  });
+  if (!answer) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const name = answer.name.trim();
+  const count = answer.count.trim();
+  const lists = outlineOf(buffer);
+  // After the file's last work queue, else its sequences, events or variables, so it reads before the rules that add work.
+  const after = placeAfter(lists.workqueues, lists.sequences, lists.events, lists.variables, lists.imports);
+  const pace = Number(count) === 1 ? '' : ' ' + edits.paceCode(count);
+  await applyText(buffer, edits.insertBlock(buffer.index, after?.r ?? null, `workqueue ${name}(${readParameters(answer.params).code})${pace}\n{\n}`));
+  const ordinal = outlineOf(buffer).workqueues.findIndex(item => item.name === name);
+  if (ordinal >= 0) select({ list: 'workqueues', ordinal });
+  toast(`Added work queue ${name}. Add its actions, then add work from a rule with "Add To ${name}".`, 8000);
+}
+
+// ~ Shows ~
+// A show is effects, icons and texts that are there while a condition holds, for the game or for each player:
+// "show ShieldRing for each player while (IsAlive(EventPlayer())) { CreateEffect(…); }" (Parse/Shows.cs). The compiler
+// keeps their ids, destroys them when the condition stops holding or a player leaves, and makes them again when it holds
+// again: nobody writes Last Created Entity or a destroy action. A show holds create actions only.
+
+/** The workshop's create actions, all a show can hold, by their workshop names. */
+const SHOW_CREATES = ['Create Effect', 'Create Beam Effect', 'Create Projectile Effect', 'Create Icon', 'Create HUD Text',
+  'Create In-World Text', 'Create Progress Bar HUD Text', 'Create Progress Bar In-World Text'];
+
+/** A show's condition as written, or null for always. */
+function showCondition(buffer, item) {
+  return item.cond?.r && item.cond.k !== 'missing' ? buffer.index.slice(item.cond.r) : null;
+}
+
+/** "each player · while IsAlive(EventPlayer())", "the game · always": whom a show is for and while what, for the outline. */
+function showOutlineSummary(buffer, item) {
+  const condition = showCondition(buffer, item);
+  const shown = condition && condition.length > 60 ? condition.slice(0, 57) + '…' : condition;
+  return `${item.forEach ? 'each player' : 'the game'} · ${condition ? 'while ' + shown : 'always'}`;
+}
+
+/** When what a show makes is there, in words (as the compiler's hover says it). */
+function showLifetime(item) {
+  if (!item.forEach) return item.whileR
+    ? 'Made when the condition holds, destroyed when it stops holding, and made again when it holds again.'
+    : 'Made once, when the game starts, and there for the whole game.';
+  return item.whileR
+    ? 'Made for each player while the condition holds for them, players who join later too: destroyed when it stops holding or they leave, and made again when it holds again.'
+    : 'Made for each player when they join, players who join later too, and destroyed when they leave.';
+}
+
+/** Why a show cannot be called `name`, or null. `ignore` is the show being renamed; ns the namespace it is in. */
+function showNameProblem(name, ignore = null, ns = null) {
+  if (!name) return 'Give the show a name.';
+  const problem = nameProblem(name);
+  if (problem) return problem;
+  if (name === ignore) return null;
+  if (symbols().shows.has(ns ? `${ns}.${name}` : name)) return `There is already a show called ${name}. Pick another name.`;
+  return null;
+}
+
+function renderShow(main, buffer, item, problems) {
+  const forEachPlayer = !!item.forEach;
+  const showContext = context(buffer, localNames(item.body), { types: localTypes(item.body) });
+  const title = state.editing === 'show-name'
+    ? inlineInput({ key: 'show-name', value: item.name ?? '', label: 'Show name', onCommit: name => renameShow(buffer, item, name) })
+    : h('h1', { title: 'Click to rename', onclick: () => startEditing('show-name') }, 'Show: ', item.name ?? '(no name)');
+  main.append(h('div', { class: 'rule-head' }, title,
+    span('badge', forEachPlayer ? 'for each player' : 'for the game'),
+    h('span', { class: 'head-tools' },
+      h('button', { type: 'button', class: 'danger', onclick: () => deleteShow(buffer, item) }, 'Delete show'))));
+  if (item.doc) main.append(h('p', { class: 'help-doc' }, item.doc));
+
+  // The condition's row, and the actions' rows: a problem goes on the row it is in, the rest on the page.
+  const conditionRow = item.whileR ? { range: item.cond?.r ?? item.whileR, key: 'show-cond-row' } : null;
+  const rows = bodyRows(buffer, item.body, showContext);
+  const inside = problemsInside(problems, item.r);
+  const assigned = assignProblems(inside, [...(conditionRow ? [conditionRow] : []), ...rows]);
+  const outside = inside.filter(problem => ![...assigned.values()].some(list => list.includes(problem)));
+  if (outside.length) main.append(h('div', { class: 'page-problems' }, problemMessages(outside)));
+  revealRow(rows);
+
+  // One for each player, or one for the game.
+  main.append(h('section', { class: 'card' }, h('div', { class: 'card-head' }, 'SHOWN FOR'),
+    h('div', { class: 'settings-row' },
+      h('label', null, 'Shown for', h('select', { 'aria-label': 'Shown for', onchange: event => setShowForEach(buffer, item, event.target.value === 'player') },
+        h('option', { value: 'player', selected: forEachPlayer }, 'Each player'),
+        h('option', { value: 'game', selected: !forEachPlayer }, 'The whole game'))),
+      span('muted', forEachPlayer
+        ? 'Each player has their own, made when they join: Event Player is that player, in the condition and in what it makes.'
+        : 'One for the whole game. Neither the condition nor what it makes can use Event Player.'))));
+
+  // While what: one condition, or none for always.
+  const conditionProblems = conditionRow ? assigned.get(conditionRow) : null;
+  const editingCondition = state.editing === 'show-cond' && item.cond?.r;
+  main.append(h('section', { class: 'card conditions' },
+    h('div', { class: 'card-head' }, 'WHILE'),
+    item.whileR ? h('ul', { class: 'rows' }, h('li', {
+      class: ['row', state.activeRow === 'show-cond-row' && 'active', conditionProblems && 'has-error'].filter(Boolean).join(' '),
+      onclick: () => activate('show-cond-row', item.cond, showContext),
+    },
+    span('number', '1'),
+    h('div', { class: 'words-wrap' },
+      editingCondition ? inlineEditor(buffer, item.cond.r)
+        : h('span', { class: 'words', ondblclick: () => item.cond?.r && startEditing('show-cond') }, item.cond ? conditionWords(item.cond, showContext) : '?'),
+      problemMessages(conditionProblems)),
+    editingCondition ? null : h('span', { class: 'tools' },
+      item.cond?.r ? h('button', { type: 'button', onclick: event => { event.stopPropagation(); startEditing('show-cond'); } }, 'Edit') : null,
+      h('button', { type: 'button', title: 'Show it always', onclick: event => { event.stopPropagation(); setShowCondition(buffer, item, null); } }, 'Remove'))))
+      : h('p', { class: 'empty-note' }, 'Always: no condition.'),
+    item.whileR ? null : h('button', { type: 'button', class: 'add-row', onclick: () => addShowCondition(buffer, item, showContext) }, '+ Add condition')));
+
+  // What it makes: create actions only.
+  main.append(h('section', { class: 'card actions' },
+    h('div', { class: 'card-head' }, `WHAT IT SHOWS (${actionCount(rows)})`),
+    rows.length ? h('ul', { class: 'rows' }, listedRows(buffer, item.body, rows, showContext, assigned))
+      : h('p', { class: 'empty-note' }, 'Nothing yet: add an effect, an icon or a text.'),
+    h('button', { type: 'button', class: 'add-row', onclick: () => addShowCreate(buffer, item, rows, showContext) }, '+ Add what it shows')));
+  main.append(h('p', { class: 'muted enum-note show-note' }, showLifetime(item),
+    ' The compiler keeps what each create action makes and destroys it itself: no Last Created Entity, destroy action or rule to write. '
+    + 'A show holds create actions only.',
+    span('workshop-name', ` In the workshop: the rule Show: ${item.name ?? '?'}.`)));
+}
+
+/** Picks a show's condition: the condition picker, for the game's or each player's. */
+function addShowCondition(buffer, item, showContext) {
+  openPicker({
+    mode: 'condition', vocabulary: state.vocabulary, title: 'Show it while',
+    groups: conditionGroups(showContext, !!item.forEach),
+    onPick: ({ code }) => setShowCondition(buffer, item, code),
+  });
+}
+
+/** Picks a create action for a show. The game's has no Event Player, so its positions start at Vector(0, 0, 0). */
+function addShowCreate(buffer, item, rows, showContext) {
+  const active = rows.find(row => row.key === state.activeRow && row.statement && row.parentBody);
+  openPicker({
+    mode: 'action', vocabulary: state.vocabulary, title: 'Add what it shows', listTitle: 'Create actions', only: SHOW_CREATES,
+    parameterCode: item.forEach ? null : parameter => (parameter.def === 'Event Player' ? 'Vector(0, 0, 0)' : null),
+    onPick: ({ code }) => {
+      const result = edits.insertStatement(buffer.index, item.body, active?.statement ?? null, code);
+      applyText(buffer, result.text, { selectAt: result.at });
+    },
+  });
+}
+
+async function setShowCondition(buffer, item, code) {
+  const text = edits.setShowCondition(buffer.index, item, code);
+  if (text === null) { toast('Could not find where the condition goes. Write it in the code after the name, as in: show ShieldRing while (IsAlive(EventPlayer()))', 8000); return; }
+  if (text !== buffer.text) await applyText(buffer, text);
+}
+
+async function setShowForEach(buffer, item, forEach) {
+  const text = edits.setShowForEach(buffer.index, item, forEach);
+  if (text === null) { toast('Could not find the show\'s name. Change it in the code.', 6000); return; }
+  if (text === buffer.text) return;
+  await applyText(buffer, text);
+  toast(forEach ? `${item.name} is shown for each player now: Event Player is that player.`
+    : `${item.name} is shown for the whole game now. Anything in it that uses Event Player shows in Problems until changed.`, 6000);
+}
+
+/** Renames a show: nothing refers to one by its name, so only its name changes. */
+async function renameShow(buffer, item, name) {
+  name = name.trim();
+  stopEditing();
+  if (name === item.name || !item.nameR) { render(); return; }
+  const problem = showNameProblem(name, item.name, item.ns ?? null);
+  if (problem) { toast(problem, 6000); render(); return; }
+  await applyText(buffer, edits.replaceRange(buffer.index, item.nameR, name));
+}
+
+async function deleteShow(buffer, item) {
+  const before = buffer.text;
+  const answer = await ask({
+    title: `Delete show ${item.name}?`,
+    message: 'What it shows is then no longer made. Nothing refers to a show by its name, so nothing else breaks.',
+    buttons: [{ label: 'Cancel', value: 'cancel', autofocus: true }, { label: 'Delete', value: 'delete', class: 'danger' }] });
+  if (answer !== 'delete') { render(); return; }
+  if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
+  await applyText(buffer, edits.deleteDeclaration(buffer.index, item));
+  const lists = outlineOf(buffer);
+  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'workqueues', 'shows', 'savecodes', 'tests', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
+  select({ list: first ?? 'rules', ordinal: 0 });
+  toast(`Deleted show ${item.name}. Undo brings it back.`);
+}
+
+async function addShow(buffer) {
+  const answer = await askFields({
+    title: 'New show',
+    message: 'A show is effects, icons and texts that are there while a condition holds: a ring around each player while '
+      + 'they have shields, a HUD text while a round runs. The compiler makes them, destroys them when the condition stops '
+      + 'holding or a player leaves, and makes them again when it holds again.',
+    okLabel: 'Add show',
+    fields: [
+      { key: 'name', label: 'Name', placeholder: 'ShieldRing' },
+      { key: 'for', label: 'Shown for', value: 'player', choices: [['player', 'Each player'], ['game', 'The whole game']] },
+      { key: 'condition', label: 'While (optional: empty for always)', placeholder: 'IsAlive(EventPlayer())' },
+    ],
+    check: ({ name, condition }) => showNameProblem(name.trim())
+      ?? (/[;{}]/.test(condition) ? 'The condition is one value, such as IsAlive(EventPlayer()): no ; { or }.' : null),
+  });
+  if (!answer) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const name = answer.name.trim();
+  const condition = answer.condition.trim();
+  const lists = outlineOf(buffer);
+  // After the file's last show, else its work queues, sequences, events or variables.
+  const after = placeAfter(lists.shows, lists.workqueues, lists.sequences, lists.events, lists.variables, lists.imports);
+  const head = `show ${name}${answer.for === 'player' ? ' for each player' : ''}${condition ? ` while (${condition})` : ''}`;
+  await applyText(buffer, edits.insertBlock(buffer.index, after?.r ?? null, `${head}\n{\n}`));
+  const ordinal = outlineOf(buffer).shows.findIndex(item => item.name === name);
+  if (ordinal >= 0) select({ list: 'shows', ordinal });
+  toast(`Added show ${name}. Add what it shows: an effect, an icon or a text.`, 8000);
+}
+
+// ~ Save codes ~
+// A save code keeps variables between games in a code players copy down: "playervar savecode Progress { level(1, 50);
+// beatBoss; quests[24]; }" (Parse/SaveCodes). Progress.Code(EventPlayer()) makes a player's code, Progress.AskForCode(
+// EventPlayer()) puts a keypad in front of them to type it in the next game, and Progress.Load checks a code and sets the
+// variables. The variables' order and ranges make the code: codes made before still load when variables are added at the
+// end, not when any of that changes, or the save code's name (the code's check uses it).
+
+/** The compile's facts about a save code ({ fields, mostLength, lowest, highest, coded, loaded, asked, own, shared,
+ * keypad }), or null before it compiles. */
+function saveCodeFacts(item) {
+  return state.compile?.saveCodes?.[wholeItemName(item)] ?? null;
+}
+
+/** What a save code keeps of a variable of a type: true or false, whole numbers or one of the project's enums, alone or
+ * an array of them ({ kind: 'boolean' | 'number' | 'enum', array }). Null for any other type. */
+function saveCodeKeeps(type, known) {
+  if (!type) return null;
+  const array = /\[\]$/.test(type);
+  const base = baseType(array ? type.slice(0, -2).trim() : type, known.notKinds);
+  const kind = base === 'Boolean' ? 'boolean' : base === 'Number' ? 'number' : known.enums.has(base) ? 'enum' : null;
+  return kind ? { kind, array } : null;
+}
+
+/**
+ * The variables a save code can keep and doesn't yet, by name: the project's playervars for a player's save code, its
+ * globalvars for the game's (those its name alone finds from the save code's namespace), of the types it keeps, not
+ * compressed. [{ name, type, keeps, packed }].
+ */
+function saveCodeCandidates(item) {
+  const known = symbols();
+  const taken = new Set((item.entries || []).map(entry => entry.name));
+  const candidates = [];
+  for (const [whole, type] of item.playervar ? known.playerTypes : known.globalTypes) {
+    const at = item.playervar ? -1 : whole.lastIndexOf('.');
+    if (at > 0 && whole.slice(0, at) !== (item.ns ?? null)) continue;
+    const name = whole.slice(at + 1);
+    const keeps = saveCodeKeeps(type, known);
+    if (!keeps || taken.has(name) || known.compressedArrays?.has(whole)) continue;
+    const packed = (item.playervar ? known.packedPlayers : known.packedGlobals)?.get(whole);
+    candidates.push({ name, type, keeps, packed: packed && typeof packed.min === 'number' && typeof packed.max === 'number' ? packed : null });
+  }
+  return candidates.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** A candidate as its choice reads: "level (Number)". */
+function saveCodeCandidateLabel(candidate) {
+  return `${candidate.name} (${typeName(candidate.type)})`;
+}
+
+/** The fields that ask which variable a save code keeps and how much of it: an array's count, a Number's lowest and
+ * highest values (a @Packed one's range to start with). */
+function saveCodeEntryFields(candidates) {
+  const chosen = candidates[0];
+  return [
+    { key: 'variable', label: 'Variable', value: chosen?.name ?? '', choices: candidates.map(candidate => [candidate.name, saveCodeCandidateLabel(candidate)]) },
+    { key: 'count', label: 'How many of its values the code keeps', value: '', placeholder: '10', hidden: !chosen?.keeps.array },
+    { key: 'min', label: 'Lowest value', value: String(chosen?.packed?.min ?? 0), placeholder: '0', hidden: chosen?.keeps.kind !== 'number' },
+    { key: 'max', label: 'Highest value', value: String(chosen?.packed?.max ?? 100), placeholder: '100', hidden: chosen?.keeps.kind !== 'number' },
+  ];
+}
+
+/** Shows the fields the chosen variable needs: a count for an array, a range for Numbers. */
+function saveCodeEntryInput(candidates, key, inputs) {
+  const chosen = candidates.find(candidate => candidate.name === inputs.variable.value);
+  inputs.count.closest('label').hidden = !chosen?.keeps.array;
+  inputs.min.closest('label').hidden = inputs.max.closest('label').hidden = chosen?.keeps.kind !== 'number';
+  if (key === 'variable' && chosen?.packed) { inputs.min.value = String(chosen.packed.min); inputs.max.value = String(chosen.packed.max); }
+}
+
+/** Why the answers can't make an entry, or null. */
+function saveCodeEntryProblem(candidates, { variable, count, min, max }) {
+  const chosen = candidates.find(candidate => candidate.name === variable);
+  if (!chosen) return 'Pick a variable.';
+  if (chosen.keeps.array) {
+    count = count.trim();
+    if (!/^\d+$/.test(count) || Number(count) < 1 || Number(count) > 1000) return 'How many of its values the code keeps is a whole number from 1 to 1000.';
+  }
+  if (chosen.keeps.kind === 'number') return saveCodeRangeProblem(min, max);
+  return null;
+}
+
+/** Why a lowest and highest value can't be a Number's range in a save code, or null. */
+function saveCodeRangeProblem(min, max) {
+  min = min.trim(); max = max.trim();
+  if (!/^-?\d+$/.test(min) || !/^-?\d+$/.test(max)) return 'The lowest and highest values are whole numbers, such as 0 and 100.';
+  if (Number(max) <= Number(min)) return 'The highest value must be above the lowest.';
+  if (Number(max) - Number(min) + 1 > 16777216 || Math.abs(Number(min)) > 16777216 || Math.abs(Number(max)) > 16777216)
+    return 'A workshop number holds whole numbers exactly up to 16,777,216: keep the values, and how many lie between them, within that.';
+  return null;
+}
+
+/** The entry's code from the answers: "level(1, 50);". */
+function saveCodeEntryFrom(candidates, answer) {
+  const chosen = candidates.find(candidate => candidate.name === answer.variable);
+  const number = chosen.keeps.kind === 'number';
+  return edits.saveCodeEntry(chosen.name, chosen.keeps.array ? answer.count.trim() : null, number ? answer.min.trim() : null, number ? answer.max.trim() : null);
+}
+
+/** "each player · 3 variables · up to 15 characters": a save code, for the outline. */
+function saveCodeOutlineSummary(item) {
+  const facts = saveCodeFacts(item);
+  const count = (item.entries || []).length;
+  return `${item.playervar ? 'each player' : 'the game'} · ${count} variable${count === 1 ? '' : 's'}${facts?.mostLength ? ` · up to ${facts.mostLength} characters` : ''}`;
+}
+
+/** What a save code keeps of a variable, in words: "1 to 50", "true or false", "a Weapon", "24 values, each true or false". */
+function saveCodeFieldWords(field) {
+  const show = number => number.toLocaleString('en-US');
+  const each = field.kind === 'Boolean' ? 'true or false' : field.kind === 'Enum' ? article(field.enum ?? 'enum') : `${show(field.min)} to ${show(field.max)}`;
+  return field.length ? `${field.length} values, each ${each}` : each;
+}
+
+/** About how many characters of a code a variable takes: a character holds one of 20. */
+function saveCodeCharacters(bits) {
+  const characters = Math.round(bits / Math.log2(20) * 10) / 10;
+  return `about ${characters} character${characters === 1 ? '' : 's'}`;
+}
+
+/** Why a save code cannot be called `name`, or null. `ignore` is the save code being renamed. */
+function saveCodeNameProblem(buffer, name, ignore = null) {
+  if (!name) return 'Give the save code a name.';
+  const problem = nameProblem(name);
+  if (problem) return problem;
+  if (name === ignore) return null;
+  const known = symbols();
+  if (known.saveCodes.has(name)) return `There is already a save code called ${name}. Pick another name.`;
+  if (known.workQueues.has(name)) return `There is already a work queue called ${name}. Pick another name.`;
+  if (known.sequences.has(name)) return `There is already a sequence called ${name}. Pick another name.`;
+  if (known.machines.has(name)) return `There is already a machine called ${name}. Pick another name.`;
+  if (known.events.has(name)) return `There is already an event called ${name}. Pick another name.`;
+  if (known.globals.has(name) || known.players.has(name) || known.teams.has(name)) return `There is already a variable called ${name}. Pick another name.`;
+  if (typeNames(buffer).has(name)) return `There is already a type called ${name}. Pick another name.`;
+  if (state.vocabulary.element(name)) return `The workshop already uses the name ${name}. Pick another name.`;
+  return null;
+}
+
+function renderSaveCode(main, buffer, item, problems) {
+  const facts = saveCodeFacts(item);
+  const entries = item.entries || [];
+  const title = state.editing === 'savecode-name'
+    ? inlineInput({ key: 'savecode-name', value: item.name ?? '', label: 'Save code name', onCommit: name => renameSaveCode(buffer, item, name) })
+    : h('h1', { title: 'Click to rename', onclick: () => startEditing('savecode-name') }, 'Save code: ', item.name ?? '(no name)');
+  main.append(h('div', { class: 'rule-head' }, title,
+    span('badge', item.playervar ? 'each player' : 'the game'),
+    h('span', { class: 'head-tools' },
+      item.nameR ? h('button', { type: 'button', onclick: () => showUses(buffer, item.nameR, item.name, item.name,
+        { heading: `Where ${item.name} is used`, empty: 'Nothing makes or asks for its codes yet' }) }, 'Where it is used') : null,
+      h('button', { type: 'button', class: 'danger', onclick: () => deleteSaveCode(buffer, item) }, 'Delete save code'))));
+  if (item.doc) main.append(h('p', { class: 'help-doc' }, item.doc));
+
+  // Problems of the save code itself (its name); those of an entry show on its row.
+  const own = problemsInside(problems, item.r).filter(problem => !entries.some(entry => entry.r && problemsInside([problem], entry.r).length));
+  if (own.length) main.append(h('div', { class: 'page-problems' }, problemMessages(own)));
+
+  // The variables it keeps, in the code's order.
+  const tool = (label, action, extra = {}) => h('button', { type: 'button', ...extra,
+    onclick: event => { event.stopPropagation(); action(); } }, label);
+  const slice = node => (node?.r && node.k !== 'missing' ? buffer.index.slice(node.r) : null);
+  main.append(h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, `KEEPS (${entries.length})`),
+    entries.length ? h('ul', { class: 'rows enum-rows' }, entries.map((entry, i) => {
+      const key = 'savecode-entry:' + i;
+      const field = facts?.fields?.find(candidate => candidate.name === entry.name);
+      const rowProblems = entry.r ? problemsInside(problems, entry.r) : [];
+      const count = slice(entry.count), min = slice(entry.min), max = slice(entry.max);
+      // As the compile read it, else as written.
+      const keeps = field ? saveCodeFieldWords(field)
+        : [count ? `${count} values` : null, min !== null ? `${min} to ${max ?? '?'}` : null].filter(Boolean).join(', ');
+      return h('li', {
+        class: ['row', state.activeRow === key && 'active', rowProblems.length && 'has-error'].filter(Boolean).join(' '),
+        onclick: () => activate(key, null),
+      },
+      span('number', String(i + 1)),
+      h('div', { class: 'enum-cells' },
+        h('span', { class: 'enum-name' }, h('span', { class: 'w-var' }, entry.name ?? '?'), count ? span('muted', `[${count}]`) : null),
+        h('span', { class: 'enum-value' }, span('w-value', keeps), field ? span('muted', ' · ' + saveCodeCharacters(field.bits)) : null),
+        rowProblems.length ? problemMessages(rowProblems) : null),
+      h('span', { class: 'tools' },
+        count !== null || min !== null || field?.kind === 'Number' ? tool('Change', () => changeSaveCodeEntry(buffer, item, i)) : null,
+        entry.nameR ? tool('Uses', () => showUses(buffer, entry.nameR, entry.name, entry.name)) : null,
+        tool('Take out', () => removeSaveCodeEntry(buffer, item, i), { class: 'danger' })));
+    })) : h('p', { class: 'empty-note' }, 'Nothing yet: add the variables its codes keep.'),
+    h('button', { type: 'button', class: 'add-row', onclick: () => addSaveCodeEntry(buffer, item) }, '+ Add variable')));
+  main.append(h('p', { class: 'muted enum-note' },
+    'Add variables at the end: codes made before still load, with the new ones at their lowest. Changing a range or the '
+    + 'order, taking a variable out, or renaming the save code makes codes made before load wrong values, or not at all.'));
+
+  // How long its codes are.
+  if (facts?.mostLength) main.append(h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, 'CODES'),
+    h('div', { class: 'settings-row' },
+      h('strong', null, `2 to ${facts.mostLength} characters`),
+      span('muted', `With every value at its lowest the code is ${facts.lowest}, and with every value at its highest ${facts.highest}. `
+        + 'Codes use 20 letters and digits that don\'t look alike (no vowels), a dash after every 4. Two of the characters '
+        + 'check the rest: a code with a wrong character, or two side by side swapped, never loads.')),
+    facts.mostLength > 40 ? h('p', { class: 'message warning' }, 'Long to type on the keypad: smaller ranges, or fewer values, make codes shorter.') : null));
+
+  // What the game does with it, and what that costs.
+  if (facts) {
+    const whose = item.playervar ? 'EventPlayer()' : '';
+    const elements = number => `${number} element${number === 1 ? '' : 's'}`;
+    main.append(h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, 'IN THE GAME'),
+      h('div', { class: 'settings-row' },
+        h('strong', null, facts.coded ? 'Shows codes' : 'Shows no codes yet'),
+        span('muted', facts.coded ? `A rule makes codes (${item.name}.Code(${whose})).`
+          : `In a rule at the end of a game, + Add action → "Show ${item.name} code" shows ${item.playervar ? 'each player their' : 'the'} code to copy down.`)),
+      h('div', { class: 'settings-row' },
+        h('strong', null, facts.asked ? 'Asks for codes' : 'Asks for no codes yet'),
+        span('muted', facts.asked ? `A rule puts the keypad in front of a player (${item.name}.AskForCode). They aim at a key and press Interact; DONE loads the code.`
+          : `In a rule when a player joins, + Add action → "Ask for ${item.name} code" lets them type ${item.playervar ? 'theirs' : 'it'} on a keypad.`)),
+      h('div', { class: 'settings-row' },
+        h('strong', null, 'Costs'),
+        span('muted', facts.coded || facts.loaded || facts.asked
+          ? `Its own two subroutines: ${elements(facts.own)}. Shared by every save code: ${elements(facts.shared)}.`
+            + (facts.asked ? ` The keypad, shared too: ${elements(facts.keypad)}.` : '')
+          : 'Nothing until the game makes, loads or asks for its codes.'))));
+  }
+}
+
+async function renameSaveCode(buffer, item, name) {
+  name = name.trim();
+  if (name === item.name) { render(); return; }
+  const problem = saveCodeNameProblem(buffer, name, item.name);
+  if (problem) { toast(problem, 6000); render(); return; }
+  const answer = await ask({
+    title: `Rename ${item.name} to ${name}?`,
+    message: 'Its name goes into its codes\' check, so codes made before the rename don\'t load after it. Rename it before players have codes.',
+    buttons: [{ label: 'Cancel', value: 'cancel', autofocus: true }, { label: 'Rename', value: 'rename' }],
+  });
+  if (answer !== 'rename') { render(); return; }
+  await renameSymbol(buffer, item.nameR, item.name, name, `save code ${item.name}`);
+}
+
+async function deleteSaveCode(buffer, item) {
+  const before = buffer.text;
+  const result = item.nameR ? await findUses(buffer, item.nameR, item.name) : { found: false, links: [] };
+  if (!(await confirmDelete(`Delete save code ${item.name}?`, result, usesOnly(result), 'The variables it keeps stay.'))) { render(); return; }
+  if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
+  await applyText(buffer, edits.deleteDeclaration(buffer.index, item));
+  const lists = outlineOf(buffer);
+  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'workqueues', 'shows', 'savecodes', 'tests', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
+  select({ list: first ?? 'rules', ordinal: 0 });
+  toast(`Deleted save code ${item.name}. Undo brings it back.`);
+}
+
+/** The save code as the file has it now, after a dialog: null when it is gone or the file is still being read. */
+function freshSaveCode(buffer, item) {
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return null; }
+  const fresh = outlineOf(buffer).savecodes.find(other => other.name === item.name && other.ns === item.ns);
+  if (!fresh) toast('Could not find the save code. Change it in the code.');
+  return fresh ?? null;
+}
+
+async function addSaveCodeEntry(buffer, item) {
+  const candidates = saveCodeCandidates(item);
+  if (!candidates.length) {
+    toast(`There are no more ${item.playervar ? 'playervars' : 'globalvars'} it can keep: Booleans, Numbers and the project's enums, or arrays of them. Add one first.`, 8000);
+    return;
+  }
+  const answer = await askFields({
+    title: `Keep a variable in ${item.name}`,
+    message: 'It goes at the end, so codes made before still load, with it at its lowest. Each value makes codes longer: a Number by how many values its range has, an array by its count.',
+    okLabel: 'Add',
+    fields: saveCodeEntryFields(candidates),
+    onInput: (key, inputs) => saveCodeEntryInput(candidates, key, inputs),
+    check: answer => saveCodeEntryProblem(candidates, answer),
+  });
+  if (!answer) return;
+  const fresh = freshSaveCode(buffer, item);
+  if (!fresh) return;
+  const text = edits.saveCodeAddEntry(buffer.index, fresh, saveCodeEntryFrom(candidates, answer));
+  if (text === null) { toast('Could not find the braces of the save code. Add it in the code.'); return; }
+  await applyText(buffer, text);
+}
+
+/** Changes how much of a variable the code keeps: an array's count, a Number's range. */
+async function changeSaveCodeEntry(buffer, item, i) {
+  const entry = item.entries[i];
+  const slice = node => (node?.r && node.k !== 'missing' ? buffer.index.slice(node.r) : '');
+  const field = saveCodeFacts(item)?.fields?.find(candidate => candidate.name === entry.name);
+  const array = !!entry.count || field?.length != null;
+  const number = !!entry.min || field?.kind === 'Number';
+  const answer = await askFields({
+    title: `How much of ${entry.name} ${item.name} keeps`,
+    message: 'Codes made before this change can load wrong values, or not at all: change it before players have codes.',
+    okLabel: 'Change',
+    fields: [
+      { key: 'count', label: 'How many of its values the code keeps', value: slice(entry.count) || String(field?.length ?? ''), placeholder: '10', hidden: !array },
+      { key: 'min', label: 'Lowest value', value: slice(entry.min) || String(field?.min ?? 0), placeholder: '0', hidden: !number },
+      { key: 'max', label: 'Highest value', value: slice(entry.max) || String(field?.max ?? 100), placeholder: '100', hidden: !number },
+    ],
+    check: ({ count, min, max }) => (array && !(/^\d+$/.test(count.trim()) && Number(count) >= 1 && Number(count) <= 1000)
+      ? 'How many of its values the code keeps is a whole number from 1 to 1000.' : number ? saveCodeRangeProblem(min, max) : null),
+  });
+  if (!answer) return;
+  const fresh = freshSaveCode(buffer, item);
+  const freshEntry = fresh?.entries?.[i];
+  if (!freshEntry?.r || freshEntry.name !== entry.name) { if (fresh) toast('Could not find the variable in the save code. Change it in the code.'); return; }
+  const code = edits.saveCodeEntry(entry.name, array ? answer.count.trim() : null, number ? answer.min.trim() : null, number ? answer.max.trim() : null);
+  if (buffer.index.slice(freshEntry.r) === code) return;
+  await applyText(buffer, edits.replaceRange(buffer.index, freshEntry.r, code));
+}
+
+async function removeSaveCodeEntry(buffer, item, i) {
+  const entry = item.entries[i];
+  const answer = await ask({
+    title: `Take ${entry.name} out of ${item.name}?`,
+    message: 'The variable stays; codes stop keeping it. Codes made before can load wrong values, or not at all: take variables out before players have codes.',
+    buttons: [{ label: 'Cancel', value: 'cancel', autofocus: true }, { label: 'Take out', value: 'remove', class: 'danger' }],
+  });
+  if (answer !== 'remove') { render(); return; }
+  const fresh = freshSaveCode(buffer, item);
+  const freshEntry = fresh?.entries?.[i];
+  if (!freshEntry?.r || freshEntry.name !== entry.name) { if (fresh) toast('Could not find the variable in the save code. Change it in the code.'); return; }
+  state.activeRow = null;
+  await applyText(buffer, edits.applyEdits(buffer.text, [edits.structFieldRemoval(buffer.index, freshEntry)]));
+  toast(`Took ${entry.name} out of ${item.name}. Undo puts it back.`);
+}
+
+async function addSaveCode(buffer) {
+  const candidates = {
+    player: saveCodeCandidates({ playervar: true, entries: [], ns: null }),
+    game: saveCodeCandidates({ playervar: false, entries: [], ns: null }),
+  };
+  if (!candidates.player.length && !candidates.game.length) {
+    await ask({
+      title: 'New save code',
+      message: 'A save code keeps variables between games: add the variables first, at the top of a file. It keeps Booleans, '
+        + 'Numbers and the project\'s enums, and arrays of them: playervar Number level; for each player, globalvar for the game.',
+      buttons: [{ label: 'OK', value: 'ok', autofocus: true }],
+    });
+    return;
+  }
+  const whose = candidates.player.length ? 'player' : 'game';
+  const answer = await askFields({
+    title: 'New save code',
+    message: 'A save code keeps variables between games in a code players copy down: at the end of a game they see their code, '
+      + 'and in the next one they type it on a keypad to get their progress back. Add more variables on its page.',
+    okLabel: 'Add save code',
+    fields: [
+      { key: 'name', label: 'Name', placeholder: 'Progress' },
+      { key: 'whose', label: 'Keeps', value: whose, choices: [['player', 'Each player\'s variables (playervar)'], ['game', 'The game\'s variables (globalvar)']] },
+      ...saveCodeEntryFields(candidates[whose]).map(field => field.key === 'variable' ? { ...field, label: 'First variable it keeps' } : field),
+    ],
+    onInput: (key, inputs) => {
+      const list = candidates[inputs.whose.value];
+      if (key === 'whose') {
+        inputs.variable.replaceChildren(...list.map(candidate => h('option', { value: candidate.name }, saveCodeCandidateLabel(candidate))));
+        saveCodeEntryInput(list, 'variable', inputs);
+      } else saveCodeEntryInput(list, key, inputs);
+    },
+    check: answer => saveCodeNameProblem(buffer, answer.name.trim())
+      ?? (candidates[answer.whose].length ? saveCodeEntryProblem(candidates[answer.whose], answer)
+        : `There are no ${answer.whose === 'player' ? 'playervars' : 'globalvars'} it can keep: Booleans, Numbers and the project's enums, or arrays of them.`),
+  });
+  if (!answer) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const name = answer.name.trim();
+  const lists = outlineOf(buffer);
+  // After the file's last save code, else its variables, so it reads after what it keeps.
+  const after = placeAfter(lists.savecodes, lists.variables, lists.imports);
+  const code = edits.newSaveCode(buffer.index.eol, name, answer.whose === 'player', saveCodeEntryFrom(candidates[answer.whose], answer));
+  await applyText(buffer, edits.insertBlock(buffer.index, after?.r ?? null, code));
+  const ordinal = outlineOf(buffer).savecodes.findIndex(item => item.name === name);
+  if (ordinal >= 0) select({ list: 'savecodes', ordinal });
+  toast(`Added save code ${name}. Show its code at the end of a game with "Show ${name} code", and ask for it with "Ask for ${name} code".`, 9000);
+}
+
+// ~ Tests ~
+// A test is actions that check the project's code: test "Double works" { assert(Double(4) == 8); } (Parse/Tests.cs).
+// Each time the project compiles without errors, the compiler runs every test in the fork's emulator with the project's
+// rules, from the first tick until its actions end. A check (assert) that fails is an error on its row, with the values
+// it had. Tests are never part of the workshop code.
+
+/** A test's players at most: the workshop's. */
+const TEST_MAX_PLAYERS = 12;
+
+/** How a test went, in a few words, by the compile's status. */
+const TEST_STATUS = { passed: 'Passed', failed: 'Failed', didNotFinish: 'Didn\'t finish', couldNotRun: 'Couldn\'t run', notRun: 'Not run' };
+
+const TESTS_HELP = [
+  'A test checks the project\'s code: test "Double works" { assert(Double(4) == 8); }. Its actions use the project\'s variables, functions and subroutines, and Check (assert) says what should be true at that point.',
+  'Each time the project compiles without errors, the compiler runs every test in the fork\'s emulator: a game of its own for each test, with the project\'s rules and the players it asks for, from the first tick until its actions end. Wait lets the project\'s rules run meanwhile.',
+  'A check that fails is an error on its row, with the values of a comparison\'s sides: Double(4) == 8 is false (Double(4) is 7). A test still running after 300 seconds of game time, or a loop that never waits, is an error too.',
+  'Tests check the game\'s checks too (assert outside a test), in every build: one that isn\'t true fails the test that ran it, with the error on its own row, and the game goes on to the end of that tick.',
+  'The emulator has no game world: actions that only act on it (Teleport, Set Status, Play Effect…) are left out, and a rule that reads something it can\'t work out (where a player is, Server Load) stops there. Both are said in the test\'s notes, not as problems. A test whose own actions can\'t run is a warning.',
+  'Tests are never part of the workshop code: neither the tests nor what only they use is compiled into it. Running them compiles the project a second time with the tests in it: the Tests line under Compile says how long that took.',
+];
+
+/** A test's result from the last compile ({ status, message, ticks, seconds, ms, stopped, leftOut, log, failed }), found
+ * by its name, which no other test has. Null before the tests ran. */
+function testResult(buffer, item) {
+  if (!item?.name) return null;
+  return (state.compile?.tests || []).find(test => test.name === item.name && test.file === buffer.path) ?? null;
+}
+
+/** "2 players", or null for none. */
+function testPlayersText(count) {
+  return count ? `${count} player${count === 1 ? '' : 's'}` : null;
+}
+
+/** "1.02 seconds of game time (64 ticks)". */
+function testTime(result) {
+  const seconds = Number(result.seconds ?? 0);
+  return `${seconds.toLocaleString('en-US', { maximumFractionDigits: 2 })} second${seconds === 1 ? '' : 's'} of game time (${Number(result.ticks).toLocaleString('en-US')} tick${result.ticks === 1 ? '' : 's'})`;
+}
+
+/** "Passed · 2 players", "Failed", "Not run": how a test went, for the outline. */
+function testOutlineSummary(buffer, item) {
+  const result = testResult(buffer, item);
+  return [result?.status ? TEST_STATUS[result.status] : 'Runs when the project compiles', testPlayersText(item.players)].filter(Boolean).join(' · ');
+}
+
+/** How the project's tests went: { words: "3 passed, 1 failed", bad: the failed and unfinished }, or null for none. */
+function testsSummary(result) {
+  const tests = result?.tests || [];
+  if (!tests.length) return null;
+  const counts = new Map();
+  for (const test of tests) counts.set(test.status ?? 'notRun', (counts.get(test.status ?? 'notRun') ?? 0) + 1);
+  const words = Object.keys(TEST_STATUS).filter(status => counts.get(status)).map(status => `${counts.get(status)} ${TEST_STATUS[status].toLowerCase()}`).join(', ');
+  return { words, bad: (counts.get('failed') ?? 0) + (counts.get('didNotFinish') ?? 0) };
+}
+
+/** Why a test went as it did, without its name: "Double(4) == 8 is false (Double(4) is 7)". */
+function testReason(item, result) {
+  const message = result.message ?? '';
+  const named = `Test "${item.name}" `;
+  if (!message.startsWith(named)) return message;
+  const colon = message.indexOf(': ', named.length);
+  return colon < 0 ? '' : message.slice(colon + 2);
+}
+
+/** Why a test cannot be called `name`, or null. `ignore` is the test being renamed. Tests are named across the project. */
+function testNameProblem(buffer, name, ignore = null) {
+  if (!name) return 'Give the test a name: what it checks.';
+  if (/["\\\r\n]/.test(name)) return 'A test\'s name can\'t have " or \\ in it.';
+  if (name === ignore) return null;
+  const taken = new Set([...(state.compile?.tests || []).map(test => test.name), ...outlineOf(buffer).tests.map(item => item.name)]);
+  if (taken.has(name)) return `There is already a test called "${name}". Pick another name.`;
+  return null;
+}
+
+/** The picker's checks, on a test's page only: assert(condition), and with what it checks. */
+function testEntries(mode, nodeContext) {
+  if (mode !== 'action' || !nodeContext?.test) return [];
+  const about = 'Fails the test here when the value isn\'t true, with the values of a comparison\'s sides. Change true to what should be true, such as Global.score == 10.';
+  return [{ title: 'Tests', entries: [
+    { name: 'Check', doc: about, code: 'assert(true)', editAfter: true },
+    { name: 'Check, saying what it checks', doc: `${about} The text is said when it fails.`, code: 'assert(true, "What it checks")', editAfter: true },
+  ] }];
+}
+
+/** The picker's checks in the game's code (Asserts.cs): assert(condition), and with what it checks. A test's page offers
+ * its own (testEntries); a project with an assert of its own calls that by the name. */
+function checkEntries(mode, nodeContext) {
+  if (mode !== 'action' || nodeContext?.test || nodeContext?.ownAssert) return [];
+  const about = 'Checks the value here in builds with the symbol DEBUG: when it isn\'t true, the Inspector log and every player are told, with the values of a comparison\'s sides, and the game goes on. '
+    + 'Builds without DEBUG leave it out. Change true to what should be true, such as Global.hp >= 0.';
+  return [{ title: 'Checks', entries: [
+    { name: 'Check', doc: about, code: 'assert(true)', editAfter: true },
+    { name: 'Check, saying what it checks', doc: `${about} The text is said when it fails.`, code: 'assert(true, "What it checks")', editAfter: true },
+  ] }];
+}
+
+function renderTest(main, buffer, item, problems) {
+  const testContext = { ...context(buffer, localNames(item.body), { types: localTypes(item.body) }), test: item };
+  const title = state.editing === 'test-name'
+    ? inlineInput({ key: 'test-name', value: item.name ?? '', label: 'Test name', onCommit: name => renameTest(buffer, item, name) })
+    : h('h1', { title: 'Click to rename', onclick: () => startEditing('test-name') }, 'Test: ', item.name ?? '(no name)');
+  main.append(h('div', { class: 'rule-head' }, title,
+    span('badge', item.players ? `for ${testPlayersText(item.players)}` : 'no players'),
+    h('span', { class: 'head-tools' },
+      h('button', { type: 'button', class: 'danger', onclick: () => deleteTest(buffer, item) }, 'Delete test'))));
+  if (item.doc) main.append(h('p', { class: 'help-doc' }, item.doc));
+
+  // A problem goes on the row it is in (a check that failed), the rest on the page.
+  const rows = bodyRows(buffer, item.body, testContext);
+  const inside = problemsInside(problems, item.r);
+  const assigned = assignProblems(inside, rows);
+  const outside = inside.filter(problem => ![...assigned.values()].some(list => list.includes(problem)));
+  if (outside.length) main.append(h('div', { class: 'page-problems' }, problemMessages(outside)));
+  revealRow(rows);
+
+  main.append(testResultCard(buffer, item));
+
+  // The players in its game, there from the start.
+  const players = item.players ?? 0;
+  main.append(h('section', { class: 'card' }, h('div', { class: 'card-head' }, 'PLAYERS'),
+    h('div', { class: 'settings-row' },
+      h('label', null, 'Players', h('select', { 'aria-label': 'Players', onchange: event => setTestPlayers(buffer, item, Number(event.target.value)) },
+        Array.from({ length: TEST_MAX_PLAYERS + 1 }, (_, count) => h('option', { value: String(count), selected: players === count }, count ? testPlayersText(count) : 'None')),
+        // More than a test can have, as written: an error until changed.
+        players > TEST_MAX_PLAYERS ? h('option', { value: String(players), selected: true }, `${testPlayersText(players)}: too many`) : null)),
+      span('muted', players
+        ? `${players === 1 ? 'Player 1 is' : `Player 1 to Player ${players} are`} in the game from the start, Player 1 the host: the project's rules for each player run for ${players === 1 ? 'them' : 'each'}, and All Players() gives ${players === 1 ? 'that player' : 'them'}.`
+        : 'Nobody is in the game: the project\'s rules for each player don\'t run.'))));
+
+  // What it does: the project's code, then checks.
+  main.append(h('section', { class: 'card actions' },
+    h('div', { class: 'card-head' }, `ACTIONS (${actionCount(rows)})`),
+    rows.length ? h('ul', { class: 'rows' }, listedRows(buffer, item.body, rows, testContext, assigned))
+      : h('p', { class: 'empty-note' }, 'No actions yet: use the project\'s code, then check what should be true.'),
+    h('button', { type: 'button', class: 'add-row', onclick: () => addAction(buffer, item.body, rows, testContext) }, '+ Add action')));
+  main.append(h('p', { class: 'muted enum-note test-note' },
+    'Each time the project compiles without errors, this test runs in the fork\'s emulator with the project\'s rules, from the first tick until its actions end: '
+    + 'Wait lets the project\'s rules run meanwhile. A check that fails is an error on its row, with the values it had.',
+    span('workshop-name', ' In the workshop: nothing. Tests are never part of the workshop code.')));
+}
+
+/** The RESULT card: how the test went when the project last compiled, why, and its notes. */
+function testResultCard(buffer, item) {
+  const result = testResult(buffer, item);
+  const card = h('section', { class: 'card test-result' }, h('div', { class: 'card-head' }, 'RESULT',
+    h('button', { type: 'button', class: 'link', onclick: () => { state.uses = null; state.activeNode = { k: 'tests' }; renderHelp(); } }, 'What is this?')));
+  if (!result?.status) {
+    card.append(h('p', { class: 'empty-note' }, 'It runs when the project compiles.'));
+    return card;
+  }
+  const tone = { passed: 'passed', failed: 'failed', didNotFinish: 'failed', couldNotRun: 'warning', notRun: 'not-run' }[result.status];
+  const why = testReason(item, result);
+  const reason = result.status === 'passed' ? `in ${testTime(result)}.` : why && !/[.!?]$/.test(why) ? why + '.' : why;
+  // When it failed or stopped: a test that didn't finish says its time already.
+  const after = (result.status === 'failed' || result.status === 'couldNotRun') && result.ticks ? ` After ${testTime(result)}.` : null;
+  card.append(h('p', { class: 'test-status-line' }, h('span', { class: 'test-status ' + tone }, TEST_STATUS[result.status]),
+    reason ? span('', (result.status === 'passed' ? ' ' : ': ') + reason) : null,
+    after ? span('muted', after) : null));
+  if (result.failed?.game) {
+    card.append(h('p', { class: 'muted test-detail' }, 'The check that failed is in the game\'s code: ',
+      h('button', { type: 'button', class: 'link', onclick: () => goToProblem({ file: result.failed.file, r: result.failed.r }) },
+        `${relative(result.failed.file)}, line ${result.failed.r[0] + 1}`), '.'));
+  }
+  else if (result.failed && result.failed.file === buffer.path) card.append(h('p', { class: 'muted test-detail' }, 'The check that failed is marked below.'));
+  const notes = [];
+  if (result.stopped?.length) notes.push(h('div', { class: 'test-notes' }, span('muted', 'Notes:'),
+    h('ul', null, result.stopped.map(text => h('li', null, text)))));
+  if (result.leftOut?.length) notes.push(h('p', { class: 'muted test-detail' }, `Left out, as the emulator has no game world: ${result.leftOut.join(', ')}.`));
+  if (result.log?.length) notes.push(h('div', { class: 'test-notes' }, span('muted', 'Messages and logs:'),
+    h('ul', { class: 'test-log' }, result.log.map(text => h('li', null, text)))));
+  card.append(...notes);
+  if (result.status !== 'notRun') card.append(h('p', { class: 'muted test-detail' }, `Running it took ${result.ms} ms${compileIsCurrent() ? '' : ', when the project last compiled'}.`));
+  return card;
+}
+
+/** Gives a test players ("for 2 players") or none. */
+async function setTestPlayers(buffer, item, count) {
+  if (count === (item.players ?? 0)) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); render(); return; }
+  const text = edits.setTestPlayers(buffer.index, item, count);
+  if (text === null) { toast('Could not find the test\'s name. Change it in the code: test "Name" for 2 players.', 6000); render(); return; }
+  if (text !== buffer.text) await applyText(buffer, text);
+}
+
+/** Renames a test: nothing refers to one by its name, so only its name changes. */
+async function renameTest(buffer, item, name) {
+  name = name.trim();
+  stopEditing();
+  if (name === item.name || !item.nameR) { render(); return; }
+  const problem = testNameProblem(buffer, name, item.name);
+  if (problem) { toast(problem, 6000); render(); return; }
+  await applyText(buffer, edits.replaceRange(buffer.index, item.nameR, `"${name}"`));
+}
+
+async function deleteTest(buffer, item) {
+  const before = buffer.text;
+  const answer = await ask({
+    title: `Delete test "${item.name}"?`,
+    message: 'Its actions and checks go with it. Tests are never part of the workshop code, so the workshop code stays the same.',
+    buttons: [{ label: 'Cancel', value: 'cancel', autofocus: true }, { label: 'Delete', value: 'delete', class: 'danger' }] });
+  if (answer !== 'delete') { render(); return; }
+  if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
+  await applyText(buffer, edits.deleteDeclaration(buffer.index, item));
+  const lists = outlineOf(buffer);
+  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'workqueues', 'shows', 'savecodes', 'tests', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
+  select({ list: first ?? 'rules', ordinal: 0 });
+  toast(`Deleted test "${item.name}". Undo brings it back.`);
+}
+
+async function addTest(buffer) {
+  const answer = await askFields({
+    title: 'New test',
+    message: 'A test checks the project\'s code: its actions use the project\'s variables, functions and subroutines, and Check says '
+      + 'what should be true then. Each time the project compiles without errors, it runs in the fork\'s emulator, and a check that '
+      + 'fails is an error on its row. Tests are never part of the workshop code.',
+    okLabel: 'Add test',
+    fields: [
+      { key: 'name', label: 'Name: what it checks', placeholder: 'Double works' },
+      { key: 'players', label: 'Players', value: '0',
+        choices: Array.from({ length: TEST_MAX_PLAYERS + 1 }, (_, count) => [String(count), count ? testPlayersText(count) : 'None']) },
+    ],
+    check: ({ name }) => testNameProblem(buffer, name.trim()),
+  });
+  if (!answer) return;
+  if (!ready(buffer)) { toast('The file is still being read. Try again in a moment.'); return; }
+  const name = answer.name.trim();
+  const players = Number(answer.players) || 0;
+  // After the file's last test, else at the end of the file.
+  const after = placeAfter(outlineOf(buffer).tests);
+  await applyText(buffer, edits.insertBlock(buffer.index, after?.r ?? null, `test "${name}"${players ? ` for ${testPlayersText(players)}` : ''}\n{\n}`));
+  const ordinal = outlineOf(buffer).tests.findIndex(item => item.name === name);
+  if (ordinal >= 0) select({ list: 'tests', ordinal });
+  toast(`Added test "${name}". Add what it does, then Check what should be true.`, 8000);
 }
 
 // ~ Machines ~
@@ -4563,8 +6875,10 @@ function machineNameProblem(buffer, name, ignore = null) {
   const known = symbols();
   if (known.machines.has(name)) return `There is already a machine called ${name}. Pick another name.`;
   if (known.sequences.has(name)) return `There is already a sequence called ${name}. Pick another name.`;
+  if (known.workQueues.has(name)) return `There is already a work queue called ${name}. Pick another name.`;
+  if (known.saveCodes.has(name)) return `There is already a save code called ${name}. Pick another name.`;
   if (known.events.has(name)) return `There is already an event called ${name}. Pick another name.`;
-  if (known.globals.has(name) || known.players.has(name)) return `There is already a variable called ${name}. Pick another name.`;
+  if (known.globals.has(name) || known.players.has(name) || known.teams.has(name)) return `There is already a variable called ${name}. Pick another name.`;
   if (typeNames(buffer).has(name)) return `There is already a type called ${name}. Pick another name.`;
   if (state.vocabulary.element(name)) return `The workshop already uses the name ${name}. Pick another name.`;
   return null;
@@ -4692,7 +7006,7 @@ function renderMachineState(main, buffer, item, problems) {
       h('button', { type: 'button', class: 'danger', onclick: () => deleteState(buffer, machine, item.index) }, 'Delete state'))));
   if (item.doc) main.append(h('p', { class: 'help-doc' }, item.doc));
 
-  const rowsOf = (body, bodyContext) => body ? actionRows(body, bodyContext).map(row => ({ ...row, range: row.statement?.r ?? row.range, key: rowKey(buffer, row) })) : [];
+  const rowsOf = (body, bodyContext) => body ? bodyRows(buffer, body, bodyContext) : [];
   const actionsContext = context(buffer, localNames(item.body), { types: localTypes(item.body), machine: info });
   const exitContext = context(buffer, localNames(item.exitBody), { types: localTypes(item.exitBody), machine: info });
   const rows = rowsOf(item.body, actionsContext);
@@ -4705,17 +7019,17 @@ function renderMachineState(main, buffer, item, problems) {
   const options = { playerVariables: forEachPlayer, eventPlayer: forEachPlayer };
 
   if (item.body) main.append(h('section', { class: 'card actions' },
-    h('div', { class: 'card-head' }, `ACTIONS (${rows.length})`),
-    rows.length ? h('ul', { class: 'rows' }, numberedRows(rows).map(row => actionRow(buffer, item.body, row, actionsContext, assigned.get(row))))
+    h('div', { class: 'card-head' }, `ACTIONS (${actionCount(rows)})`),
+    rows.length ? h('ul', { class: 'rows' }, listedRows(buffer, item.body, rows, actionsContext, assigned))
       : h('p', { class: 'empty-note' }, 'No actions yet.'),
     h('button', { type: 'button', class: 'add-row', onclick: () => addAction(buffer, item.body, rows, actionsContext, { ...options, ownMachine: true }) }, '+ Add action')));
 
   // What runs when it leaves this state: the word exit and its block, right after the state's block.
   main.append(h('section', { class: 'card actions' },
-    h('div', { class: 'card-head' }, item.exitBody ? `EXIT ACTIONS (${exitRows.length})` : 'EXIT ACTIONS',
+    h('div', { class: 'card-head' }, item.exitBody ? `EXIT ACTIONS (${actionCount(exitRows)})` : 'EXIT ACTIONS',
       item.exitBody ? h('button', { type: 'button', onclick: () => removeExit(buffer, machine, item.index) }, 'Remove') : null),
     item.exitBody
-      ? [exitRows.length ? h('ul', { class: 'rows' }, numberedRows(exitRows).map(row => actionRow(buffer, item.exitBody, row, exitContext, assigned.get(row))))
+      ? [exitRows.length ? h('ul', { class: 'rows' }, listedRows(buffer, item.exitBody, exitRows, exitContext, assigned))
           : h('p', { class: 'empty-note' }, 'No exit actions yet.'),
         h('button', { type: 'button', class: 'add-row', onclick: () => addAction(buffer, item.exitBody, exitRows, exitContext, options) }, '+ Add exit action')]
       : [h('p', { class: 'empty-note' }, `None: leaving ${item.name ?? 'it'} just ends its actions.`),
@@ -4778,7 +7092,7 @@ async function deleteMachine(buffer, item) {
   if (buffer.text !== before) { toast('The file changed meanwhile. Try again.'); return; }
   await applyText(buffer, edits.deleteDeclaration(buffer.index, item));
   const lists = outlineOf(buffer);
-  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
+  const first = ['rules', 'subroutines', 'events', 'sequences', 'machines', 'workqueues', 'shows', 'savecodes', 'tests', 'advanced', 'variables', 'imports'].find(list => lists[list].length);
   select({ list: first ?? 'rules', ordinal: 0 });
   toast(`Deleted machine ${item.name}. Undo brings it back.`);
 }
@@ -4819,7 +7133,7 @@ async function addMachine(buffer) {
   const name = answer.name.trim();
   const lists = outlineOf(buffer);
   // After the file's last machine, else its sequences, events or variables, so it reads before the rules that start it.
-  const after = lists.machines.at(-1) ?? lists.sequences.at(-1) ?? lists.events.at(-1) ?? lists.variables.at(-1) ?? lists.imports.at(-1) ?? null;
+  const after = placeAfter(lists.machines, lists.sequences, lists.events, lists.variables, lists.imports);
   const code = edits.newMachine(buffer.index.eol, name, answer.scope === 'player', splitNames(answer.states));
   await applyText(buffer, edits.insertBlock(buffer.index, after?.r ?? null, code));
   const ordinal = outlineOf(buffer).machines.findIndex(item => item.name === name);
@@ -4890,6 +7204,9 @@ function startingValue(type, depth = 0) {
   if (choices?.size) return `${type}.${[...choices][0]}`;
   const fields = structFieldsNamed(type);
   if (fields?.length && depth < 4) return `{${fields.map(([name, fieldType]) => `${name}: ${startingValue(fieldType ?? '', depth + 1)}`).join(', ')}}`;
+  // A Position starts as a Vector does, Seconds as a Number (kinds.js).
+  const base = baseType(type, symbols().notKinds);
+  if (base !== type && depth < 4) return startingValue(base, depth + 1);
   return 'null';
 }
 
@@ -4928,9 +7245,10 @@ function structFieldsNamed(name) {
   return null;
 }
 
-/** The types offered while typing a field's type: the usual ones, then the project's own structs, classes and enums. */
+/** The types offered while typing a field's type: the usual ones and the kinds of Vector and Number (Position, Seconds:
+ * kinds.js), then the project's own structs, classes and enums. */
 function typeChoices(buffer) {
-  const common = ['Number', 'Boolean', 'String', 'Vector', 'Player', 'Any', 'Number[]', 'Vector[]', 'Player[]'];
+  const common = ['Number', 'Boolean', 'String', 'Vector', 'Player', 'Any', 'Number[]', 'Vector[]', 'Player[]', ...Object.keys(KIND_TYPES)];
   const own = new Set();
   for (const item of outlineOf(buffer).advanced) if ((item.k === 'class' || item.k === 'enum') && item.name) own.add(item.name);
   for (const entry of state.projectSymbols.values()) {
@@ -4965,12 +7283,13 @@ function renderStruct(main, buffer, item) {
     : h('h1', { title: 'Click to rename', onclick: () => startEditing('struct-name') }, 'Struct: ', item.name);
   main.append(h('div', { class: 'rule-head' }, title,
     item.single ? h('span', { class: 'badge', title: 'A single struct: each value is one array of its fields, in the order below.' }, 'single') : null,
-    item.generics?.length ? span('badge', `<${item.generics.join(', ')}>`) : null,
+    genericsBadge(item),
     h('span', { class: 'head-tools' },
       h('button', { type: 'button', onclick: () => showUses(buffer, item.nameR, item.name, item.name) }, 'Find uses'),
       h('button', { type: 'button', class: 'danger', onclick: () => deleteType(buffer, item, 'struct') }, 'Delete struct'))));
   if (item.doc) main.append(h('p', { class: 'help-doc' }, item.doc));
 
+  renderTypeParameters(main, buffer, item);
   main.append(h('datalist', { id: 'struct-types' }, typeChoices(buffer).map(choice => h('option', { value: choice }))));
   main.append(h('section', { class: 'card' },
     h('div', { class: 'card-head' }, `FIELDS (${fields.length})`, span('card-note', 'Type')),
@@ -5016,11 +7335,16 @@ function renderRecord(main, buffer, item, problems) {
     ? inlineInput({ key: 'record-name', value: item.name, label: 'Record name', onCommit: name => renameType(buffer, item, name) })
     : h('h1', { title: 'Click to rename', onclick: () => startEditing('record-name') }, 'Record: ', item.name);
   main.append(h('div', { class: 'rule-head' }, title,
-    item.generics?.length ? span('badge', `<${item.generics.join(', ')}>`) : null,
+    genericsBadge(item),
     h('span', { class: 'head-tools' },
       h('button', { type: 'button', onclick: () => showUses(buffer, item.nameR, item.name, item.name) }, 'Find uses'),
       h('button', { type: 'button', class: 'danger', onclick: () => deleteType(buffer, item, 'record') }, 'Delete record'))));
   if (item.doc) main.append(h('p', { class: 'help-doc' }, item.doc));
+  renderTypeParameters(main, buffer, item, key => {
+    const name = typeParametersOf(item)[Number(key.slice(1))];
+    const inside = problemsInside(problems || [], constraintRange(item, name));
+    return inside.length ? inside : null;
+  });
 
   const rows = values.map((value, i) => ({ key: 'v' + i, range: value.r }));
   const assigned = assignProblems(problemsInside(problems, item.r), rows);
@@ -5546,6 +7870,16 @@ function typeName(type) {
   return friendlyType(type, symbols().notCollections);
 }
 
+/** A type's hover: "Position: a place in the world, as Position Of gives. It is a Vector in the workshop…" for a kind
+ * (kinds.js), "Position[]: each value is a place… It is a Vector[]…" for an array of one, the type itself for another. */
+function kindTitle(type, notKinds) {
+  const name = (type || '').replace(/[\s\[\]?]/g, '');
+  const kind = notKinds?.has(name) ? null : KIND_TYPES[name];
+  if (!kind) return type;
+  const base = baseType(type, notKinds);
+  return `${type}: ${base === kind.base ? '' : 'each value is '}${kind.about}. It is a ${base} in the workshop; the compiler warns when a value of another kind is given to it, and a plain ${base} goes anywhere.`;
+}
+
 function renderVariables(main, buffer, variables) {
   const variableContext = context(buffer);
   const notCollections = variableContext.symbols.notCollections;
@@ -5554,7 +7888,8 @@ function renderVariables(main, buffer, variables) {
   // scope at all (the server leaves nulls out), so it goes in the last table.
   const inTable = (variable, scope) => (variable.scope ?? null) === scope && !(!scope && isProperty(variable));
   const table = scope => h('section', { class: 'card' },
-    h('div', { class: 'card-head' }, `${scope === 'global' ? 'GLOBAL' : scope === 'player' ? 'PLAYER' : 'OTHER'} (${variables.filter(variable => inTable(variable, scope)).length})`,
+    h('div', { class: 'card-head' }, `${scope === 'global' ? 'GLOBAL' : scope === 'player' ? 'PLAYER' : scope === 'team' ? 'TEAM' : 'OTHER'} (${variables.filter(variable => inTable(variable, scope)).length})`,
+      scope === 'team' ? span('card-note', "A value for each team: Team 1's and Team 2's, in one global variable") : null,
       scope ? h('button', { type: 'button', onclick: () => addVariable(buffer, scope) }, `+ Add ${scope} variable`) : null),
     h('div', { class: 'card-body' }, h('table', { class: 'table' },
       h('tr', null, h('th', null, 'Name'), h('th', null, 'Type'), h('th', null, 'ID'), h('th', null, 'Starts as'), h('th', null, '')),
@@ -5562,24 +7897,29 @@ function renderVariables(main, buffer, variables) {
         const key = 'var:' + wholeItemName(variable);
         // One in a namespace: its value reads that namespace's names alone.
         const valueContext = variable.ns ? context(buffer, null, { namespace: variable.ns }) : variableContext;
-        const what = `${scope === 'player' ? 'player' : scope === 'global' ? 'global' : ''} variable ${variable.name}`.trim();
+        const what = `${scope === 'player' ? 'player' : scope === 'global' ? 'global' : scope === 'team' ? 'team' : ''} variable ${variable.name}`.trim();
         return h('tr', null,
           h('td', { class: 'w-var' }, state.editing === key && variable.nameR
             ? inlineInput({ key, value: variable.name, label: 'Variable name', onCommit: name => renameSymbol(buffer, variable.nameR, variable.name, name, what) })
-            : [variable.name, ...wordChips(variable), ...tagChips(buffer, variable),
+            : [variable.name, ...wordChips(variable), ...tagChips(buffer, variable), ...deadChips(buffer, variable),
               variable.ns ? h('span', { class: 'ns-tag', title: `In namespace ${variable.ns}: code elsewhere writes ${variable.ns}.${variable.name}` }, variable.ns) : null]),
-          h('td', { class: 'muted', title: variable.type && variable.type !== 'define' ? variable.type : null }, friendlyType(variable.type, notCollections)),
+          h('td', { class: 'muted', title: variable.type && variable.type !== 'define' ? kindTitle(variable.type, variableContext.symbols.notKinds) : null }, friendlyType(variable.type, notCollections)),
           h('td', { class: 'muted' }, variable.id ?? ''),
           // A collection without a value of its own starts empty, not as 0; a cooldown starts ready.
           h('td', null, variable.value ? expressionWords(variable.value, valueContext)
             : span('muted', COLLECTIONS[parseCollectionType(variable.type, notCollections)?.kind]?.startsAs ?? '—'),
-            hasTag(variable, 'Setting') ? span('muted', ', or what the lobby sets') : null),
+            hasTag(variable, 'Setting') ? span('muted', ', or what the lobby sets') : null,
+            scope === 'team' && variable.value ? span('muted', ', for each team') : null),
           h('td', { class: 'row-tools' }, variable.nameR ? [
             h('button', { type: 'button', onclick: () => startEditing(key) }, 'Rename'),
             h('button', { type: 'button', onclick: () => showUses(buffer, variable.nameR, variable.name, variable.name) }, 'Uses'),
             canTag(variable) ? h('button', { type: 'button', onclick: () => editTags(buffer, variable) }, 'Tags…') : null] : null));
       }))));
-  main.append(table('global'), table('player'));
+  main.append(table('global'), table('player'), table('team'));
+  const packed = packedCard(buffer, variables);
+  if (packed) main.append(packed);
+  const compressed = compressedCard(buffer, variables);
+  if (compressed) main.append(compressed);
   const properties = variables.filter(variable => !variable.scope && isProperty(variable));
   if (properties.length) main.append(topPropertiesCard(buffer, properties, variables, variableContext));
   if (variables.some(variable => inTable(variable, null))) main.append(table(null));
@@ -5607,8 +7947,8 @@ function topPropertiesCard(buffer, properties, variables, variableContext) {
     })));
 }
 
-// Tags before a variable (Tags.cs): what each does, as the Variables page says it.
-const TAG_WORDS = { Setting: 'lobby setting', Hud: 'on screen', Inspect: 'logged' };
+// Tags before a variable (Tags.cs, Packing.cs): what each does, as the Variables page says it.
+const TAG_WORDS = { Setting: 'lobby setting', Hud: 'on screen', Inspect: 'logged', Packed: 'packed', Compressed: 'compressed' };
 
 function hasTag(variable, name) {
   return (variable.tags || []).some(tag => tag.name === name);
@@ -5620,10 +7960,165 @@ function wordChips(variable) {
   return (variable.attrs || []).filter(word => titles[word]).map(word => h('span', { class: 'member-tag', title: titles[word] }, word));
 }
 
-/** The variable's tags as chips; each one's title is the tag as written. */
+/** The variable's tags as chips; each one's title is the tag as written, and a packed one's adds its bits and costs, a
+ * compressed one's its text and elements. */
 function tagChips(buffer, variable) {
-  return (variable.tags || []).filter(tag => TAG_WORDS[tag.name]).map(tag =>
-    h('span', { class: 'member-tag', title: buffer.text.slice(buffer.index.start(tag.r), buffer.index.end(tag.r)) }, TAG_WORDS[tag.name]));
+  return (variable.tags || []).filter(tag => TAG_WORDS[tag.name]).map(tag => {
+    const written = buffer.text.slice(buffer.index.start(tag.r), buffer.index.end(tag.r));
+    const packed = tag.name === 'Packed' ? packedInfo(variable) : null;
+    const compressed = tag.name === 'Compressed' ? compressedInfo(variable) : null;
+    const title = packed ? `${written}: ${packedPlaceWords(packed)}. ${packedCostWords(packed)}`
+      : compressed ? `${written}: ${compressedKeptWords(compressed.kept)}. ${compressedCostWords(compressed)}`
+      : written;
+    return h('span', { class: 'member-tag', title }, TAG_WORDS[tag.name]);
+  });
+}
+
+// ~ Packed variables (Packing.cs) ~
+// @Packed keeps a Boolean, a small whole Number or one of the project's enums in a few bits of a workshop variable shared
+// with other packed variables. That saves variables, and costs elements on each use: the Workshop has no bitwise
+// operations, so a read is Round To Integer(Global.packed / 2, Down) % 16. The last compile says where each one is and
+// what its uses cost, and the Variables page shows that.
+
+/** A packed variable's place from the last compile ({ name, type, offset, bits, min, max, read, alone, costs, storage }),
+ * or null. */
+function packedInfo(variable) {
+  const known = symbols();
+  return variable.scope === 'global' ? known.packedGlobals.get(wholeItemName(variable)) ?? null
+    : variable.scope === 'player' ? known.packedPlayers.get(variable.name) ?? null : null;
+}
+
+/** What each use of a packed variable costs, as @Packed's hover says it. */
+function packedCostWords(info) {
+  const more = count => count === 0 ? 'none' : `${count} more`;
+  return `Each use costs elements a variable of its own doesn't: reading it ${more(info.costs.read)}, = ${more(info.costs.set)}`
+    + (baseType(info.type, symbols().notKinds) === 'Number' ? `, += and -= none with a number written out (${more(info.costs.add)} with a value worked out as the game runs)` : '');
+}
+
+/** What a packed variable holds: "true or false", "0 to 15", "a Weapon". */
+function packedHolds(info) {
+  if (info.type === 'Boolean') return 'true or false';
+  if (baseType(info.type, symbols().notKinds) === 'Number') return `${info.min} to ${info.max}`;
+  return article(info.type);
+}
+
+/**
+ * The workshop variables this file's packed variables share, with every variable in them: the bits each takes, what it
+ * holds, and the elements each use costs more than a variable of its own. Null when the file has none, or before a
+ * compile has placed them.
+ */
+function packedCard(buffer, variables) {
+  const own = variables.filter(variable => hasTag(variable, 'Packed')).map(packedInfo).filter(Boolean);
+  if (!own.length) return null;
+  const storages = [...new Set(own.map(info => info.storage))];
+  const more = count => count === 0 ? 'none' : `${count} more`;
+  return h('section', { class: 'card packed-card' },
+    h('div', { class: 'card-head' }, `PACKED (${own.length})`,
+      span('card-note', 'Saves variables; each use costs the elements shown more than a variable of its own')),
+    h('div', { class: 'card-body' }, storages.map(storage => h('div', { class: 'packed-shared' },
+      h('div', { class: 'packed-name' }, span('w-scope', storage.kind === 'global' ? 'Global.' : 'Event Player.'), span('w-var', storage.name),
+        span('muted', ` · ${storage.used} of 24 bits used${storage.vars.length === 1 ? ': nothing else is packed beside it yet, so packing saves no variable' : ''}`)),
+      // The 24 bits, lowest first: each variable's, then those still free.
+      h('div', { class: 'packed-bits', 'aria-hidden': 'true' },
+        storage.vars.map((info, i) => h('span', { class: `packed-bit-${i % 2}`, style: `flex: ${info.bits}`, title: `${info.name}: ${packedPlaceWords({ ...info, storage })}` })),
+        storage.used < 24 ? h('span', { class: 'packed-free', style: `flex: ${24 - storage.used}`, title: `${24 - storage.used} bits free` }) : null),
+      h('table', { class: 'table' },
+        h('tr', null, h('th', null, 'Name'), h('th', null, 'Bits'), h('th', null, 'Holds'), h('th', null, 'Reading it'), h('th', null, 'Setting it (=)'),
+          h('th', null, 'Adding (+=, -=)')),
+        storage.vars.map(info => h('tr', null,
+          h('td', null, span('w-var', info.name),
+            info.file && info.file !== buffer.path ? span('muted', ` · ${relative(info.file)}`) : null),
+          h('td', { class: 'muted' }, info.bits === 1 ? `bit ${info.offset}` : `${info.offset} to ${info.offset + info.bits - 1}`),
+          h('td', null, packedHolds(info)),
+          h('td', { title: `The workshop reads it as ${info.read}` }, more(info.costs.read)),
+          h('td', null, more(info.costs.set)),
+          h('td', null, baseType(info.type, symbols().notKinds) !== 'Number' ? span('muted', '—')
+            : info.costs.add === 0 ? 'none' : `none with a number written out, ${more(info.costs.add)} otherwise`))))))));
+}
+
+// ~ Compressed arrays (Compression.cs) ~
+// @Compressed keeps a globalvar's array written out (numbers, or Vectors of numbers) as text in the workshop, and the
+// rule "Decompress @Compressed arrays" decompresses it at the start of the game, one string a tick. A value written out
+// costs elements (2 for a number, 7 for a Vector), and a string a few however long it is. The last compile says how each
+// array is kept and what it costs, and which arrays written out compressing would make smaller: "Tags…" offers it there.
+
+/** A compressed array from the last compile ({ name, kept, written, own, file, line }), or null. */
+function compressedInfo(variable) {
+  return variable.scope === 'global' ? symbols().compressedArrays.get(wholeItemName(variable)) ?? null : null;
+}
+
+/** An array written out that compressing would make smaller ({ name, kept, written, own, sharedMore, saves }), or null. */
+function compressibleInfo(variable) {
+  return variable.scope === 'global' ? symbols().compressible.get(wholeItemName(variable)) ?? null : null;
+}
+
+/** How an array is kept: "100 vectors in 5 strings of text, decompressed over 5 ticks". */
+function compressedKeptWords(kept) {
+  const items = `${kept.items.toLocaleString()} ${kept.kind === 'vectors' ? 'vector' : 'number'}${kept.items === 1 ? '' : 's'}`;
+  const strings = `${kept.strings} string${kept.strings === 1 ? '' : 's'}`;
+  return `${items} in ${strings} of text, decompressed over ${kept.strings} tick${kept.strings === 1 ? '' : 's'}`;
+}
+
+/** Each value as written, or rounded: "as written", "rounded to 0.25 (moves 0.12 at most)". */
+function compressedPrecisionWords(kept) {
+  if (kept.precision === null || kept.precision === undefined) return 'as written';
+  return `rounded to ${kept.precision}` + (kept.mostMoved ? ` (moves ${kept.mostMoved} at most)` : ' (none moves)');
+}
+
+/** Its elements against the array written out, as @Compressed's hover says them. */
+function compressedCostWords(info) {
+  return `Written out: ${info.written.toLocaleString()} elements. Compressed: ${info.own.toLocaleString()} for its text and decompress code, `
+    + `plus what every compressed array shares (${(state.compile?.compressed?.shared ?? 0).toLocaleString()}).`;
+}
+
+/**
+ * The file's compressed arrays: what each holds and its text, its elements written out and compressed, and what every
+ * compressed array shares (the rule, the table of characters and Decompressed()'s flag). Null when the file has none,
+ * or before a compile has worked them out.
+ */
+function compressedCard(buffer, variables) {
+  const own = variables.filter(variable => hasTag(variable, 'Compressed')).map(compressedInfo).filter(Boolean);
+  if (!own.length) return null;
+  const compressed = state.compile.compressed;
+  const all = compressed.arrays || [];
+  const saved = all.reduce((sum, info) => sum + info.written - info.own, 0) - compressed.shared;
+  const ticks = `${compressed.ticks} tick${compressed.ticks === 1 ? '' : 's'}`;
+  return h('section', { class: 'card compressed-card' },
+    h('div', { class: 'card-head' }, `COMPRESSED (${own.length})`,
+      span('card-note', 'Kept as text, decompressed at the start: rules that run then wait for Decompressed()')),
+    h('div', { class: 'card-body' },
+      h('table', { class: 'table' },
+        h('tr', null, h('th', null, 'Name'), h('th', null, 'Holds'), h('th', null, 'Values'), h('th', null, 'Written out'), h('th', null, 'Compressed'), h('th', null, 'Saves')),
+        own.map(info => h('tr', null,
+          h('td', null, span('w-var', info.name), info.file && info.file !== buffer.path ? span('muted', ` · ${relative(info.file)}`) : null),
+          h('td', null, compressedKeptWords(info.kept)),
+          h('td', null, compressedPrecisionWords(info.kept)),
+          h('td', null, `${info.written.toLocaleString()} elements`),
+          h('td', null, info.own.toLocaleString()),
+          h('td', null, info.written > info.own ? (info.written - info.own).toLocaleString() : span('w-missing', 'nothing'))))),
+      h('p', { class: 'muted compressed-shared' },
+        `Every compressed array shares ${compressed.shared.toLocaleString()} elements: the rule, the table of characters and Decompressed()'s flag. `
+        + (saved > 0 ? `${all.length === 1 ? 'Compressing it saves' : `The ${all.length} compressed arrays save`} ${saved.toLocaleString()} elements${all.length === 1 ? '' : ' together'}, after what they share. `
+          : `Compressing saves nothing after what they share: write ${all.length === 1 ? 'it' : 'them'} out. `)
+        + `Decompressed() is true after ${ticks}, one for each string.`)));
+}
+
+/** The precision of @Compressed(0.25) as written, or ''. */
+function compressedPrecisionWritten(text) {
+  const match = /\(\s*([\d.]+)\s*\)/.exec(text || '');
+  return match ? match[1] : '';
+}
+
+/** Why a precision can't be given, or null: blank (each value as written), or a number 1 is a whole number of. */
+function compressedPrecisionProblem(text) {
+  const given = text.trim();
+  if (!given) return null;
+  const number = Number(given);
+  const times = 1 / number;
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(given) || !(number > 0) || number > 1 || Math.abs(times - Math.round(times)) > 1e-9) {
+    return 'A precision is a number such as 0.5, 0.25, 0.1 or 0.01, which 1 is a whole number of (1 keeps whole numbers); leave it blank to keep each value as written.';
+  }
+  return null;
 }
 
 /** A name in words, as the compiler shows it in the lobby and on the screen: startWave is "Start Wave", maxHP "Max HP". */
@@ -5641,7 +8136,8 @@ function nameWords(name) {
 
 /** What kind of lobby setting a variable of this type makes: 'number', 'other' (a Boolean, a Hero, an enum), or null. */
 function settingKindOf(type) {
-  if (type === 'Number') return 'number';
+  // Seconds is a Number too (kinds.js).
+  if (baseType(type, symbols().notKinds) === 'Number') return 'number';
   if (type === 'Boolean' || type === 'Hero') return 'other';
   for (const entry of state.projectSymbols.values()) if ((entry.enums || []).some(([name]) => name === type)) return 'other';
   return null;
@@ -5649,6 +8145,8 @@ function settingKindOf(type) {
 
 /** "Tags…" is for globalvars and playervars, and for macros that can be lobby settings. */
 function canTag(variable) {
+  // A team variable has no tags (TeamVariables.cs): a HUD can show Team.Team1.score itself.
+  if (variable.scope === 'team') return false;
   return !isProperty(variable) && (variable.scope || (variable.macro && settingKindOf((variable.type || '').trim())));
 }
 
@@ -5660,16 +8158,37 @@ function tagValues(text) {
   return { strings, named };
 }
 
-/** "Tags…": shows the variable on the screen (@Hud), logs its changes (@Inspect), makes it a lobby setting (@Setting). */
+/** What @Packed packs a variable as (Packing.cs): 'boolean', 'number', 'enum' (one of the project's), or null. Only a
+ * globalvar or a playervar that needs no workshop variable of its own (persist, extended, a variable number) is packed. */
+function packKindOf(variable) {
+  if ((variable.scope !== 'global' && variable.scope !== 'player') || variable.macro || variable.extended || variable.id
+    || (variable.attrs || []).includes('persist')) return null;
+  const type = (variable.type || '').trim();
+  if (type === 'Boolean') return 'boolean';
+  // Seconds is a Number too (kinds.js).
+  if (baseType(type, symbols().notKinds) === 'Number') return 'number';
+  const enums = symbols().enums;
+  return enums.has(type) || [...enums.keys()].some(name => name.endsWith('.' + type)) ? 'enum' : null;
+}
+
+/** The lowest and highest values of @Packed(0, 15) as written, or {}. */
+function packedRangeWritten(text) {
+  const match = /\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)/.exec(text || '');
+  return match ? { low: match[1], high: match[2] } : {};
+}
+
+/** "Tags…": shows the variable on the screen (@Hud), logs its changes (@Inspect), makes it a lobby setting (@Setting),
+ * packs it into bits of a shared variable (@Packed), keeps its array as text (@Compressed). */
 async function editTags(buffer, variable) {
   const written = name => {
     const tag = (variable.tags || []).find(given => given.name === name);
     return tag ? buffer.text.slice(buffer.index.start(tag.r), buffer.index.end(tag.r)) : null;
   };
-  const setting = written('Setting'), hud = written('Hud'), inspect = written('Inspect');
-  const settingValues = tagValues(setting ?? ''), hudValues = tagValues(hud ?? '');
+  const setting = written('Setting'), hud = written('Hud'), inspect = written('Inspect'), packed = written('Packed'), compressed = written('Compressed');
+  const settingValues = tagValues(setting ?? ''), hudValues = tagValues(hud ?? ''), packedRange = packedRangeWritten(packed);
   const words = nameWords(variable.name);
   const kind = settingKindOf((variable.type || '').trim());
+  const packKind = packKindOf(variable);
   const fields = [];
   if (variable.scope) fields.push(
     { key: 'hud', label: variable.scope === 'player' ? 'Show it on the screen: each player sees their own' : 'Show it on the screen, to everyone', checkbox: true, value: !!hud },
@@ -5683,6 +8202,18 @@ async function editTags(buffer, variable) {
   if (kind === 'number') fields.push(
     { key: 'min', label: 'Lowest', value: settingValues.named.min ?? '0', hidden: !setting },
     { key: 'max', label: 'Highest', value: settingValues.named.max ?? '100', hidden: !setting });
+  // Packing saves variables and costs elements on each use, so it is the maker's choice.
+  if (packKind) fields.push(
+    { key: 'packed', label: 'Pack it into a few bits of a variable shared with other packed variables: saves variables, and each use costs a few elements more', checkbox: true, value: !!packed });
+  if (packKind === 'number') fields.push(
+    { key: 'low', label: 'Lowest it holds', value: packedRange.low ?? '0', hidden: !packed },
+    { key: 'high', label: 'Highest it holds', value: packedRange.high ?? '15', hidden: !packed });
+  // Compressing a big array written out saves elements: offered where the last compile says it would, or where it is.
+  const compressible = !compressed ? compressibleInfo(variable) : null;
+  if (compressed || compressible) fields.push(
+    { key: 'compressed', label: 'Compress it: keep the array as text, decompressed at the start of the game'
+      + (compressible ? ` (saves ${compressible.saves.toLocaleString()} elements)` : ''), checkbox: true, value: !!compressed },
+    { key: 'precision', label: 'Round each value to (blank keeps each as written)', value: compressedPrecisionWritten(compressed), placeholder: 'such as 0.01', hidden: !compressed });
   const show = (inputs, keys, visible) => { for (const key of keys) if (inputs[key]) inputs[key].closest('label').hidden = !visible; };
   const answer = await askFields({
     title: `Tags of ${variable.name}`,
@@ -5692,10 +8223,20 @@ async function editTags(buffer, variable) {
     onInput: (key, inputs) => {
       if (key === 'hud') show(inputs, ['label', 'location'], inputs.hud.checked);
       if (key === 'setting') show(inputs, ['category', 'settingName', 'min', 'max'], inputs.setting.checked);
+      if (key === 'packed') show(inputs, ['low', 'high'], inputs.packed.checked);
+      if (key === 'compressed') show(inputs, ['precision'], inputs.compressed.checked);
     },
     check: answer => {
       const quoted = value => /["\\]/.test(value);
       if (answer.hud && (!answer.label.trim() || quoted(answer.label))) return 'Give the label in words, without " or \\.';
+      if (answer.packed && packKind === 'number') {
+        const problem = packedRangeProblem(variable, answer);
+        if (problem) return problem;
+      }
+      if (answer.compressed) {
+        const problem = compressedPrecisionProblem(answer.precision);
+        if (problem) return problem;
+      }
       if (!answer.setting) return null;
       if (!answer.category.trim() || quoted(answer.category)) return 'Give the category the setting goes in, such as the game mode’s name, without " or \\.';
       if (!answer.settingName.trim() || quoted(answer.settingName)) return 'Give the setting a name, without " or \\.';
@@ -5703,6 +8244,13 @@ async function editTags(buffer, variable) {
       const number = /^-?\d+(\.\d+)?$/;
       if (!number.test(answer.min.trim()) || !number.test(answer.max.trim())) return 'The lowest and highest values are numbers, such as 0 and 100.';
       if (Number(answer.min) > Number(answer.max)) return 'The lowest value is above the highest.';
+      // A packed number holds whole numbers from its lowest to its highest: so must the setting.
+      if (answer.packed) {
+        if (answer.min.includes('.') || answer.max.includes('.')) return 'A packed number holds whole numbers: write the lobby setting’s lowest and highest without a point.';
+        if (Number(answer.min) < Number(answer.low) || Number(answer.max) > Number(answer.high)) {
+          return `The lobby setting goes from ${answer.min.trim()} to ${answer.max.trim()}: keep it within what the packed variable holds, ${answer.low.trim()} to ${answer.high.trim()}.`;
+        }
+      }
       return null;
     },
   });
@@ -5723,11 +8271,41 @@ async function editTags(buffer, variable) {
     wanted.Hud = !answer.hud ? null : same ? hud : `@Hud("${answer.label.trim()}"${answer.location === 'Left' ? '' : `, location: ${answer.location}`})`;
     wanted.Inspect = answer.inspect ? inspect ?? '@Inspect' : null;
   }
+  if (packKind) {
+    const same = packed && (packKind !== 'number' || (answer.low.trim() === packedRange.low && answer.high.trim() === packedRange.high));
+    wanted.Packed = !answer.packed ? null : same ? packed : `@Packed${packKind === 'number' ? `(${answer.low.trim()}, ${answer.high.trim()})` : ''}`;
+  }
+  if (compressed || compressible) {
+    const precision = answer.precision.trim();
+    wanted.Compressed = !answer.compressed ? null : compressed && precision === compressedPrecisionWritten(compressed) ? compressed
+      : `@Compressed${precision ? `(${precision})` : ''}`;
+  }
   const text = edits.setTags(buffer.index, variable, wanted);
   if (text === null) { toast('Nothing changed.'); return; }
   await applyText(buffer, text);
-  const said = [answer.hud && 'on the screen', answer.inspect && 'logged to the Workshop Inspector', answer.setting && 'a lobby setting'].filter(Boolean);
-  toast(said.length ? `${variable.name} is ${said.join(', ').replace(/, ([^,]*)$/, ' and $1')}.` : `${variable.name} has no tags now.`, 6000);
+  const said = [answer.hud && 'on the screen', answer.inspect && 'logged to the Workshop Inspector', answer.setting && 'a lobby setting',
+    answer.packed && 'packed into bits of a shared variable', answer.compressed && 'compressed'].filter(Boolean);
+  toast((said.length ? `${variable.name} is ${said.join(', ').replace(/, ([^,]*)$/, ' and $1')}.` : `${variable.name} has no tags now.`)
+    + (answer.packed && !packed ? ' The PACKED card below shows its bits and what each use costs.' : '')
+    + (answer.compressed && !compressed ? ' The COMPRESSED card below shows its text and what it saves; rules that run at the start wait for Decompressed().' : ''), 8000);
+}
+
+/** Why @Packed(lowest, highest) can't be given these numbers, or null: whole numbers, the highest above the lowest, at
+ * most 24 bits apart, holding the starting value written out (Packing.cs says the same). */
+function packedRangeProblem(variable, answer) {
+  const whole = /^-?\d+$/;
+  const lowText = answer.low.trim(), highText = answer.high.trim();
+  if (!whole.test(lowText) || !whole.test(highText)) return 'A packed number holds whole numbers: give the lowest and highest it holds as whole numbers, such as 0 and 15.';
+  const low = Number(lowText), high = Number(highText);
+  if (high <= low) return 'The highest value it holds must be above the lowest.';
+  if (Math.abs(low) > 16777215 || Math.abs(high) > 16777215 || high - low > 16777215) {
+    return 'A workshop variable holds whole numbers exactly up to 16,777,215 (24 bits): keep the lowest and highest within that.';
+  }
+  const start = variable.value?.k === 'number' ? Number(variable.value.value) : null;
+  if (start !== null && !Number.isNaN(start) && (start < low || start > high || !Number.isInteger(start))) {
+    return `It starts as ${start}, which a packed number from ${low} to ${high} can’t hold.`;
+  }
+  return null;
 }
 
 // What "+ Add … variable" offers a variable to hold: one value, or one of the library's collections or timers.
@@ -5789,7 +8367,7 @@ async function addVariable(buffer, scope) {
   const typeless = holds => COLLECTIONS[holds]?.args === 0;
   const answer = await askFields({
     title: `New ${scope} variable`,
-    message: `Name it with letters, digits and _ only. A list, queue, set or dictionary starts empty${scope === 'player' ? ', one for each player' : ''}; a cooldown starts ready, and a timer or stopwatch stopped; Any holds any value.`,
+    message: `Name it with letters, digits and _ only. ${scope === 'team' ? "A team variable has a value for each team, kept in one global variable: code uses a team's as TeamOf(EventPlayer()).name, or the name alone in a rule for each player. " : ''}A list, queue, set or dictionary starts empty${scope === 'player' ? ', one for each player' : scope === 'team' ? ', one for each team' : ''}; a cooldown starts ready, and a timer or stopwatch stopped; Any holds any value. A Position or a Direction is a Vector, and Seconds, Meters, Degrees or Radians a Number: the compiler warns when a value of another kind is given to it.`,
     okLabel: 'Add variable',
     fields: [
       { key: 'name', label: 'Name' },
@@ -5816,7 +8394,7 @@ async function addVariable(buffer, scope) {
       const problem = nameProblem(name);
       if (problem) return problem;
       const known = symbols();
-      if (outlineOf(buffer).variables.some(variable => variable.name === name) || known.globals.has(name) || known.players.has(name)) {
+      if (outlineOf(buffer).variables.some(variable => variable.name === name) || known.globals.has(name) || known.players.has(name) || known.teams.has(name)) {
         return `There is a variable called ${name} already.`;
       }
       if (!holds) return typeProblem(type.trim());
@@ -5833,7 +8411,7 @@ async function addVariable(buffer, scope) {
     : typeless(holds) ? holds
     : holds === 'Dictionary' ? `Dictionary<${type}, ${answer.valueType.trim()}>` : `${holds}<${type}>`;
   const original = buffer.text;
-  const declaration = variableInsertion(buffer, scope, `${scope === 'global' ? 'globalvar' : 'playervar'} ${declared} ${name};`);
+  const declaration = variableInsertion(buffer, scope, `${scope === 'global' ? 'globalvar' : scope === 'team' ? 'teamvar' : 'playervar'} ${declared} ${name};`);
   let text = edits.applyEdits(original, [declaration]);
 
   // A collection needs the library's collections, and a timer its timers: the compiler says whether the mode has them.
@@ -6044,6 +8622,11 @@ function renderImports(main, buffer, imports) {
   main.append(h('section', { class: 'card' }, h('div', { class: 'card-body' }, h('table', { class: 'table' },
     imports.map(item => {
       const name = (item.file || '').replace(/^"|"$/g, '');
+      if (name.startsWith('@')) {
+        const found = packageOfImport(name);
+        return h('tr', { class: 'package-import' }, h('td', null, h('button', { type: 'button', class: 'link', onclick: () => openPackages(found?.name ?? null) }, name)),
+          h('td', { class: 'muted' }, found ? `Package ${found.name} ${found.version}, ${found.layer}: ${packageCostWords(found)}` : 'A package'));
+      }
       const resolved = name.startsWith('!') ? null : normalizePath(folder + '/' + name);
       const inProject = resolved && state.files.some(file => file.path === resolved);
       return h('tr', null, h('td', null, inProject
@@ -6071,6 +8654,1012 @@ function codeButton(buffer, range) {
   return h('button', { type: 'button', onclick: () => showCode(range) }, inVsCode ? 'Edit in the text editor' : 'Edit in Code view');
 }
 
+// ~ Packages ~
+// A package is a folder of OSTW code with a package.toml giving its name, its version, its layer (std, then systems, then
+// prefabs) and the most it costs (Parse/Packages.cs). ds.toml's [packages] lists those the project uses and the versions
+// it takes, a file imports one with import "@name";, and ds.lock keeps the exact versions a build used. Each compile
+// measures what importing each one adds (PackageUse.cs). The Packages box on the right lists them, the Packages page has
+// each one's details, and "+ Use package" adds one.
+
+const PACKAGES_HELP = [
+  'A package is a folder of OSTW code with a package.toml giving its name, its version, its layer and the most it costs. Packages are found in the project\'s packages folder (packages/<folder>/package.toml) and with OSTW-Expanded (ostw-library and pathfinding); ds.toml can give a folder elsewhere.',
+  'The layers go std, then systems, then prefabs. A std package adds nothing until its code is used, a systems package runs on its own with rules and variables of its own, and a prefab is a ready-made piece of a game. A package uses only packages of its own layer or below.',
+  'ds.toml\'s [packages] lists the packages the project uses and the versions it takes: "^1.4" takes 1.4.0 or later, before 2.0.0. A file imports one with import "@name"; (its entry) or import "@name/file.ostw"; (one of its files).',
+  'Lock writes ds.lock: the exact version of each package, where it was, and a hash of its files. Builds keep the locked versions while they suit ds.toml, and say when a package changed since. Compiling never writes it, and VS Code reads the same files.',
+  'What importing a package adds is measured by compiling it on its own with this build: its rules, variables, subroutines and elements. Its package.toml states the most it may add, and a package that adds more is said. Calls to its code cost what they compile to, where they are.',
+];
+
+/** The package the build uses that an import ("@name" or "@name/file") names. */
+function packageOfImport(text) {
+  const name = text.replace(/^@/, '').split(/[\\/]/)[0];
+  return (state.compile?.packages?.list ?? []).find(item => item.name === name) ?? null;
+}
+
+/** What importing a package adds, in a few words. */
+function packageCostWords(item) {
+  if (item.measured) return `adds ${item.measured.words}`;
+  return item.imported ? 'not measured' : 'not imported';
+}
+
+function packageLockWords(item) {
+  switch (item.lockState) {
+    case 'locked': return 'Locked in ds.lock';
+    case 'changed': return 'Changed since it was locked';
+    case 'other': return `ds.lock has ${item.lockedVersion}`;
+    case 'missing': return 'Not in ds.lock yet';
+    default: return 'Not locked';
+  }
+}
+
+/** Whether ds.lock should be written again: the project has a ds.toml, and the lock is missing, out of date or
+ * doesn't match a package ds.toml asks for. */
+function packagesNeedLock(packages) {
+  if (!packages?.file) return false;
+  return packages.problems.length > 0 || packages.list.some(item => item.lockState !== 'locked' && (item.declared || item.requiredBy.some(required => required.by !== 'an import')));
+}
+
+/** Whether the editor can write a package's measured cost into its package.toml: one in the project folder, measured,
+ * not std (which costs nothing), that doesn't state its cost or adds more than it states. (A package may state more
+ * than one build adds: its most, over every map.) */
+function canStateCost(item) {
+  const root = state.session.root.replace(/[\\/]$/, '');
+  if (!item.measured || item.layer === 'std' || !item.manifest?.startsWith(root + '/') && !item.manifest?.startsWith(root + '\\')) return false;
+  return !item.stated || ['rules', 'variables', 'subroutines', 'elements'].some(key => item.measured[key] > item.stated[key]);
+}
+
+/** The Packages box: the packages the build uses, what each adds, and the lock. */
+function renderPackagesBox(status) {
+  const packages = state.compile?.packages ?? null;
+  const list = packages?.list ?? [];
+  const failures = packages?.failures ?? [];
+  const needsLock = packagesNeedLock(packages);
+  status.append(h('section', { class: 'packages-box', 'aria-label': 'Packages' },
+    h('div', { class: 'build-head packages-head' }, h('h2', null, 'Packages'),
+      h('button', { type: 'button', class: 'link', onclick: () => { state.uses = null; state.activeNode = { k: 'packages' }; renderHelp(); } }, 'What is this?')),
+    list.length ? h('ul', { class: 'package-rows' }, list.map(item => h('li', { dataset: { package: item.name } },
+      h('button', { type: 'button', class: 'link package-row', title: `${item.name} ${item.version}: a ${item.layer} package, ${item.meaning}. ${item.whereInWords}.`, onclick: () => openPackages(item.name) },
+        span('package-name', item.name), ' ', span('muted', item.version), ' ', span('package-layer layer-' + item.layer, item.layer)),
+      item.problems.length ? span('package-flag ' + (item.problems.some(problem => problem.severity === 'error') ? 'error' : 'warning'), ` ${item.problems.length} to look at`) : null,
+      h('div', { class: 'package-sub muted' }, packageCostWords(item))))) : null,
+    // Not found, or no version found suits what it takes: the Packages page says which.
+    failures.map(failure => h('p', { class: 'package-note w-missing', title: failure.problem }, `${failure.name}: can't be used`)),
+    !list.length && !failures.length ? h('p', { class: 'package-note muted' }, 'None: code to use in a mode, each with its version and what it costs.') : null,
+    h('div', { class: 'package-buttons' },
+      h('button', { type: 'button', class: 'package-add', onclick: () => usePackage(currentBuffer()) }, '+ Package'),
+      needsLock ? h('button', { type: 'button', class: 'package-add lock-packages', onclick: () => lockPackages() }, packages.lockExists ? 'Lock again' : 'Lock') : null),
+    list.length && packages.lockExists && !needsLock ? h('p', { class: 'package-note muted' }, `Locked in ${relative(packages.lockFile)}.`) : null));
+}
+
+/** Opens the Packages page, at one package. */
+function openPackages(name = null) {
+  state.focusPackage = name;
+  select({ list: 'packages', ordinal: 0 });
+}
+
+function renderPackages(main, buffer) {
+  const packages = state.compile?.packages ?? null;
+  const list = packages?.list ?? [];
+  const needsLock = packagesNeedLock(packages);
+  main.append(h('div', { class: 'rule-head' }, h('h1', null, 'Packages'),
+    h('span', { class: 'head-tools' },
+      h('button', { type: 'button', onclick: () => usePackage(buffer) }, '+ Use package'),
+      needsLock ? h('button', { type: 'button', class: 'primary lock-packages', onclick: () => lockPackages() }, packages.lockExists ? 'Lock again' : 'Lock') : null)));
+  main.append(h('p', { class: 'help-doc' }, 'Code to use in a mode, each with its version, its layer and the most it costs. ds.toml\'s [packages] lists the '
+    + 'packages the project uses and the versions it takes; a file imports one with import "@name";. Lock keeps the exact versions in ds.lock, '
+    + 'so every build uses them. Std packages add nothing until their code is used; systems run on their own; prefabs are ready-made pieces of a game.'));
+  if (!packages) {
+    main.append(h('p', { class: 'empty-note' }, 'This project uses no packages yet. "+ Use package" adds one to ds.toml and imports it here.'));
+    return;
+  }
+  // The project's own: all about ds.lock, and warnings.
+  if (packages.problems.length) main.append(h('div', { class: 'page-problems' }, problemMessages(packages.problems.map(message => ({ severity: 'warning', message })))));
+  for (const failure of packages.failures)
+    main.append(h('section', { class: 'card package-card', dataset: { package: failure.name } },
+      h('div', { class: 'card-head' }, `${failure.name.toUpperCase()} · CAN'T BE USED`),
+      h('div', { class: 'card-body' }, h('p', { class: 'w-missing' }, failure.problem),
+        failure.declared ? h('div', { class: 'package-buttons' },
+          !failure.path ? h('button', { type: 'button', onclick: () => changePackageVersions(failure) }, 'Change versions') : null,
+          h('button', { type: 'button', class: 'danger', onclick: () => removePackage(failure) }, 'Take out of ds.toml')) : null)));
+  for (const item of list) main.append(packageCard(buffer, item));
+  if (state.focusPackage) {
+    const card = main.querySelector(`.package-card[data-package="${CSS.escape(state.focusPackage)}"]`);
+    state.focusPackage = null;
+    if (card) requestAnimationFrame(() => card.scrollIntoView({ block: 'start' }));
+  }
+}
+
+function packageCard(buffer, item) {
+  const over = key => item.measured && item.stated && item.measured[key] > item.stated[key];
+  const costRow = (label, key) => h('tr', { dataset: { cost: key } }, h('th', null, label),
+    h('td', { class: over(key) ? 'w-missing' : '' }, item.measured ? item.measured[key].toLocaleString() : '—'),
+    h('td', null, item.stated ? item.stated[key].toLocaleString() : '—'));
+  // A package only other packages use is in ds.lock, with the versions they take; one a file imports by name alone isn't.
+  const versions = item.declared
+    ? `ds.toml takes ${item.requirement ? `${item.requirement} (${item.requirementWords ?? item.requirement})` : 'any version'}${item.path ? `, from ${item.path}` : ''}`
+    : item.requiredBy.some(required => required.by !== 'an import') ? 'Not in ds.toml: the packages that use it give the versions it takes'
+    : 'Not in ds.toml: its version isn\'t checked or locked';
+  // Why it isn't measured, or what the numbers leave out. What is wrong with its cost is with its problems below.
+  const costNote = !item.imported ? 'Not imported yet: what it adds is measured once a file imports it.'
+    : !item.measured && !item.measureProblem ? 'Not measured while it has errors.'
+    : item.layer === 'std' ? 'A std package adds nothing until its code is used. Calls to its code cost what they compile to, where they are.'
+    : 'Calls to its code cost what they compile to, where they are.';
+  const importedHere = (outlineOf(buffer).imports ?? []).some(found => /^"?@([^"/\\]+)/.exec(found.file || '')?.[1] === item.name);
+  return h('section', { class: 'card package-card', dataset: { package: item.name } },
+    h('div', { class: 'card-head' }, `${item.name.toUpperCase()} ${item.version} · ${item.layer.toUpperCase()}`),
+    h('div', { class: 'card-body' },
+      h('p', { class: 'help-doc' }, `A ${item.layer} package: ${item.meaning}.${item.description ? ' ' + item.description : ''}`),
+      h('table', { class: 'table package-facts' },
+        h('tr', null, h('th', null, 'From'), h('td', null, item.whereInWords[0].toUpperCase() + item.whereInWords.slice(1))),
+        h('tr', null, h('th', null, 'Versions'), h('td', null, versions)),
+        h('tr', null, h('th', null, 'Asked for by'), h('td', null, item.requiredBy.map(required => `${required.by} (${required.requirement})`).join('; '))),
+        item.uses.length ? h('tr', null, h('th', null, 'Uses'), h('td', null, item.uses.join(', '))) : null,
+        h('tr', null, h('th', null, 'ds.lock'), h('td', { class: item.lockState === 'locked' ? '' : 'w-missing' }, packageLockWords(item)))),
+      h('table', { class: 'table package-cost' },
+        h('tr', null, h('th', null, 'Cost'), h('th', null, 'Importing it adds'), h('th', null, 'It states at most')),
+        costRow('Rules', 'rules'), costRow('Variables', 'variables'), costRow('Subroutines', 'subroutines'), costRow('Elements', 'elements')),
+      h('p', { class: 'muted package-cost-note' }, costNote),
+      item.problems.length ? h('div', { class: 'page-problems package-problems' }, problemMessages(item.problems)) : null,
+      h('div', { class: 'package-buttons' },
+        item.declared && !importedHere ? h('button', { type: 'button', onclick: () => importPackage(buffer, item.name) }, `Import it in ${buffer.path.split(/[\\/]/).pop()}`) : null,
+        item.declared && !item.path ? h('button', { type: 'button', onclick: () => changePackageVersions(item) }, 'Change versions') : null,
+        canStateCost(item) ? h('button', { type: 'button', class: 'state-cost', onclick: () => stateCost(item) }, 'State this cost') : null,
+        item.declared ? h('button', { type: 'button', class: 'danger', onclick: () => removePackage(item) }, 'Take out') : null)));
+}
+
+/** Adds a package: to ds.toml's [packages], and its import to the file that is open. */
+async function usePackage(buffer) {
+  let found;
+  try { found = await api('packages'); } catch (error) { toast('Could not read the packages: ' + error.message, 8000); return; }
+  const declared = new Set(found.declared.map(item => item.name));
+  const usable = found.available.map(group => ({ ...group, versions: group.versions.filter(version => !version.problems.length) }))
+    .filter(group => group.versions.length && !declared.has(group.name));
+  if (!usable.length) {
+    toast(`Every package found is in ds.toml already. A package is a folder with a package.toml: put one in ${relative(found.folder)}.`, 8000);
+    return;
+  }
+  const fields = [
+    { key: 'name', label: 'Package', value: usable[0].name, choices: usable.map(group => [group.name,
+      `${group.name} ${group.versions[0].version} · ${group.versions[0].layer} · ${group.versions[0].whereInWords}${group.versions[0].description ? ' — ' + group.versions[0].description.slice(0, 80) : ''}`]) },
+  ];
+  if (buffer) fields.push({ key: 'import', label: `Import it in ${buffer.path.split(/[\\/]/).pop()}`, checkbox: true, value: true });
+  const answer = await askFields({
+    title: 'Use a package',
+    message: `It is added to ${relative(found.file)}'s [packages], taking its newest version's minor versions and fixes (^major.minor). Lock afterwards to keep the exact version in ds.lock.`,
+    fields, okLabel: 'Use it',
+  });
+  if (!answer) return;
+  const group = usable.find(item => item.name === answer.name);
+  const [major, minor] = group.versions[0].version.split('.');
+  try { await api('setpackage', { name: group.name, requirement: `^${major}.${minor}` }); }
+  catch (error) { toast('Could not change ds.toml: ' + error.message, 8000); return; }
+  if (buffer && answer.import) await importPackage(buffer, group.name, false);
+  toast(`Added ${group.name} ^${major}.${minor} to ds.toml${buffer && answer.import ? ` and its import to ${buffer.path.split(/[\\/]/).pop()}` : ''}. Lock to keep its exact version.`, 6000);
+  scheduleCompile(0);
+}
+
+/** Adds import "@name"; after the file's imports, or at its top. */
+async function importPackage(buffer, name, tell = true) {
+  const index = buffer.index;
+  const line = `import "@${name}";`;
+  const last = outlineOf(buffer).imports.at(-1);
+  const edit = last ? lineInsertion(index, index.lineEndWithBreak(index.position(index.end(last.r))[0]), line) : [0, 0, line + index.eol + index.eol];
+  await applyText(buffer, edits.applyEdits(index.text, [edit]));
+  if (tell) toast(`Imported ${name} in ${buffer.path.split(/[\\/]/).pop()}.`, 4000);
+}
+
+async function lockPackages() {
+  let result;
+  try { result = await api('lock'); } catch (error) { toast('Could not lock the packages: ' + error.message, 10000); return; }
+  toast(result.message, 6000);
+  scheduleCompile(0);
+}
+
+async function changePackageVersions(item) {
+  const requirement = (await askText({
+    title: `Versions of ${item.name} to take`,
+    message: `Like "^1.4" (1.4.0 or later, before 2.0.0), "~1.4" (before 1.5.0), "=1.4.2", or ">=1.2, <2". `
+      + (item.version ? `This build uses ${item.version}.` : 'No version here suits what it takes now.'),
+    value: item.requirement ?? '', placeholder: '^1.0', okLabel: 'Change',
+  }))?.trim();
+  if (!requirement || requirement === item.requirement) return;
+  try { await api('setpackage', { name: item.name, requirement }); }
+  catch (error) { toast(error.message, 10000); return; }
+  toast(`${item.name} takes ${requirement} now. Lock again to keep the version it uses.`, 6000);
+  scheduleCompile(0);
+}
+
+async function removePackage(item) {
+  const answer = await ask({
+    title: `Take ${item.name} out of ds.toml?`,
+    message: 'It is taken out of [packages]. The files that import it still do: take those imports out too.',
+    buttons: [{ label: 'Cancel', value: 'cancel' }, { label: 'Take out', value: 'remove', class: 'danger', autofocus: true }],
+  });
+  if (answer !== 'remove') return;
+  try { await api('setpackage', { name: item.name, requirement: null }); }
+  catch (error) { toast('Could not change ds.toml: ' + error.message, 8000); return; }
+  toast(`Took ${item.name} out of ds.toml.`, 4000);
+  scheduleCompile(0);
+}
+
+/** Writes what importing a package adds into its package.toml's [cost]. */
+async function stateCost(item) {
+  try { await api('statecost', { name: item.name, cost: item.measured }); }
+  catch (error) { toast(error.message, 10000); return; }
+  toast(`Wrote ${item.measured.words} into ${item.name}'s package.toml as its cost.`, 6000);
+  scheduleCompile(0);
+}
+
+// ~ Builds: #if lines and map builds ~
+// Lines starting with #if, #elif, #else and #endif choose the code a build compiles (Directives.cs), and a build for
+// some maps leaves out what CurrentMap() tests say is for other maps (MapBuilds.cs). The build is ds.toml's symbols and
+// maps, set in the Build box on the right. The page gets each file parsed as the build compiles it, with its #if lines
+// and the parts the build leaves out beside it: the Basic view shows those as rows of their own between the actions.
+
+/** A build as text, to compare two: its symbols and maps. */
+function buildKey(build = state.build) {
+  return JSON.stringify([build?.symbols ?? [], build?.maps ?? []]);
+}
+
+/** ds.toml's remove_dead_code and optimize_output (DeadCode.cs): what the compile leaves out changes with them. */
+function deadKey(build = state.build) {
+  return JSON.stringify([build?.deadCode ?? true, build?.optimize ?? true]);
+}
+
+/** Changes the build: kept in ds.toml, then the files are shown and compiled as it builds them. */
+async function setBuild(symbols, maps, deadCode) {
+  let build;
+  try {
+    // Dead code (DeadCode.cs): written to ds.toml only when it changes.
+    build = await api('setbuild', deadCode === undefined ? { symbols, maps } : { symbols, maps, deadCode });
+  } catch (error) {
+    toast('Could not keep the build in ds.toml: ' + error.message, 8000);
+    return;
+  }
+  await adoptBuild(build);
+}
+
+/** Reads the build again: ds.toml was changed elsewhere. */
+async function refreshBuild() {
+  let build;
+  try { build = await api('build'); } catch { return; }
+  if (buildKey(build) !== buildKey() || deadKey(build) !== deadKey() || String(build.used) !== String(state.build?.used)) await adoptBuild(build);
+}
+
+/**
+ * Takes a new build. The files with #if lines are parsed again, as their actions and the names they declare change
+ * with it, and the mode is compiled again.
+ */
+async function adoptBuild(build) {
+  const buffer = currentBuffer();
+  const open = openPlace(buffer);
+  // Dead code left out or in: the last compile is out of date, though the files and the symbols are the same.
+  if (state.compile && deadKey(build) !== deadKey()) state.compile = { ...state.compile, key: null };
+  state.build = build;
+  await Promise.all([...state.buffers.values()].filter(other => other.parse?.directives).map(reparse));
+  if (open) reopen(buffer, open);
+  for (const [path, known] of [...state.projectSymbols]) if (known.hasIf && !state.buffers.has(path)) state.projectSymbols.delete(path);
+  state.symbolsVersion++;
+  scheduleCompile(0);
+  render();
+  collectProjectSymbols();
+}
+
+/** The lists of an item's own pages (state.open's member, ctor or crule): a class's methods, constructors and rules, a
+ * machine's states. */
+const OPEN_PARTS = {
+  member: item => item.k === 'machine' ? item.states : item.members,
+  ctor: item => item.constructors,
+  crule: item => item.rules,
+};
+
+/**
+ * Where the open page's item is in the file: { list, first, last } (its lines), and for a page of one of its own
+ * (a class's method or rule) which list that is in and its first line. A build change keeps the text, so the lines
+ * find the same item after it, though other items before it may come and go.
+ */
+function openPlace(buffer) {
+  if (!buffer?.parse) return null;
+  const { list, ordinal } = state.open;
+  if (list === 'leftout') {
+    const range = buffer.parse.directives?.leftOut?.[ordinal];
+    return range ? { list, first: range[0], last: range[1] } : null;
+  }
+  const item = outlineOf(buffer)[list]?.[ordinal];
+  if (!item?.r) return null;
+  const part = Object.keys(OPEN_PARTS).find(key => state.open[key] !== undefined);
+  const inner = part ? OPEN_PARTS[part](item)?.[state.open[part]]?.r?.[0] : undefined;
+  return { list, first: item.r[0], last: item.r[2], part, inner };
+}
+
+/** Opens the item that was open before the build changed: the same one, the part that leaves it out now, or the item
+ * the left-out part that was open holds, now built. A class's method or rule is found by its line too: when the build
+ * leaves it out now, the class opens. */
+function reopen(buffer, { list, first, last, part, inner }) {
+  const lists = outlineOf(buffer);
+  const leftOut = buffer.parse?.directives?.leftOut ?? [];
+  if (list !== 'leftout') {
+    const ordinal = (lists[list] || []).findIndex(item => item.r?.[0] === first);
+    if (ordinal >= 0) {
+      const open = { ...state.open, ordinal };
+      if (inner !== undefined) {
+        const index = (OPEN_PARTS[part](lists[list][ordinal]) || []).findIndex(other => other.r?.[0] === inner);
+        if (index >= 0) open[part] = index;
+        else { delete open[part]; delete open.set; }
+      }
+      state.open = open;
+      return;
+    }
+    const at = leftOut.findIndex(([from, to]) => first >= from && first <= to);
+    if (at >= 0) state.open = { list: 'leftout', ordinal: at };
+    return;
+  }
+  const same = leftOut.findIndex(([from]) => from === first);
+  if (same >= 0) { state.open = { list: 'leftout', ordinal: same }; return; }
+  for (const [name, items] of Object.entries(lists)) {
+    const ordinal = items.findIndex(item => item.r && item.r[0] >= first && item.r[0] <= last);
+    if (ordinal >= 0 && name !== 'variables' && name !== 'imports') { state.open = { list: name, ordinal }; return; }
+  }
+}
+
+/** The symbols to offer: those the project's #if lines test (the open files as they are now) and the build's own. */
+function buildSymbols() {
+  const names = new Set([...(state.build?.used ?? []), ...(state.build?.symbols ?? [])]);
+  for (const buffer of state.buffers.values()) for (const name of buffer.parse?.directives?.symbols ?? []) names.add(name);
+  // The game's checks (assert) are checked in builds with DEBUG (Asserts.cs).
+  if (state.compile?.asserts?.count) names.add('DEBUG');
+  return [...names].sort();
+}
+
+/** The Build box: the symbols #if lines test, ticked when the build has them, and the maps it is for. */
+function renderBuild(status) {
+  const build = state.build;
+  if (!build) return;
+  const members = state.vocabulary?.enums.get('Map')?.members ?? [];
+  const mapName = code => members.find(member => member.code === code)?.name ?? code;
+  const symbols = buildSymbols();
+  const leftOutRules = compileIsCurrent() ? state.compile.leftOutRules ?? [] : [];
+  status.append(h('section', { class: 'build-box', 'aria-label': 'Build' },
+    h('div', { class: 'build-head' }, h('h2', null, 'Build'),
+      h('button', { type: 'button', class: 'link', onclick: () => { state.uses = null; state.activeNode = { k: 'build' }; renderHelp(); } }, 'What is this?')),
+    h('div', { class: 'build-line' }, span('build-label', 'Symbols'),
+      h('span', { class: 'build-values' },
+        symbols.map(symbol => h('label', { class: 'build-symbol', title: buildSymbolTitle(symbol) },
+          h('input', {
+            type: 'checkbox', checked: build.symbols.includes(symbol), dataset: { symbol },
+            onchange: event => setBuild(event.target.checked ? [...build.symbols, symbol] : build.symbols.filter(other => other !== symbol), build.maps),
+          }),
+          symbol)),
+        h('button', { type: 'button', class: 'build-add', onclick: () => addBuildSymbol() }, '+ Symbol'))),
+    h('div', { class: 'build-line' }, span('build-label', 'Maps'),
+      h('span', { class: 'build-values' },
+        build.maps.length ? build.maps.map(code => h('span', { class: 'build-map', dataset: { map: code } }, mapName(code),
+          h('button', { type: 'button', title: `Stop building for ${mapName(code)}`, 'aria-label': `Remove ${mapName(code)}`,
+            onclick: () => setBuild(build.symbols, build.maps.filter(other => other !== code)) }, '×')))
+          : span('muted', 'Every map'),
+        h('select', {
+          class: 'build-add-map', 'aria-label': 'Add a map',
+          onchange: event => { if (event.target.value) setBuild(build.symbols, [...build.maps, event.target.value]); },
+        },
+        h('option', { value: '' }, build.maps.length ? 'Add a map…' : 'Build for one map…'),
+        members.filter(member => !build.maps.includes(member.code)).map(member => h('option', { value: member.code }, member.name))))),
+    buildChecksLine(),
+    buildDeadCodeLine(),
+    leftOutRules.length ? h('p', { class: 'build-note left-out-rules', title: leftOutRules.join('\n') },
+      `Left out ${leftOutRules.length} rule${leftOutRules.length === 1 ? '' : 's'} for other maps: ${leftOutRules.slice(0, 3).join(', ')}${leftOutRules.length > 3 ? '…' : ''}`) : null,
+    h('p', { class: 'build-note muted' }, build.exists ? `Kept in ${relative(build.file)}, which VS Code builds with too.`
+      : `Changing it makes ${relative(build.file)} to keep it in.`)));
+}
+
+function buildSymbolTitle(symbol) {
+  const has = state.build?.symbols.includes(symbol);
+  const checks = symbol === 'DEBUG' ? state.compile?.asserts?.count ?? 0 : 0;
+  return `${has ? 'This build has' : 'This build doesn\'t have'} ${symbol}: the lines after #if ${symbol} are ${has ? '' : 'not '}built`
+    + (checks ? `, and the game's ${checks === 1 ? 'check (assert) is' : `${checks} checks (assert) are`} ${has ? 'checked' : 'left out'}.` : '.');
+}
+
+/** The Build box's line for the game's checks (assert, Asserts.cs): how many, and whether this build checks them. */
+function buildChecksLine() {
+  const asserts = state.compile?.asserts;
+  if (!asserts?.count) return null;
+  const count = `${asserts.count} check${asserts.count === 1 ? '' : 's'} (assert)`;
+  return h('p', { class: 'build-note build-checks' + (asserts.checked ? '' : ' muted') },
+    asserts.checked
+      ? `${count} checked in this build, which has DEBUG: ${asserts.elements} element${asserts.elements === 1 ? '' : 's'}.`
+      : `${count} left out of this build: tick DEBUG to check ${asserts.count === 1 ? 'it' : 'them'}.`);
+}
+
+// ~ Dead code (DeadCode.cs) ~
+// What can never make a difference to the game is left out of the workshop code: variables set but never used, rules and
+// parts of ifs that never run, subroutines never called. A variable never set is 0 where it is used. ds.toml's
+// remove_dead_code (on unless it says false) turns it off; it needs optimize_output on. The Build box has its line, the
+// Dead code page lists what was left out with links, and the outline, the variables and the rows say so where it is.
+
+const DEAD_CODE_TITLE = 'Leaves out of the workshop code what can never make a difference to the game: variables set but never used, '
+  + 'rules and parts of ifs that never run, and subroutines never called. Kept in ds.toml as remove_dead_code.';
+
+/** The last compile's dead code, when it is current. */
+function deadCodeNow() {
+  return compileIsCurrent() ? state.compile?.deadCode ?? null : null;
+}
+
+/** What a build left out, in words: "3 variables never used, 1 rule that never runs". */
+function deadCodeSummary(dead) {
+  const parts = [];
+  const add = (count, one, many) => { if (count) parts.push(`${count} ${count === 1 ? one : many}`); };
+  add(dead.neverUsed.length, 'variable never used', 'variables never used');
+  add(dead.neverSet.length, 'variable always 0', 'variables always 0');
+  add(dead.neverRun.length, 'rule that never runs', 'rules that never run');
+  add(dead.branches, 'branch that never runs', 'branches that never run');
+  add(dead.neverCalled.length, 'subroutine never called', 'subroutines never called');
+  add(dead.nothingLeft.length, 'rule with nothing left to do', 'rules with nothing left to do');
+  return parts.join(', ');
+}
+
+/** The Build box's line for dead code: a box to leave it out, and what this build left out, with its page. */
+function buildDeadCodeLine() {
+  const build = state.build;
+  const on = build.deadCode ?? true;
+  const dead = deadCodeNow();
+  const summary = dead?.ran ? deadCodeSummary(dead) : '';
+  const words = !on ? 'Left in: the workshop code has all that is compiled.'
+    : build.optimize === false ? 'Needs optimize_output on in ds.toml.'
+    : !dead?.ran ? ''
+    : summary ? `Leaves out ${dead.saved} element${dead.saved === 1 ? '' : 's'}: ${summary}.`
+    : 'Nothing is dead.';
+  return h('div', { class: 'build-line build-dead-code' }, span('build-label', 'Dead code'),
+    h('span', { class: 'build-values' },
+      h('label', { class: 'build-toggle', title: DEAD_CODE_TITLE },
+        h('input', { type: 'checkbox', class: 'dead-code-toggle', checked: on, onchange: event => setBuild(build.symbols, build.maps, event.target.checked) }),
+        'Leave out'),
+      words ? span('build-dead-words', words) : null,
+      summary ? h('button', { type: 'button', class: 'link dead-code-open', onclick: () => select({ list: 'deadcode', ordinal: 0 }) }, 'See what') : null));
+}
+
+// Each kind of finding: its card, its tag, and its hint (as VS Code's says it, DeadCode.HintOf).
+const DEAD_CODE_GROUPS = [
+  { kind: 'unused', title: 'Variables never used', note: 'Set, but nothing reads them: their sets are left out.', tag: 'never used',
+    hint: 'Set but never used: its sets are left out of the workshop code' },
+  { kind: 'unset', title: 'Variables always 0', note: 'Never set to anything else: where they are used, the workshop code has 0.', tag: 'always 0',
+    hint: 'Always 0: it is never set to anything else, so its uses are 0 in the workshop code' },
+  { kind: 'never runs', title: 'Rules that never run', note: 'A condition of each is never true.', tag: 'never runs',
+    hint: 'Never runs: a condition of it is never true, so it is left out of the workshop code' },
+  { kind: 'branch', title: 'Parts of ifs that never run', note: 'Their tests always come out the same.', tag: 'never runs',
+    hint: 'Never runs: its test always comes out the same, so it is left out of the workshop code' },
+  { kind: 'uncalled', title: 'Subroutines never called', note: 'Nothing calls them, or the calls were left out.', tag: 'never called',
+    hint: 'Never called: it is left out of the workshop code' },
+  { kind: 'nothing left', title: 'Rules with nothing left to do', note: 'All they did was dead.', tag: 'does nothing',
+    hint: 'Does nothing once dead code is left out, so it is left out of the workshop code' },
+];
+
+/** A dead-code tag's hover: why it is left out. */
+function deadTitle(finding) {
+  const group = DEAD_CODE_GROUPS.find(group => group.kind === finding.kind);
+  return group ? `${group.hint} (ds.toml's remove_dead_code)` : '';
+}
+
+/** What a finding's row says: its name, or for a part of an if, its first line. */
+function deadFindingName(finding) {
+  if (finding.kind !== 'branch') return finding.name;
+  const buffer = state.buffers.get(finding.file);
+  const line = buffer?.index.lineText(finding.r[0]).slice(finding.r[1]).trim();
+  return line ? line.slice(0, 80) : finding.name === 'if' ? 'If' : 'Else';
+}
+
+/** The Dead code page: what this build left out, by kind, each with a link to where the code says it. */
+function renderDeadCode(main) {
+  const dead = deadCodeNow() ?? state.compile?.deadCode;
+  const on = state.build?.deadCode ?? true;
+  main.append(h('div', { class: 'rule-head' }, h('h1', null, 'Dead code'),
+    h('span', { class: 'head-tools' },
+      h('label', { class: 'build-toggle', title: DEAD_CODE_TITLE },
+        h('input', { type: 'checkbox', class: 'dead-code-toggle', checked: on, onchange: event => setBuild(state.build.symbols, state.build.maps, event.target.checked) }),
+        'Leave out'))));
+  main.append(h('p', { class: 'help-doc' }, DEAD_CODE_HELP[0]));
+  if (!dead?.ran) {
+    main.append(h('div', { class: 'sealed' }, h('strong', null, on ? 'Not left out in this build' : 'Left in'),
+      h('p', null, on ? 'It needs optimize_output on in ds.toml.' : 'Tick "Leave out" to leave it out of the workshop code.')));
+    return;
+  }
+  const summary = deadCodeSummary(dead);
+  main.append(h('p', { class: 'dead-code-total' }, summary
+    ? `This build leaves out ${dead.saved} element${dead.saved === 1 ? '' : 's'} (${dead.before} → ${dead.after}): ${summary}.`
+    : 'Nothing is dead in this build.'));
+  for (const group of DEAD_CODE_GROUPS) {
+    const found = (dead.findings ?? []).filter(finding => finding.kind === group.kind);
+    if (!found.length) continue;
+    main.append(h('section', { class: 'card dead-code-card', dataset: { kind: group.kind } },
+      h('div', { class: 'card-head' }, `${group.title.toUpperCase()} (${found.length})`, span('card-note', group.note)),
+      h('div', { class: 'card-body' }, h('ul', { class: 'rows' }, found.map(finding => h('li', { class: 'row dead-code-row' },
+        h('button', { type: 'button', class: 'link dead-code-link', onclick: () => goToProblem({ file: finding.file, r: finding.r }) },
+          span('dead-code-name', deadFindingName(finding))),
+        span('muted', ` ${relative(finding.file)} · line ${finding.r[0] + 1}`)))))));
+  }
+  // The compiler's own variables and rules: counted above, and not in the code to go to.
+  const named = new Set((dead.findings ?? []).map(finding => finding.name));
+  const own = [...dead.neverUsed, ...dead.neverSet].filter(name => !named.has(name));
+  if (own.length) main.append(h('p', { class: 'muted dead-code-own' }, `Also the compiler's own: ${own.slice(0, 12).join(', ')}${own.length > 12 ? '…' : ''}.`));
+}
+
+/** The finding of the last compile that leaves out an item of the outline (a rule, a subroutine), or null. */
+function deadFindingIn(buffer, item, kinds) {
+  const dead = deadCodeNow();
+  if (!dead?.findings || !item?.r) return null;
+  return dead.findings.find(finding => kinds.includes(finding.kind) && finding.file === buffer.path && contains(item.r, finding.r[0], finding.r[1])) ?? null;
+}
+
+/** A variable's tag when the last compile left it out: "never used", "always 0". */
+function deadChips(buffer, variable) {
+  const dead = deadCodeNow();
+  const at = variable.nameR;
+  const finding = at && dead?.findings?.find(finding => (finding.kind === 'unused' || finding.kind === 'unset') && finding.file === buffer.path
+    && finding.r[0] === at[0] && finding.r[1] === at[1]);
+  if (!finding) return [];
+  const group = DEAD_CODE_GROUPS.find(group => group.kind === finding.kind);
+  return [h('span', { class: 'member-tag dead-tag', title: deadTitle(finding) }, group.tag)];
+}
+
+/** The part of an if that never runs that a row is in (its If row, or a row inside), or null. */
+function deadBranchAt(buffer, row) {
+  const dead = deadCodeNow();
+  if (!dead?.findings) return null;
+  const range = row.statement?.r ?? row.range;
+  if (!range) return null;
+  return dead.findings.find(finding => finding.kind === 'branch' && finding.file === buffer.path && (
+    row.statement?.k === 'if' ? (finding.r[0] === range[0] && finding.r[1] === range[1]) || inside(finding.r, range)
+      : inside(finding.r, range))) ?? null;
+}
+
+/** Whether a range is inside another (both [line, character, line, character]). */
+function inside(outer, range) {
+  return contains(outer, range[0], range[1]) && contains(outer, range[2], range[3]);
+}
+
+const DEAD_CODE_HELP = [
+  'What can never make a difference to the game is left out of the workshop code: a variable set but never used (and what only it reads), a rule whose condition is never true, a part of an if whose test always comes out the same, a subroutine nothing calls, and a rule left with nothing to do. A variable never set to anything but 0 is 0 where it is used. A rule written with no actions (a title, or credits) stays.',
+  'Tests are worked out from the values a variable is ever set to: a door only ever set to false is never 1. A rule that is disabled, or has a disabled part, is left as it is, and all it names is kept. It is on unless ds.toml says remove_dead_code = false, and needs optimize_output on. VS Code fades what is left out.',
+];
+
+async function addBuildSymbol() {
+  const name = (await askText({
+    title: 'Add a symbol to the build',
+    message: 'A symbol is a name #if lines test, like DEBUG: lines between "#if DEBUG" and "#endif" are built only when the build has DEBUG.',
+    placeholder: 'DEBUG', okLabel: 'Add',
+  }))?.trim();
+  if (!name) return;
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name === 'true' || name === 'false') {
+    toast('A symbol is one name: letters, digits and _, not starting with a digit.', 6000);
+    return;
+  }
+  if (!state.build.symbols.includes(name)) await setBuild([...state.build.symbols, name], state.build.maps);
+}
+
+/** The file's #if lines (Directives.cs) for the build, in order: { k, cond, line, r, live, on, depth, names }. */
+function directivesOf(buffer) {
+  return buffer?.parse?.directives?.lines ?? [];
+}
+
+/**
+ * The #if parts a line is in, outermost first. For each #if around it: its #if, #elif and #else lines up to the line
+ * (`parts`), and the one whose part holds the line (`part`).
+ */
+function buildPartsAt(buffer, line) {
+  const open = [];
+  for (const directive of directivesOf(buffer)) {
+    if (directive.line >= line) break;
+    if (directive.k === 'if') open.push({ part: directive, parts: [directive] });
+    else if (directive.k === 'endif') open.pop();
+    else if (open.length) {
+      open.at(-1).part = directive;
+      open.at(-1).parts.push(directive);
+    }
+  }
+  return open;
+}
+
+const SYMBOL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** What a condition needs, in a few words: "with DEBUG", "without DEBUG", "if DEBUG && TESTING". */
+function conditionLabel(condition, negate = false) {
+  const text = (condition ?? '?').trim();
+  const notName = /^!\s*([A-Za-z_][A-Za-z0-9_]*)$/.exec(text)?.[1];
+  if (text === 'true' || text === 'false') return (text === 'true') !== negate ? 'always' : 'never';
+  if (SYMBOL_NAME.test(text)) return (negate ? 'without ' : 'with ') + text;
+  if (notName) return (negate ? 'with ' : 'without ') + notName;
+  return negate ? `if not (${text})` : `if ${text}`;
+}
+
+/** What a part needs to be built: "with DEBUG" for #if DEBUG, "without DEBUG" for its #else. */
+function partLabel({ part, parts }) {
+  if (part.k !== 'else') return conditionLabel(part.cond);
+  const earlier = parts.filter(other => other !== part);
+  return earlier.length === 1 ? conditionLabel(earlier[0].cond, true) : `if not (${earlier.map(other => other.cond ?? '?').join(' || ')})`;
+}
+
+/** The tag of what starts at a line inside #if parts ("with DEBUG"), or null. */
+function buildTag(buffer, line) {
+  const parts = buildPartsAt(buffer, line);
+  return parts.length ? parts.map(partLabel).join(' · ') : null;
+}
+
+/** Which #if parts a line is in, as text: two lines in different parts can't swap. */
+function buildPartsKey(buffer, line) {
+  return buildPartsAt(buffer, line).map(open => open.part.line).join(',');
+}
+
+/** An #if line's own lines: it, its #elif and #else lines, and its #endif. */
+function ifLines(buffer, opener) {
+  const lines = directivesOf(buffer);
+  const depth = opener.depth ?? 0;
+  const found = [opener];
+  for (const other of lines.slice(lines.indexOf(opener) + 1)) {
+    if ((other.depth ?? 0) !== depth || other.k === 'if') continue;
+    found.push(other);
+    if (other.k === 'endif') break;
+  }
+  return found;
+}
+
+/** An #if with nothing but its #endif after it (no #elif or #else): [#if, #endif], or null. */
+function simplePair(buffer, opener) {
+  const found = ifLines(buffer, opener);
+  return found.length === 2 && found[1].k === 'endif' ? found : null;
+}
+
+/** The #if and #endif right around lines first..last (blank lines between allowed), when that #if has no other part. */
+function enclosingPair(buffer, first, last) {
+  const index = buffer.index;
+  const blank = (from, to) => {
+    for (let line = from; line <= to; line++) if (index.lineText(line).trim()) return false;
+    return true;
+  };
+  for (const directive of directivesOf(buffer)) {
+    if (directive.k !== 'if' || directive.line >= first || !blank(directive.line + 1, first - 1)) continue;
+    const pair = simplePair(buffer, directive);
+    if (pair && pair[1].line > last && blank(last + 1, pair[1].line - 1)) return pair;
+  }
+  return null;
+}
+
+function linesText(first, last) {
+  return first === last ? `Line ${first + 1}` : `Lines ${first + 1}–${last + 1}`;
+}
+
+/** Why the build leaves out the part starting at line `first`, from the #if, #elif or #else line before it: `short` and
+ * `text` say it, and for a part one symbol decides, `button` and `symbols` change the build so it is built. */
+function leftOutAdvice(buffer, first) {
+  const lines = directivesOf(buffer);
+  const at = lines.findIndex(directive => directive.line === first - 1);
+  const directive = lines[at];
+  if (!directive) return null;
+  const build = state.build ?? { symbols: [], maps: [] };
+  const withSymbol = symbol => ({ button: `Build with ${symbol}`, symbols: [...build.symbols, symbol] });
+  const withoutSymbol = symbol => ({ button: `Build without ${symbol}`, symbols: build.symbols.filter(other => other !== symbol) });
+  const condition = directive.cond?.trim() ?? '';
+  const notName = /^!\s*([A-Za-z_][A-Za-z0-9_]*)$/.exec(condition)?.[1];
+  if (directive.k === 'if') {
+    if (condition === 'false') return { short: '#if false', text: 'Lines after #if false are never built: a way to keep code without compiling it.' };
+    if (SYMBOL_NAME.test(condition)) return { short: `#if ${condition}`, text: `These lines are built only with the symbol ${condition}, and this build doesn't have it.`, ...withSymbol(condition) };
+    if (notName) return { short: `#if ${condition}`, text: `These lines are built only without the symbol ${notName}, and this build has it.`, ...withoutSymbol(notName) };
+    return { short: `#if ${condition}`, text: `These lines are built only when ${condition} holds, and it doesn't with this build's symbols.` };
+  }
+  if (directive.k === 'elif') {
+    return { short: `#elif ${condition}`, text: `These lines are built only when ${condition} holds and no part before them in the same #if is built.` };
+  }
+  // An #else: built when no part before it is.
+  const opener = lines.slice(0, at).reverse().find(other => other.k === 'if' && (other.depth ?? 0) === (directive.depth ?? 0));
+  const parts = opener ? ifLines(buffer, opener).filter(other => other.line < directive.line) : [];
+  const openerCondition = opener?.cond?.trim() ?? '';
+  if (parts.length === 1 && SYMBOL_NAME.test(openerCondition) && openerCondition !== 'true') {
+    return { short: `#else of #if ${openerCondition}`, text: `Lines after #else are built only without the symbol ${openerCondition}, and this build has it.`, ...withoutSymbol(openerCondition) };
+  }
+  return { short: '#else', text: 'Lines after #else are built only when no part before them in the same #if is, and one is in this build.' };
+}
+
+function leftOutRange(buffer, [first, last]) {
+  return [first, 0, last, buffer.index.lineText(last).length];
+}
+
+const OPENERS = new Set(['if', 'while', 'for', 'foreach', 'switch']);
+
+/**
+ * Rows with the #if lines and the parts the build leaves out between lines `from` and `to` put among them, where they
+ * are in the file: rows of their own ({ build, directive } or { build, leftOut: [first, last] }), which aren't actions or
+ * conditions. One inside a single action (an #if between its values) marks the action instead (buildInside).
+ */
+function withBuildRows(buffer, from, to, rows) {
+  const directives = buffer.parse?.directives;
+  if (!directives) return rows;
+  const inside = line => line > from && line < to;
+  const found = [
+    // An #if line in a part left out is part of that part's row.
+    ...directives.lines.filter(directive => directive.live !== false && inside(directive.line))
+      .map(directive => ({ build: true, directive, line: directive.line, range: directive.r, key: 'd' + directive.line })),
+    ...directives.leftOut.filter(([first]) => inside(first))
+      .map(([first, last]) => ({ build: true, leftOut: [first, last], line: first, range: leftOutRange(buffer, [first, last]), key: 'l' + first })),
+  ].sort((a, b) => a.line - b.line);
+  if (!found.length) return rows;
+
+  // Each row's line, in order down the list: an End row's is the line its block closes on.
+  const lines = [];
+  const openers = [];
+  for (const row of rows) {
+    const previous = lines.at(-1) ?? from;
+    if (row.end) { lines.push(openers.pop()?.r?.[2] ?? previous); continue; }
+    if (row.statement && OPENERS.has(row.statement.k)) openers.push(row.statement);
+    const start = row.statement ? (row.statement.cmR ?? row.statement.r) : row.range ?? row.condition?.r;
+    lines.push(start?.[0] ?? previous);
+  }
+  const leafAround = line => rows.find(row => {
+    const range = row.statement && !OPENERS.has(row.statement.k) ? row.statement.r : row.condition?.r;
+    return range && line > range[0] && line <= range[2];
+  });
+  // How deep the rows inside a row's block are, and how deep a row's own text is.
+  const innerAfter = row => (row.depth ?? 0) + ((row.statement && OPENERS.has(row.statement.k)) || (row.structure && !row.end) ? 1 : 0);
+  const innerBefore = row => (row.depth ?? 0) + (row.structure ? 1 : 0);
+
+  const result = [];
+  let next = 0;
+  const place = before => {
+    while (next < found.length && found[next].line < (before < rows.length ? lines[before] : Infinity)) {
+      const item = found[next++];
+      const leaf = leafAround(item.line);
+      if (leaf) { leaf.buildInside = true; continue; }
+      const previous = result.findLast(row => !row.build);
+      item.depth = Math.max(previous ? innerAfter(previous) : 0, before < rows.length ? innerBefore(rows[before]) : 0);
+      result.push(item);
+    }
+  };
+  rows.forEach((row, i) => { place(i); result.push(row); });
+  place(rows.length);
+  return result;
+}
+
+/** How many actions (or conditions) rows hold: their #if lines and left-out parts aren't. */
+function actionCount(rows) {
+  return rows.filter(row => !row.build).length;
+}
+
+/** Draws an action list's rows, numbering its actions: #if lines and left-out parts get rows of their own. */
+function listedRows(buffer, block, rows, nodeContext, assigned) {
+  let number = 0;
+  return rows.map(row => row.build ? buildRow(buffer, row, assigned.get(row))
+    : actionRow(buffer, block, Object.assign(row, { number: ++number }), nodeContext, assigned.get(row)));
+}
+
+/** A row for an #if line, or for lines the build leaves out. */
+function buildRow(buffer, row, rowProblems) {
+  const style = `padding-left:${12 + (row.depth ?? 0) * 22}px`;
+  const active = state.activeRow === row.key;
+  const tool = (label, onclick, extra = {}) => h('button', { type: 'button', ...extra, onclick: event => { event.stopPropagation(); onclick(); } }, label);
+  if (row.leftOut) {
+    const [first, last] = row.leftOut;
+    const advice = leftOutAdvice(buffer, first);
+    return h('li', {
+      class: ['row', 'build', 'left-out', active && 'active'].filter(Boolean).join(' '), style, dataset: { line: first },
+      onclick: () => activate(row.key, { k: 'directive' }),
+    },
+    span('number', ''),
+    h('div', { class: 'words-wrap' }, h('span', { class: 'words' }, `${linesText(first, last)} left out of this build`,
+      advice ? span('muted', ` (${advice.short})`) : null)),
+    h('span', { class: 'tools' },
+      advice?.symbols ? tool(advice.button, () => setBuild(advice.symbols, state.build.maps)) : null,
+      tool('Show code', () => showCode(row.range))));
+  }
+  const directive = row.directive;
+  const tools = [];
+  if (directive.k === 'if' || directive.k === 'elif') tools.push(tool('Edit', () => editDirective(buffer, directive)));
+  const pair = directive.k === 'if' ? simplePair(buffer, directive) : null;
+  if (pair) tools.push(tool('Remove #if', () => unwrap(buffer, pair), { title: 'Removes this #if and its #endif: every build then compiles the lines between them.' }));
+  return h('li', {
+    class: ['row', 'build', active && 'active', rowProblems && 'has-error'].filter(Boolean).join(' '), style, dataset: { line: directive.line },
+    onclick: () => activate(row.key, { k: 'directive', directive }),
+  },
+  span('number', ''),
+  h('div', { class: 'words-wrap' }, h('span', { class: 'words' }, directiveWords(directive)), problemMessages(rowProblems)),
+  tools.length ? h('span', { class: 'tools' }, tools) : null);
+}
+
+function directiveWords(directive) {
+  return span('', span('w-kw', '#' + directive.k), directive.cond ? [' ', span('w-var', directive.cond)] : null,
+    directive.k === 'endif' ? null : [' ', span('build-state ' + (directive.on ? 'on' : 'off'), directive.on ? 'built' : 'left out')]);
+}
+
+/** What a condition can't be, said before the compiler reads it, or null. */
+function conditionProblem(text) {
+  const trimmed = text.trim();
+  if (!trimmed) return 'Write a symbol to test, like DEBUG.';
+  if (!/^[A-Za-z0-9_!&|()\s]+$/.test(trimmed)) return 'Use symbol names, ! (not), && (and), || (or) and parentheses, like DEBUG && !TESTING.';
+  return null;
+}
+
+async function editDirective(buffer, directive) {
+  const answer = await askFields({
+    title: `Condition of this #${directive.k}`,
+    message: 'Symbol names, ! (not), && (and), || (or) and parentheses, like DEBUG && !TESTING. A symbol the build doesn\'t have is false.',
+    fields: [{ key: 'cond', value: directive.cond ?? '', list: buildSymbols() }],
+    okLabel: 'Change', check: values => conditionProblem(values.cond),
+  });
+  if (answer) await applyText(buffer, edits.setDirectiveCondition(buffer.index, directive, answer.cond.trim()));
+}
+
+/** Takes away an #if and its #endif: every build compiles the lines between them. */
+async function unwrap(buffer, pair) {
+  await applyText(buffer, edits.removeLines(buffer.index, [pair[0].line, pair[1].line]));
+}
+
+/**
+ * Asks for a condition and puts lines first..last between "#if condition" and "#endif". When the build then leaves
+ * them out and openLeftOut, the page of the left-out part opens (the rule that was open is gone from the list).
+ */
+async function wrapInBuild(buffer, first, last, what, { openLeftOut = false } = {}) {
+  const symbols = buildSymbols();
+  const answer = await askFields({
+    title: `Build ${what} only with a symbol`,
+    message: `Puts #if and #endif lines around ${what}: builds whose symbols make the condition true compile it, other builds leave it out. `
+      + 'The build\'s symbols are ticked on the right, under Build.',
+    fields: [{ key: 'cond', value: symbols[0] ?? 'DEBUG', list: symbols }],
+    okLabel: 'Add #if', check: values => conditionProblem(values.cond),
+  });
+  if (!answer) return;
+  const condition = answer.cond.trim();
+  await applyText(buffer, edits.wrapInIf(buffer.index, first, last, condition));
+  const ordinal = (buffer.parse?.directives?.leftOut ?? []).findIndex(([from]) => from === first + 1);
+  if (ordinal < 0) return;
+  if (openLeftOut) select({ list: 'leftout', ordinal });
+  toast(`This build leaves it out: ${SYMBOL_NAME.test(condition) ? `tick ${condition} under Build to build it` : 'its symbols are ticked under Build'}.`, 6000);
+}
+
+async function wrapStatement(buffer, statement) {
+  const lines = edits.lineSpan(buffer.index, statement.r, statement.cmR);
+  if (!lines.whole) { toast('This action shares its line with other code: put it on a line of its own in the code first.', 6000); return; }
+  await wrapInBuild(buffer, buffer.index.position(lines.start)[0], buffer.index.position(lines.end - 1)[0], 'this action');
+}
+
+const MAP_TAG_TITLE = 'This build is for other maps: the rule\'s conditions test the map, so the compiler leaves it out.';
+
+/** The tag of a rule the last compile left out because the build is for other maps (MapBuilds.cs), or null. */
+function mapTag(rule) {
+  return rule.name && state.compile?.leftOutRules?.includes(rule.name) ? 'other maps' : null;
+}
+
+/** A rule's build tag ("with DEBUG"), and its button: "#if…" to build it only with a symbol, or "Every build" to take
+ * away an #if and #endif around it alone. */
+function ruleBuildTools(buffer, rule) {
+  const first = buffer.index.position(edits.ruleSpan(buffer.index, rule).start)[0];
+  const last = rule.r[2];
+  const tag = buildTag(buffer, first);
+  const around = enclosingPair(buffer, first, last);
+  return [
+    tag ? h('span', { class: 'badge build-badge', title: 'Only some builds compile this rule: see the #if lines around it.' }, tag) : null,
+    rule.k === 'rule' && mapTag(rule) ? h('span', { class: 'badge build-badge', title: MAP_TAG_TITLE }, 'other maps') : null,
+    around
+      ? h('button', { type: 'button', class: 'build-button', title: `Removes the #if ${around[0].cond ?? ''} and #endif lines around it: every build then compiles it.`, onclick: () => unwrap(buffer, around) }, 'Every build')
+      : h('button', { type: 'button', class: 'build-button', title: 'Build this rule only with a symbol, like DEBUG: puts #if and #endif lines around it.',
+        onclick: () => wrapInBuild(buffer, first, last, 'this rule', { openLeftOut: true }) }, '#if…'),
+  ];
+}
+
+/** The page of lines the build leaves out at the top of a file (a rule under #if DEBUG, in a build without DEBUG). */
+function renderLeftOut(main, buffer, ordinal) {
+  const range = buffer.parse.directives?.leftOut?.[ordinal];
+  if (!range) {
+    main.append(h('div', { class: 'sealed' }, h('strong', null, 'Built now'),
+      h('p', null, 'The build changed, and these lines are built now: find them on the left.')));
+    return;
+  }
+  const [first, last] = range;
+  const advice = leftOutAdvice(buffer, first);
+  main.append(h('div', { class: 'rule-head' }, h('h1', null, `Left out of this build: ${linesText(first, last).toLowerCase()}`)));
+  main.append(h('p', { class: 'help-doc' }, (advice?.text ?? 'An #if line before them says which builds compile them.')
+    + ' The Basic view shows what the build compiles: to work on these lines here, build them, or change them in the code.'));
+  main.append(h('div', { class: 'left-out-tools' },
+    advice?.symbols ? h('button', { type: 'button', class: 'primary', onclick: () => setBuild(advice.symbols, state.build.maps) }, advice.button) : null,
+    codeButton(buffer, leftOutRange(buffer, range))));
+  const shown = [];
+  for (let line = first; line <= Math.min(last, first + 80); line++) shown.push(buffer.index.lineText(line));
+  if (last > first + 80) shown.push(`… and ${last - first - 80} more lines`);
+  main.append(h('pre', { class: 'code-excerpt' }, shown.join('\n')));
+}
+
+/** The outline's entries for the parts of the file the build leaves out outside rules and the like. */
+function leftOutOutline(buffer) {
+  const items = buffer.parse.items || [];
+  const leftOut = (buffer.parse.directives?.leftOut ?? [])
+    .map((range, ordinal) => ({ range, ordinal }))
+    .filter(({ range: [first] }) => !items.some(item => item?.r && first > item.r[0] && first < item.r[2]));
+  return leftOut.map(({ range: [first, last], ordinal }) => {
+    let preview = '';
+    for (let line = first; line <= last && !preview; line++) preview = buffer.index.lineText(line).trim();
+    return outlineButton({
+      title: linesText(first, last), sub: preview.slice(0, 80) || null,
+      selected: state.open.list === 'leftout' && state.open.ordinal === ordinal,
+      onclick: () => select({ list: 'leftout', ordinal }),
+    });
+  });
+}
+
+/** The pages whose cards list an item's members: what #if lines between them choose is listed above the cards. */
+const INNER_BUILD_PAGES = new Set(['class', 'enum', 'machine', 'interface']);
+
+/**
+ * The #if parts inside a class (a struct, record, enum, machine or interface) between its members, not inside one:
+ * the page of a method, rule or state shows those as rows. { first, last, on, label } for each, in order; nested ones
+ * too, while the part around them is built.
+ */
+function innerBuildParts(buffer, item) {
+  if (!item.r) return [];
+  const members = [...(item.members || []), ...(item.constructors || []), ...(item.rules || []), ...(item.states || []),
+    ...(item.values || []), item.destructor].filter(member => member?.r);
+  const between = line => line > item.r[0] && line < item.r[2] && !members.some(member => line >= member.r[0] && line <= member.r[2]);
+  const parts = [];
+  for (const opener of directivesOf(buffer)) {
+    if (opener.k !== 'if' || opener.live === false || !between(opener.line)) continue;
+    const own = ifLines(buffer, opener);
+    for (let i = 0; i + 1 < own.length; i++) {
+      const first = own[i].line + 1;
+      const last = own[i + 1].line - 1;
+      if (first <= last) parts.push({ first, last, on: !!own[i].on, label: buildTag(buffer, first) });
+    }
+  }
+  return parts;
+}
+
+/**
+ * The IN SOME BUILDS card, above the cards of a page that lists members: the cards show only what this build has, so
+ * each #if part among the members is listed with which builds have it, whether this one does and its first line, and
+ * a button to build it (when one symbol decides) and Show code.
+ */
+function renderInnerBuild(main, buffer, item) {
+  if (!item.name) return;
+  const parts = innerBuildParts(buffer, item);
+  if (!parts.length) return;
+  const tool = (label, onclick) => h('button', { type: 'button', onclick: event => { event.stopPropagation(); onclick(); } }, label);
+  const rows = parts.map(({ first, last, on, label }) => {
+    let preview = '';
+    for (let line = first; line <= last && !preview; line++) preview = buffer.index.lineText(line).trim();
+    const advice = on ? null : leftOutAdvice(buffer, first);
+    return h('li', { class: ['row', 'build', !on && 'left-out'].filter(Boolean).join(' '), dataset: { line: first }, title: advice?.text },
+      span('number', ''),
+      h('div', { class: 'words-wrap' }, h('span', { class: 'words' }, linesText(first, last), ' ', span('build-tag', label), ' ',
+        span('build-state ' + (on ? 'on' : 'off'), on ? 'built' : 'left out'), preview ? span('muted', ' · ' + preview.slice(0, 60)) : null)),
+      h('span', { class: 'tools' },
+        advice?.symbols ? tool(advice.button, () => setBuild(advice.symbols, state.build.maps)) : null,
+        tool('Show code', () => showCode(leftOutRange(buffer, [first, last])))));
+  });
+  const card = h('section', { class: 'card inner-build' },
+    h('div', { class: 'card-head' }, `IN SOME BUILDS (${parts.length})`, span('card-note', 'Lines between #if lines: the cards below show what this build has')),
+    h('ul', { class: 'rows' }, rows));
+  const firstCard = main.querySelector(':scope > section.card');
+  if (firstCard) firstCard.before(card);
+  else main.append(card);
+}
+
+/** Picker entries that test the map: in a build for some maps, the compiler works them out (MapBuilds.cs). */
+function mapEntries(mode) {
+  const maps = state.build?.maps?.length ? state.build.maps : ['Hanamura', 'Ilios'];
+  const about = 'In a build for some maps (Build, on the right), the compiler works this test out and leaves out what is for other maps: it costs nothing there.';
+  if (mode === 'condition') {
+    return [{ title: 'Maps', entries: [
+      { name: 'The current map is …', doc: `True on the map named. Change Map.${maps[0]} to the map. ${about}`, code: `CurrentMap() == Map.${maps[0]}`, editAfter: true },
+    ] }];
+  }
+  const cases = [...maps.map(map => `    Map.${map} => 0,`), '    _ => 0'].join('\n');
+  return [{ title: 'Maps', entries: [
+    { name: 'If on a map', doc: `Runs the actions inside only on the map named. ${about}`, code: `if (CurrentMap() == Map.${maps[0]})\n{\n}` },
+    { name: 'Value for each map', doc: `Sets a variable to a value for each map, and _ for the rest. Change variableName and the values. ${about}`,
+      code: `variableName = CurrentMap() switch\n{\n${cases}\n};` },
+  ] }];
+}
+
+const BUILD_HELP = [
+  'Lines starting with #if, #elif, #else and #endif choose the code each build compiles. "#if DEBUG" keeps the lines up to its #endif in builds with the symbol DEBUG only; "#else" holds what the other builds compile instead.',
+  'A condition is symbol names with ! (not), && (and), || (or) and parentheses, like DEBUG && !TESTING. A symbol the build doesn\'t have is false. A # comment that starts with "if" needs a space after the #: # if the player dies.',
+  'A build with the symbol DEBUG checks the game\'s checks, assert(condition, message): when one isn\'t true, it says so in the Inspector log and to every player, with the line, and the game goes on. A build without DEBUG leaves them out, condition and all, so they cost nothing in the game you publish. Tests check them in every build.',
+  'A build for some maps keeps only what can run there: a rule whose conditions test CurrentMap() for other maps is left out, and so is an If, a switch or a value for other maps.',
+  'The build\'s symbols and maps are set in the Build box on the right and kept in ds.toml, so VS Code builds the same thing. The Basic view shows what the build compiles; rows mark the #if lines and the lines it leaves out.',
+  'Dead code: what can never make a difference to the game is left out too, unless "Leave out" is unticked: variables set but never used, rules and parts of ifs that never run, subroutines never called. "See what" lists them; the outline and the rows tag them.',
+];
+
 // ~ Right panel ~
 
 function renderStatus() {
@@ -6079,6 +9668,8 @@ function renderStatus() {
   status.append(h('label', { class: 'field', style: 'margin-bottom:8px' }, 'Entry',
     h('select', { onchange: event => { state.entry = event.target.value; saveEntryChoice(state.entry); scheduleCompile(0); } },
       state.files.filter(file => /\.(ostw|del)$/i.test(file.path)).map(file => h('option', { value: file.path, selected: file.path === state.entry }, file.rel)))));
+  renderBuild(status);
+  renderPackagesBox(status);
   const result = state.compile;
   if (state.compiling) status.append(h('div', { class: 'status-line' }, span('', 'Compiling…'), span('muted', '')));
   if (!result) return;
@@ -6093,6 +9684,10 @@ function renderStatus() {
   status.append(h('div', { class: 'status-line' },
     span(errors ? 'w-missing' : 'muted', result.crash ? 'The compiler crashed.' : errors ? `${errors} error${errors === 1 ? '' : 's'}` : 'No errors'),
     span('muted', `${warnings} warning${warnings === 1 ? '' : 's'} · ${(result.milliseconds / 1000).toFixed(1)} s`)));
+  const tests = testsSummary(result);
+  if (tests) status.append(h('div', { class: 'status-line tests-line', title: 'Running the tests compiles the project again with them, then runs each in the emulator: this is the time that took, part of the time above.' },
+    span(tests.bad ? 'w-missing' : 'muted', `Tests: ${tests.words}`),
+    span('muted', `${(result.testsMilliseconds / 1000).toFixed(1)} s`)));
   if (!compileIsCurrent() && !state.compiling) status.append(h('div', { class: 'muted', style: 'font-size:12px;margin-top:4px' }, 'Changed since: compiling again shortly.'));
 }
 
@@ -6153,6 +9748,18 @@ function renderHelp() {
     return;
   }
   box.append(h('h2', null, 'Help'));
+  if (state.activeNode?.k === 'directive' || state.activeNode?.k === 'build') {
+    box.append(h('div', { class: 'help-name' }, 'Builds: #if lines and maps'), ...BUILD_HELP.map(text => h('p', { class: 'help-doc' }, text)));
+    return;
+  }
+  if (state.activeNode?.k === 'packages') {
+    box.append(h('div', { class: 'help-name' }, 'Packages'), ...PACKAGES_HELP.map(text => h('p', { class: 'help-doc' }, text)));
+    return;
+  }
+  if (state.activeNode?.k === 'tests') {
+    box.append(h('div', { class: 'help-name' }, 'Tests'), ...TESTS_HELP.map(text => h('p', { class: 'help-doc' }, text)));
+    return;
+  }
   const element = state.activeNode ? mainElement(state.activeNode, state.vocabulary, state.activeContext) : null;
   if (!element) {
     box.append(h('p', { class: 'help-doc' }, 'Click an action or condition to see what it does. Double-click to edit it as code. Ctrl+click rules to highlight several.'));

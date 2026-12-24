@@ -9,6 +9,8 @@ namespace Deltin.Deltinteger.Parse
     public class ForeachBuilder
     {
         public IWorkshopTree IndexValue { get; }
+        /// <summary>The index of the value the loop is on: the passes made before this one.</summary>
+        public IWorkshopTree Index => forIndex.GetVariable();
 
         readonly IndexReference forIndex;
         readonly ActionSet actionSet;
@@ -24,6 +26,10 @@ namespace Deltin.Deltinteger.Parse
             // A filtered or sorted struct array: its indexes are worked out once, and the loop goes through them.
             if (array is IndexedStructArray indexed && !recursive)
                 array = indexed.KeepIndexes(actionSet);
+            // The objects of Drone.All or Drone.Where(...) (EntityQueries.cs) too: deleting one in the loop, or changing
+            // what Where checks, would move the others along and skip one.
+            else if (EntityQueries.IsList(array) && !recursive)
+                array = EntityQueries.Keep(actionSet, array);
 
             forIndex = actionSet.VarCollection.Assign(varName, actionSet.IsGlobal, extended);
 

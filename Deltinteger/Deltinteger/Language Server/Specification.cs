@@ -20,6 +20,8 @@ namespace Deltin.Deltinteger.LanguageServer
         public object code; // string or number
         public string source;
         public DiagnosticRelatedInformation[] relatedInformation;
+        /// <summary>Shown faded, as code that does nothing: lines an #if leaves out of the build (Directives.cs).</summary>
+        public bool unnecessary;
 
         public Diagnostic(string message, DocRange range, int severity)
         {

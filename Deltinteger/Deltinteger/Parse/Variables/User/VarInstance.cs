@@ -20,6 +20,20 @@ namespace Deltin.Deltinteger.Parse
         public Var Var { get; }
         readonly CodeType _definedIn;
 
+        /// <summary>Its hover where it is used. A team variable says what it is (TeamVariables.cs); a packed one that each
+        /// use costs more (Packing.cs); a compressed one that it is decompressed at the start (Compression.cs).</summary>
+        public MarkupBuilder GetLabel(DeltinScript deltinScript, LabelInfo labelInfo, MarkupBuilder documentation)
+        {
+            if (Var.IsTeamVariable)
+                return TeamVariables.Label(CodeType, Name, documentation);
+            var label = labelInfo.MakeVariableLabel(CodeType, Name, documentation);
+            if (Var.IsPacked && labelInfo.IncludeDocumentation)
+                label.NewSection().Add(PackedVariables.LabelNote);
+            if (Var.IsCompressed && labelInfo.IncludeDocumentation)
+                label.NewSection().Add(CompressedVariables.LabelNote);
+            return label;
+        }
+
         public VariableInstance(Var var, InstanceAnonymousTypeLinker instanceInfo, CodeType definedIn)
         {
             Var = var;

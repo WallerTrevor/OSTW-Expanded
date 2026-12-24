@@ -77,8 +77,8 @@ namespace Deltin.Deltinteger.Elements
                         defaultValue = IVariableDefault.FromWorkshopValue(defaultValueWorkshop);
                     }
 
-                    // Set the parameter.
-                    Parameters[i] = new CodeParameter(name, documentation, new CodeTypeFromStringSolver(type), defaultValue);
+                    // Set the parameter. Teleport's Position takes a Position, Wait's Time Seconds (Kinds.cs).
+                    Parameters[i] = new CodeParameter(name, documentation, Kinds.Solver(type, Kinds.OfParameter(function.Name, function.Parameters[i].Name, function.Parameters[i].Type)), defaultValue);
 
                     // If the default parameter value is an Element and the Element is restricted,
                     if (defaultValueWorkshop is Element parameterElement && parameterElement.Function.Restricted != null)
@@ -95,7 +95,8 @@ namespace Deltin.Deltinteger.Elements
 
         ElementList(ElementJsonValue value) : this((ElementBaseJson)value)
         {
-            CodeType = new CodeTypeFromStringSolver(value.ReturnType);
+            // Position Of gives a Position, Total Time Elapsed Seconds (Kinds.cs).
+            CodeType = Kinds.Solver(value.ReturnType, Kinds.OfValue(value.Name));
         }
 
         ElementList(ElementJsonAction action) : this((ElementBaseJson)action)
@@ -104,7 +105,7 @@ namespace Deltin.Deltinteger.Elements
             {
                 var returnValue = (ElementJsonValue)ElementRoot.Instance.GetFunction(action.ReturnValue);
                 _actionReturnValue = Element.Part(returnValue);
-                CodeType = new CodeTypeFromStringSolver(returnValue.ReturnType);
+                CodeType = Kinds.Solver(returnValue.ReturnType, Kinds.OfValue(returnValue.Name));
             }
         }
 

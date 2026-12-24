@@ -30,13 +30,23 @@ namespace Deltin.Deltinteger.Parse;
 //   @Inspect playervar Number gold;
 //
 // logs each assignment in the code (=, +=, ++...) to the Workshop Inspector: "wave = 3", "trey.gold = 5".
+//
+//   @Packed playervar Boolean hasKey;   @Packed(0, 15) playervar Number level;
+//
+// keeps the value in a few bits of a workshop variable it shares with other packed variables (Packing.cs).
+//
+//   @Compressed globalvar Vector[] spawns = [Vector(12.5, 0, -40.25), ...];
+//
+// keeps an array written out as text, decompressed into the variable at the start of the game (Compression.cs).
 
 /// <summary>The tags there are.</summary>
 public enum TagKind
 {
     Setting,
     Hud,
-    Inspect
+    Inspect,
+    Packed,
+    Compressed
 }
 
 /// <summary>A tag before a declaration (@Setting, @Hud or @Inspect), as a component of the variable.</summary>
@@ -50,6 +60,8 @@ public class TagComponent(TagKind kind, TagSyntax syntax) : IVariableComponent
     public string RejectMessage() => kind switch
     {
         TagKind.Setting => "@Setting goes on a globalvar, a playervar or a macro outside classes",
+        TagKind.Packed => PackedVariables.Place,
+        TagKind.Compressed => CompressedVariables.Place,
         _ => $"@{kind} goes on a globalvar or a playervar"
     };
 
@@ -71,15 +83,17 @@ public class TagComponent(TagKind kind, TagSyntax syntax) : IVariableComponent
                 "Setting" => TagKind.Setting,
                 "Hud" => TagKind.Hud,
                 "Inspect" => TagKind.Inspect,
+                "Packed" => TagKind.Packed,
+                "Compressed" => TagKind.Compressed,
                 _ => null
             };
 
             if (kind is null)
             {
-                string? meant = new[] { "Setting", "Hud", "Inspect" }.FirstOrDefault(known => string.Equals(known, name, System.StringComparison.OrdinalIgnoreCase));
+                string? meant = new[] { "Setting", "Hud", "Inspect", "Packed", "Compressed" }.FirstOrDefault(known => string.Equals(known, name, System.StringComparison.OrdinalIgnoreCase));
                 parseInfo.Error(meant is not null
                     ? $"There is no tag @{name}: did you mean @{meant}?"
-                    : $"There is no tag @{name}: the tags are @Setting, @Hud and @Inspect", tag.Name.Range);
+                    : $"There is no tag @{name}: the tags are @Setting, @Hud, @Inspect, @Packed and @Compressed", tag.Name.Range);
             }
             else if (!given.Add(kind.Value))
                 parseInfo.Error($"@{name} is given twice", tag.Range);
@@ -105,6 +119,8 @@ public class TagComponent(TagKind kind, TagSyntax syntax) : IVariableComponent
         TagKind.Hud => new MarkupBuilder().StartCodeLine().Add("@Hud(label, location: Left | Top | Right)").EndCodeLine().NewSection()
             .Add("Shows the value on the screen (\"Wave: 3\"), in a HUD text made in the Initial Global rule and reevaluated, so it keeps up. "
                 + "For a player variable, each player sees their own."),
+        TagKind.Packed => PackedVariables.Documentation(),
+        TagKind.Compressed => CompressedVariables.Documentation(),
         _ => new MarkupBuilder().StartCodeLine().Add("@Inspect").EndCodeLine().NewSection()
             .Add("Logs each assignment in the code (=, +=, ++...) to the Workshop Inspector, as \"wave = 3\".")
     };
@@ -123,6 +139,7 @@ static class TagRules
     public static IExpression? Resolve(ParseInfo parseInfo, Scope scope, Var var, IEnumerable<TagComponent> tags, DocRange? valueRange)
     {
         IExpression? setting = null;
+        TagComponent? packed = null, compressed = null;
         var tagged = parseInfo.TranslateInfo.GetComponent<TaggedVariables>();
         foreach (var tag in tags)
             switch (tag.Kind)
@@ -145,7 +162,23 @@ static class TagRules
                     _ = new TagValues(parseInfo, scope, tag, 0, [], "it takes no values");
                     var.Inspect = CanShow(parseInfo, var, tag);
                     break;
+
+                case TagKind.Packed:
+                    packed = tag;
+                    break;
+
+                case TagKind.Compressed:
+                    compressed = tag;
+                    break;
             }
+        // Packing.cs: the bits it needs, from its type (and the range given for a Number), once a lobby setting it
+        // starts as is known.
+        if (packed is not null)
+            PackedVariables.Resolve(parseInfo, scope, var, packed, setting as SettingAction, valueRange);
+        // Compression.cs: the array written out, kept as text. A lobby setting or packed bits are one value, not an array.
+        if (compressed is not null)
+            CompressedVariables.Resolve(parseInfo, scope, var, compressed,
+                tags.Any(tag => tag.Kind == TagKind.Setting) ? "Setting" : packed is not null ? "Packed" : null, valueRange);
         return setting;
     }
 
@@ -174,7 +207,7 @@ static class TagRules
         var errorRange = valueRange ?? tag.Range;
         Element Text(string text) => Element.CustomString(text);
 
-        if (type is NumberType)
+        if (Kinds.IsNumber(type))
         {
             var min = values.Number("min");
             var max = values.Number("max");
@@ -203,7 +236,8 @@ static class TagRules
             // A number written with a point (1.0, 0.5) makes the setting a real number; whole numbers make it whole.
             bool real = number?.HasDecimalPoint == true || min?.HasDecimalPoint == true || max?.HasDecimalPoint == true;
             return new SettingAction(type, _ => Element.Part(real ? "Workshop Setting Real" : "Workshop Setting Integer",
-                Text(category), Text(name), Element.Num(value), Element.Num(low), Element.Num(high), Element.Num(order)));
+                Text(category), Text(name), Element.Num(value), Element.Num(low), Element.Num(high), Element.Num(order)))
+            { Low = low, High = high, Real = real };
         }
 
         // Only a number has a min and a max.
@@ -364,6 +398,20 @@ sealed class TagValues
         return null;
     }
 
+    /// <summary>The number written out at that place, or null when there is none (or an error says it isn't one).</summary>
+    public NumberAction? NumberAt(int place, string what, string example)
+    {
+        if (place >= _inOrder.Count)
+            return null;
+        if (_parseInfo.GetExpression(_scope, _inOrder[place]) is NumberAction number)
+            return number;
+        _parseInfo.Error($"@{_tag.Kind}'s {what} is a number written out, as in {example}", _inOrder[place].Range);
+        return null;
+    }
+
+    /// <summary>Where the value given in order at that place is written.</summary>
+    public DocRange RangeAt(int place) => _inOrder[place].Range;
+
     /// <summary>The number written out for the name, or null when there is none (or an error says it isn't one).</summary>
     public NumberAction? Number(string name)
     {
@@ -393,6 +441,11 @@ sealed class TagValues
 /// <summary>A lobby setting, in place of a @Setting variable's value.</summary>
 sealed class SettingAction(CodeType type, System.Func<ActionSet, IWorkshopTree> make) : IExpression
 {
+    /// <summary>A Number setting's lowest and highest values (Packing.cs checks they fit).</summary>
+    public double? Low { get; init; }
+    public double? High { get; init; }
+    /// <summary>A Number setting with fractions (Workshop Setting Real).</summary>
+    public bool Real { get; init; }
     public CodeType Type() => type;
     public IWorkshopTree Parse(ActionSet actionSet) => make(actionSet);
 }
@@ -428,6 +481,9 @@ class TaggedVariables : IComponent
         {
             var variable = deltinScript.DefaultIndexAssigner[hud.Var];
             var value = hud.Var.VariableType == VariableType.Player ? variable.GetVariable(Element.Part("Local Player")) : variable.GetVariable();
+            // A packed Boolean reads as 1 or 0 (Packing.cs): shown as True or False.
+            if (hud.Var.IsPacked && hud.Var.CodeType is BooleanType)
+                value = Element.Compare(value, Operator.Equal, Element.Num(1));
             deltinScript.InitialGlobal.ActionSet.AddAction(Element.Hud(
                 text: Element.CustomString(hud.Label + ": {0}", value),
                 location: hud.Location,

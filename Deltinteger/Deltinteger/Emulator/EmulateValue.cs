@@ -1,7 +1,9 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using Deltin.Deltinteger.Assets;
 using Deltin.Deltinteger.Compiler.SyntaxTree;
 using Deltin.Deltinteger.Debugger.Protocol;
 using Deltin.Deltinteger.Elements;
@@ -18,6 +20,16 @@ public abstract record EmulateValue
     public abstract double AsNumber();
     public abstract bool AsBoolean();
     Vector AsVector() => this as Vector ?? ZeroVector;
+    Vertex AsVertex()
+    {
+        var vector = AsVector();
+        return new(vector.X, vector.Y, vector.Z);
+    }
+    static EmulateValue FromVertex(Vertex vertex) => new Vector(vertex.X, vertex.Y, vertex.Z);
+    /// <summary>The value as a test's failure message shows it (Parse/Tests.cs): numbers in full (0.1 + 0.2 is
+    /// 0.30000000000000004), text in quotes, a player by name.</summary>
+    public virtual string Describe() => ToString();
+    static string Full(double value) => value.ToString("R", CultureInfo.InvariantCulture);
     public virtual int CountOf() => 0;
     public virtual EmulateValue FirstOf() => 0;
     public virtual EmulateValue LastOf() => 0;
@@ -43,6 +55,28 @@ public abstract record EmulateValue
         array.Remove(value);
         return From(array);
     }
+    /// <summary>A value as text: a string's own, any other's as the Workshop shows it.</summary>
+    public string AsText() => this is String text ? text.Value : ToString();
+    /// <summary>A string's text, or null for any other value.</summary>
+    public string? Text => this is String text ? text.Value : null;
+
+    /// <summary>Char In String: the character at the index, or an empty string past either end.</summary>
+    public static EmulateValue CharInString(string text, double index) =>
+        index >= 0 && index < text.Length ? text[(int)index].ToString() : "";
+
+    /// <summary>Index Of String Char: where the character first is, compared character by character (no culture's
+    /// rules, which skip combining marks), or -1.</summary>
+    public static EmulateValue IndexOfStringChar(string text, string character) =>
+        character.Length == 0 ? -1 : text.IndexOf(character, StringComparison.Ordinal);
+
+    /// <summary>String Slice: count characters from start, cut to the characters the text has.</summary>
+    public static EmulateValue StringSlice(string text, double start, double count)
+    {
+        int from = (int)Math.Clamp(start, 0, text.Length);
+        int take = (int)Math.Clamp(count, 0, text.Length - from);
+        return text.Substring(from, take);
+    }
+
     /// <summary>Array Slice: count values from start, cut to the values the array has.</summary>
     public static EmulateValue ArraySlice(EmulateValue array, double start, double count)
     {
@@ -97,6 +131,7 @@ public abstract record EmulateValue
         public override double AsNumber() => Value;
         public override bool AsBoolean() => Value != 0;
         public override string ToString() => Value.ToString();
+        public override string Describe() => Full(Value);
     }
     sealed record Boolean(bool Value) : EmulateValue
     {
@@ -113,18 +148,21 @@ public abstract record EmulateValue
         public override EmulateValue LastOf() => Values.Length == 0 ? Default : Values[^1];
         public override EmulateValue[] Spread() => Values;
         public override string ToString() => $"[{string.Join<EmulateValue>(", ", Values)}]";
+        public override string Describe() => $"[{string.Join(", ", Values.Select(value => value.Describe()))}]";
     }
     sealed record String(string Value) : EmulateValue
     {
         public override bool AsBoolean() => Value.Length > 0;
         public override double AsNumber() => 0;
         public override string ToString() => Value;
+        public override string Describe() => "\"" + Value + "\"";
     }
     sealed record Vector(double X, double Y, double Z) : EmulateValue
     {
         public override bool AsBoolean() => X + Y + Z != 0;
         public override double AsNumber() => 0;
         public override string ToString() => $"Vector({X}, {Y}, {Z})";
+        public override string Describe() => $"Vector({Full(X)}, {Full(Y)}, {Full(Z)})";
     }
     sealed record CustomColor(double R, double G, double B, double A) : EmulateValue
     {
@@ -137,12 +175,14 @@ public abstract record EmulateValue
         public override bool AsBoolean() => true;
         public override double AsNumber() => 0;
         public override string ToString() => $"Player('{Name}')";
+        public override string Describe() => Name;
     }
     sealed record GroupValue(string Type, string Value) : EmulateValue
     {
         public override bool AsBoolean() => true; // Untested in game.
         public override double AsNumber() => 0;
         public override string ToString() => $"{Type}({Value})";
+        public override string Describe() => Value;
     }
 
     public static implicit operator EmulateValue(double value) => new Number(value);
@@ -162,7 +202,8 @@ public abstract record EmulateValue
     public static EmulateValue From(IEnumerable<EmulateValue> values) => values.ToArray();
     public static EmulateValue From(double X, double Y, double Z) => new Vector(X, Y, Z);
     public static EmulateValue From(double R, double G, double B, double A) => new CustomColor(R, G, B, A);
-    public static EmulateValue Team(string value) => new GroupValue("Team", value);
+    /// <summary>A team, by its workshop name: Team.All's enum member is "All", but the workshop (and Team Of) says All Teams.</summary>
+    public static EmulateValue Team(string value) => new GroupValue("Team", value == "All" ? "All Teams" : value);
 
     public static EmulateValue operator +(EmulateValue left, EmulateValue right) => Add(left, right);
     public static EmulateValue operator -(EmulateValue left, EmulateValue right) => Subtract(left, right);
@@ -170,52 +211,97 @@ public abstract record EmulateValue
     public static EmulateValue operator /(EmulateValue left, EmulateValue right) => Divide(left, right);
     public static EmulateValue operator %(EmulateValue left, EmulateValue right) => Modulo(left, right);
 
-    public static EmulateValue Add(EmulateValue left, EmulateValue right)
+    // Vectors add, subtract, multiply and divide a component at a time, and a vector multiplied or divided by a number
+    // is scaled, as the compiler works them out for constants (Optimize.cs). The workshop says "Division by zero results
+    // in zero" and "Any number modulo zero will result in zero".
+    public static EmulateValue Add(EmulateValue left, EmulateValue right) => NumOp(left, right, (a, b) => a + b) ?? VectorOp(left, right, (a, b) => a + b, false) ?? Default;
+    public static EmulateValue Subtract(EmulateValue left, EmulateValue right) => NumOp(left, right, (a, b) => a - b) ?? VectorOp(left, right, (a, b) => a - b, false) ?? Default;
+    public static EmulateValue Multiply(EmulateValue left, EmulateValue right) => NumOp(left, right, (a, b) => a * b) ?? VectorOp(left, right, (a, b) => a * b, true) ?? Default;
+    public static EmulateValue Divide(EmulateValue left, EmulateValue right) => NumOp(left, right, Ratio) ?? VectorOp(left, right, Ratio, true, numberFirst: false) ?? Default;
+    public static EmulateValue Modulo(EmulateValue left, EmulateValue right) => NumOp(left, right, (a, b) => b == 0 ? 0 : a % b) ?? Default;
+    static double Ratio(double a, double b) => b == 0 ? 0 : a / b;
+
+    /// <summary>Arithmetic of two vectors, a component at a time; with <paramref name="scales"/>, of a vector and a number
+    /// too (the number first only with <paramref name="numberFirst"/>: a number divided by a vector is not worked out).</summary>
+    static EmulateValue? VectorOp(EmulateValue left, EmulateValue right, Func<double, double, double> op, bool scales, bool numberFirst = true)
     {
-        if ((left, right) is (Number a, Number b))
-            return a.Value + b.Value;
-        return Default;
+        if (left is Vector a && right is Vector b)
+            return new Vector(op(a.X, b.X), op(a.Y, b.Y), op(a.Z, b.Z));
+        if (!scales)
+            return null;
+        if (left is Vector vector && right is Number or Boolean)
+            return new Vector(op(vector.X, right.AsNumber()), op(vector.Y, right.AsNumber()), op(vector.Z, right.AsNumber()));
+        if (numberFirst && left is Number or Boolean && right is Vector scaled)
+            return new Vector(op(left.AsNumber(), scaled.X), op(left.AsNumber(), scaled.Y), op(left.AsNumber(), scaled.Z));
+        return null;
     }
-    public static EmulateValue Subtract(EmulateValue left, EmulateValue right)
+
+    /// <summary>Angle Difference: from the first angle to the second, wrapped within 180 degrees either way. "The result
+    /// is positive if the second angle is greater than the first angle, otherwise the result is zero or negative."</summary>
+    public static double AngleDifference(double first, double second)
     {
-        if ((left, right) is (Number a, Number b))
-            return a.Value - b.Value;
-        return Default;
+        double difference = (second - first) % 360;
+        if (difference > 180) difference -= 360;
+        else if (difference <= -180) difference += 360;
+        return difference;
     }
-    public static EmulateValue Multiply(EmulateValue left, EmulateValue right)
+
+    /// <summary>Remove From Array: the array without the value, or without each value of an array. Whether the workshop
+    /// removes every copy of a value or the first is not known, so a value the array has more than once isn't worked out.</summary>
+    static Result<EmulateValue, string> RemoveFromArray(EmulateValue array, EmulateValue removed)
     {
-        if ((left, right) is (Number a, Number b))
-            return a.Value * b.Value;
-        return Default;
+        var values = array.Spread().ToList();
+        foreach (var value in removed is Array ? removed.Spread() : [removed])
+        {
+            int copies = values.Count(item => AreEqual(item, value));
+            if (copies > 1)
+                return Result<EmulateValue, string>.Error("the emulator can't work out Remove From Array of a value the array has more than once: whether the workshop removes every copy isn't known");
+            values.RemoveAll(item => AreEqual(item, value));
+        }
+        return From(values);
     }
-    public static EmulateValue Divide(EmulateValue left, EmulateValue right)
+
+    /// <summary>Randomized Array: the values in an order from the emulation's random numbers, the same every run.</summary>
+    static EmulateValue Shuffled(EmulateValue array, EmulateState state)
     {
-        if ((left, right) is (Number a, Number b))
-            return a.Value / b.Value;
-        return Default;
+        var values = array.Spread().ToArray();
+        if (state.Script is null)
+            return From(values);
+        for (int i = values.Length - 1; i > 0; i--)
+        {
+            int other = state.Script.Random.Next(i + 1);
+            (values[i], values[other]) = (values[other], values[i]);
+        }
+        return From(values);
     }
-    public static EmulateValue Modulo(EmulateValue left, EmulateValue right) => NumOp(left, right, (a, b) => a % b) ?? Default;
     public static EmulateValue Pow(EmulateValue left, EmulateValue right) => NumOp(left, right, Math.Pow) ?? Default;
     public static EmulateValue Min(EmulateValue left, EmulateValue right) => NumOp(left, right, Math.Min) ?? Default;
     public static EmulateValue Max(EmulateValue left, EmulateValue right) => NumOp(left, right, Math.Max) ?? Default;
 
+    /// <summary>Arithmetic of two numbers. The Workshop takes true and false as 1 and 0 here (a packed Boolean is set
+    /// with (value - old) * 2^bit, Packing.cs).</summary>
     static EmulateValue? NumOp(EmulateValue left, EmulateValue right, Func<double, double, double> op)
     {
-        if ((left, right) is (Number a, Number b))
-            return op(left, right);
+        if ((left, right) is (Number or Boolean, Number or Boolean))
+            return op(left.AsNumber(), right.AsNumber());
         return default;
     }
 
     public static EmulateValue Compare(EmulateValue left, Operator op, EmulateValue right) => op switch
     {
-        Operator.Equal => AreEqual(left, right),
-        Operator.NotEqual => !AreEqual(left, right),
+        Operator.Equal => CompareEqual(left, right),
+        Operator.NotEqual => !CompareEqual(left, right),
         Operator.LessThan => left.AsNumber() < right.AsNumber(),
         Operator.LessThanOrEqual => left.AsNumber() <= right.AsNumber(),
         Operator.GreaterThan => left.AsNumber() > right.AsNumber(),
         Operator.GreaterThanOrEqual => left.AsNumber() >= right.AsNumber(),
         _ => throw new NotImplementedException(),
     };
+
+    /// <summary>== in the Workshop's Compare: as AreEqual, but a Boolean and a number compare as true and false, so
+    /// 1 == True, as any number but 0 is (a packed Boolean reads as 1 or 0, Packing.cs).</summary>
+    static bool CompareEqual(EmulateValue a, EmulateValue b) =>
+        (a, b) is (Boolean, Number) or (Number, Boolean) ? a.AsBoolean() == b.AsBoolean() : AreEqual(a, b);
 
     public static bool AreEqual(EmulateValue a, EmulateValue b)
     {
@@ -300,6 +386,11 @@ public abstract record EmulateValue
                 ("Current Array Value" or "Current Array Element", _) => state.CurrentArrayValue ?? Default,
                 ("Current Array Index", _) => state.CurrentArrayIndex ?? Default,
                 ("String" or "Custom String", _) => EvaluateString(element, state),
+                // Strings, read a character at a time (Compression.cs decompresses its text with these).
+                ("String Length", 1) => one(value => value.AsText().Length),
+                ("Char In String", 2) => arithmetic((text, index) => CharInString(text.AsText(), index.AsNumber())),
+                ("Index Of String Char", 2) => arithmetic((text, character) => IndexOfStringChar(text.AsText(), character.AsText())),
+                ("String Slice", 3) => evalAll(values => StringSlice(values[0].AsText(), values[1].AsNumber(), values[2].AsNumber())),
                 ("Vector", 3) => eval(p[0]).And(eval(p[1])).And(eval(p[2])).MapValue(xy_z => From(xy_z.a.a, xy_z.a.b, xy_z.b)),
                 ("X Component Of", 1) => eval(p[0]).MapValue(value => From(value.AsVector().X)),
                 ("Y Component Of", 1) => eval(p[0]).MapValue(value => From(value.AsVector().Y)),
@@ -312,26 +403,88 @@ public abstract record EmulateValue
                 ("Random Integer", 2) => arithmetic((min, max) => state.Script is null ? min : state.Script.Random.Next((int)Math.Ceiling(min.AsNumber()), (int)Math.Floor(max.AsNumber()) + 1)),
                 ("Random Real", 2) => arithmetic((min, max) => state.Script is null ? min : min.AsNumber() + state.Script.Random.NextDouble() * (max.AsNumber() - min.AsNumber())),
                 ("Total Time Elapsed", _) => From(state.Script?.Seconds ?? 0),
+                // Math and vectors: worked out as the compiler works them out for constants (Optimize.cs, Vertex).
+                ("Square Root", 1) => one(value => Math.Sqrt(value.AsNumber())),
+                ("Sine From Degrees", 1) => one(value => Math.Sin(value.AsNumber() * (Math.PI / 180))),
+                ("Sine From Radians", 1) => one(value => Math.Sin(value.AsNumber())),
+                ("Cosine From Degrees", 1) => one(value => Math.Cos(value.AsNumber() * (Math.PI / 180))),
+                ("Cosine From Radians", 1) => one(value => Math.Cos(value.AsNumber())),
+                ("Tangent From Degrees", 1) => one(value => Math.Tan(value.AsNumber() * (Math.PI / 180))),
+                ("Tangent From Radians", 1) => one(value => Math.Tan(value.AsNumber())),
+                ("Arcsine In Degrees", 1) => one(value => Math.Asin(value.AsNumber()) * (180 / Math.PI)),
+                ("Arcsine In Radians", 1) => one(value => Math.Asin(value.AsNumber())),
+                ("Arccosine In Degrees", 1) => one(value => Math.Acos(value.AsNumber()) * (180 / Math.PI)),
+                ("Arccosine In Radians", 1) => one(value => Math.Acos(value.AsNumber())),
+                ("Arctangent In Degrees", 2) => arithmetic((numerator, denominator) => Math.Atan2(numerator.AsNumber(), denominator.AsNumber()) * (180 / Math.PI)),
+                ("Arctangent In Radians", 2) => arithmetic((numerator, denominator) => Math.Atan2(numerator.AsNumber(), denominator.AsNumber())),
+                ("Angle Difference", 2) => arithmetic((first, second) => AngleDifference(first.AsNumber(), second.AsNumber())),
+                ("Up", 0) => From(0, 1, 0),
+                ("Down", 0) => From(0, -1, 0),
+                ("Left", 0) => From(1, 0, 0),
+                ("Right", 0) => From(-1, 0, 0),
+                ("Forward", 0) => From(0, 0, 1),
+                ("Backward", 0) => From(0, 0, -1),
+                ("Distance Between", 2) => arithmetic((start, end) => start.AsVertex().DistanceTo(end.AsVertex())),
+                ("Magnitude Of", 1) => one(value => value.AsVertex().Length),
+                ("Normalize", 1) => one(value => FromVertex(value.AsVertex().Normalize().RemoveNaNs())),
+                ("Vector Towards", 2) => arithmetic((start, end) => FromVertex(start.AsVertex().VectorTowards(end.AsVertex()))),
+                ("Direction Towards", 2) => arithmetic((start, end) => FromVertex(start.AsVertex().DirectionTowards(end.AsVertex()).RemoveNaNs())),
+                ("Dot Product", 2) => arithmetic((a, b) => a.AsVertex().DotProduct(b.AsVertex())),
+                ("Cross Product", 2) => arithmetic((a, b) => FromVertex(a.AsVertex().CrossProduct(b.AsVertex()).RemoveNaNs())),
+                ("Angle Between Vectors", 2) => arithmetic((a, b) =>
+                {
+                    double angle = Math.Acos(a.AsVertex().DotProduct(b.AsVertex()) / (a.AsVertex().Length * b.AsVertex().Length)) * (180 / Math.PI);
+                    return double.IsNaN(angle) ? 0 : angle;
+                }),
+                // Text.
+                ("String Contains", 2) => arithmetic((text, part) => text.AsText().Contains(part.AsText(), StringComparison.Ordinal)),
+                ("String Replace", 3) => evalAll(values => values[1].AsText().Length == 0 ? values[0].AsText()
+                    : values[0].AsText().Replace(values[1].AsText(), values[2].AsText(), StringComparison.Ordinal)),
+                ("String Split", 2) => eval(p[0]).And(eval(p[1])).AndThen(text_separator => text_separator.b.AsText().Length == 0
+                    ? Result<EmulateValue, string>.Error("the emulator can't work out String Split with an empty separator")
+                    : Result<EmulateValue, string>.Ok(From(text_separator.a.AsText().Split(text_separator.b.AsText()).Select(part => (EmulateValue)part)))),
+                // Arrays.
+                ("Remove From Array", 2) => eval(p[0]).And(eval(p[1])).AndThen(array_removed => RemoveFromArray(array_removed.a, array_removed.b)),
+                ("Randomized Array", 1) => one(array => Shuffled(array, state)),
+                // Constants compared with others: a hero, a color.
+                ("Hero", 1) => evalEnumMember(0).MapValue(hero => (EmulateValue)new GroupValue("Hero", hero)),
+                ("Button", 1) => evalEnumMember(0).MapValue(button => (EmulateValue)new GroupValue("Button", button)),
+                // A player's buttons and facing, as a test sets them (EmulateScript.HoldButton and SetFacing).
+                ("Is Button Held", 2) => eval(p[0]).And(eval(p[1])).MapValue(player_button => From(
+                    state.PlayerList.GetPlayerInformationFromValue(player_button.a) is { } held
+                    && player_button.b is GroupValue { Type: "Button", Value: var button }
+                    && held.HeldButtons.Contains(button))),
+                ("Horizontal Facing Angle Of", 1) => one(player => state.PlayerList.GetPlayerInformationFromValue(player)?.HorizontalFacing ?? 0),
+                ("Vertical Facing Angle Of", 1) => one(player => state.PlayerList.GetPlayerInformationFromValue(player)?.VerticalFacing ?? 0),
+                ("Color", 1) => evalEnumMember(0).MapValue(color => (EmulateValue)new GroupValue("Color", color)),
+                // Players have no team here: only all of them can be counted.
+                ("Number Of Players", 1) => eval(p[0]).AndThen(team => team is GroupValue { Type: "Team", Value: "All Teams" }
+                    ? Result<EmulateValue, string>.Ok(From(state.PlayerList.Players.Count()))
+                    : Result<EmulateValue, string>.Error("the emulator can't work out Number Of Players of one team: its players have no team")),
                 ("Null", _) => Default, // Do we need a dedicated null value? probably not
                 // Entities (EmulateEntities): what a create action made, whether it is still there, and a dummy bot's
                 // team and slot.
                 (var lastValue, 0) when EmulateEntities.IsLastValue(lastValue) => From(state.Entities.Last(lastValue)),
                 ("Entity Exists", 1) => one(value => state.PlayerList.GetPlayerInformationFromValue(value) is not null || state.Entities.Exists(value)),
                 ("Team Of", 1) => Team("All Teams"),
+                // The other team: Team 1 and Team 2 swap, All Teams stays.
+                ("Opposite Team Of", 1) => one(value => value is GroupValue { Type: "Team", Value: var team }
+                    ? Team(team switch { "Team 1" => "Team 2", "Team 2" => "Team 1", _ => team })
+                    : value),
                 ("Slot Of", 1) => one(value => value.AsNumber()),
                 ("Team", 1) => evalEnumMember(0).MapValue(t => Team(t)),
                 // A lobby setting is its default (the value at 2) until the host changes it.
                 ("Workshop Setting Integer" or "Workshop Setting Real", 6) => eval(p[2]),
                 ("Workshop Setting Toggle", 4) => eval(p[2]),
                 ("Workshop Setting Combo", 5) => eval(p[2]),
-                (_, _) => $"Emulation for workshop function '{name}' (with {p.Length} parameters) is not supported"
+                (_, _) => $"the emulator can't work out {name}"
             };
         }
         else if (value is DynamicSkip dynamicSkip)
         {
             return From(dynamicSkip.Value());
         }
-        return $"Emulation for IWorkshopTree type '{value.GetType()}' is not supported";
+        return $"the emulator can't work out a {value.GetType().Name}";
     }
 
     /// <summary>Random Value In Array: the same values every run, from the emulation's random numbers.</summary>
@@ -343,12 +496,25 @@ public abstract record EmulateValue
         return values[state.Script?.Random.Next(values.Length) ?? 0];
     }
 
+    /// <summary>A custom string's text as the workshop shows it: \" is a quote and \\ a backslash (Asserts.cs escapes them).</summary>
+    static string Unescape(string? text)
+    {
+        if (string.IsNullOrEmpty(text) || !text.Contains('\\')) return text ?? "";
+        var builder = new System.Text.StringBuilder(text.Length);
+        for (int i = 0; i < text.Length; i++)
+            if (text[i] == '\\' && i + 1 < text.Length && (text[i + 1] == '"' || text[i + 1] == '\\'))
+                builder.Append(text[++i]);
+            else
+                builder.Append(text[i]);
+        return builder.ToString();
+    }
+
     static Result<EmulateValue, string> EvaluateString(Element element, EmulateState state)
     {
         if (element is not StringElement stringElement)
             return "Element is not a string";
 
-        var str = stringElement.Value;
+        var str = Unescape(stringElement.Value);
         return stringElement.ParameterValues.SelectResult(p => Evaluate(p, state)).MapValue(formats =>
         {
             var f = formats.ToArray();

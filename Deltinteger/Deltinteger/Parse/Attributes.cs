@@ -46,6 +46,7 @@ namespace Deltin.Deltinteger.Parse
             getter.CheckAttribute(diagnostics, attributes.Const, AttributeType.Const);
             getter.CheckAttribute(diagnostics, attributes.This, AttributeType.This);
             getter.CheckAttribute(diagnostics, attributes.Owned, AttributeType.Owned);
+            getter.CheckAttribute(diagnostics, attributes.TeamVar, AttributeType.TeamVar);
         }
 
         void CheckAttribute(FileDiagnostics diagnostics, Token attribute, AttributeType type)
@@ -158,6 +159,10 @@ namespace Deltin.Deltinteger.Parse
                 case AttributeType.Owned:
                     diagnostics.Error(Destructors.OwnedPlace, attribute.Range);
                     return false;
+                // 'teamvar' is for variables at the top of a file (TeamVariables.cs).
+                case AttributeType.TeamVar:
+                    diagnostics.Error(TeamVariables.Place, attribute.Range);
+                    return false;
 
                 // Apply Variables
 
@@ -205,6 +210,8 @@ namespace Deltin.Deltinteger.Parse
         Readonly,
         Const,
         This,
-        Owned
+        Owned,
+        /// <summary>A value for each team (TeamVariables.cs).</summary>
+        TeamVar
     }
 }

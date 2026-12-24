@@ -211,11 +211,13 @@ public class InterfaceType : CodeType
         _staticScope = new Scope("interface " + Name);
     }
 
-    /// <summary>Puts its methods, and those of the interfaces it includes, in the scope of its values.</summary>
-    public void AddMethodsToScope()
+    /// <summary>Puts its methods, and those of the interfaces it includes, in the scope of its values; and All, Count
+    /// and Where in the scope of its name (EntityQueries.cs).</summary>
+    public void AddMethodsToScope(ITypeSupplier supplier)
     {
         foreach (var method in Provider.AllMethods())
             _objectScope.AddNativeMethod(method.Instance);
+        EntityQueries.AddTo(_staticScope, this, supplier);
     }
 
     public override Scope GetObjectScope() => _objectScope;
@@ -727,7 +729,7 @@ public class InterfacesComponent : IComponent
         {
             if (provider.IsCircular())
                 provider.Script.Diagnostics.Error($"{provider.Name} includes itself through the interfaces it includes", provider.Context.Identifier.Range);
-            provider.Type.AddMethodsToScope();
+            provider.Type.AddMethodsToScope(_deltinScript!.Types);
         }
 
         foreach (var classInitializer in _deltinScript!.Types.DefinedTypes.OfType<DefinedClassInitializer>())

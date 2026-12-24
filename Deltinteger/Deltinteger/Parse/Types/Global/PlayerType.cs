@@ -13,7 +13,7 @@ namespace Deltin.Deltinteger.Parse
         {
             Name = "Teleport",
             Parameters = new CodeParameter[] {
-                new CodeParameter("position", "The position to teleport the player or players to. Can be a player or a vector.", _supplier.PlayerOrVector())
+                new CodeParameter("position", "The position to teleport the player or players to. Can be a player or a vector.", _supplier.PipeType(_supplier.Player(), _supplier.Kind(Kinds.Position)))
             },
             Documentation = "Teleports one or more players to the specified location.",
             Action = (actionSet, methodCall) =>
@@ -119,16 +119,16 @@ namespace Deltin.Deltinteger.Parse
             {
                 Name = "DistanceTo",
                 Parameters = new[] { new CodeParameter("position", _supplier.PlayerOrVector()) },
-                ReturnType = _supplier.Number(),
+                ReturnType = _supplier.Kind(Kinds.Meters),
                 Action = (set, call) => Element.DistanceBetween(set.CurrentObject, call.ParameterValues[0]),
                 Documentation = "The distance between the player and the specified player or vector",
             });
-            AddFunc("Position", _supplier.Vector(), set => Element.PositionOf(set.CurrentObject), "The position of the player.");
-            AddFunc("EyePosition", _supplier.Vector(), set => Element.EyePosition(set.CurrentObject), "The position of the player's head.");
+            AddFunc("Position", _supplier.Kind(Kinds.Position), set => Element.PositionOf(set.CurrentObject), "The position of the player.");
+            AddFunc("EyePosition", _supplier.Kind(Kinds.Position), set => Element.EyePosition(set.CurrentObject), "The position of the player's head.");
             AddFunc("Team", _supplier.Any(), set => Element.Part("Team Of", set.CurrentObject), "The team of the player.");
             AddFunc("Health", _supplier.Number(), set => Element.Part("Health", set.CurrentObject), "The health of the player.");
             AddFunc("MaxHealth", _supplier.Number(), set => Element.Part("Max Health", set.CurrentObject), "The maximum health of the player.");
-            AddFunc("FacingDirection", _supplier.Vector(), set => Element.FacingDirectionOf(set.CurrentObject), "The facing direction of the player.");
+            AddFunc("FacingDirection", _supplier.Kind(Kinds.Direction), set => Element.FacingDirectionOf(set.CurrentObject), "The facing direction of the player.");
             AddFunc("Hero", _supplier.Any(), set => Element.Part("Hero Of", set.CurrentObject), "The hero of the player.");
             AddFunc("IsHost", _supplier.Boolean(), set => Element.Compare(set.CurrentObject, Operator.Equal, Element.Part("Host Player")), "Determines if the player is the host.");
             AddFunc("IsAlive", _supplier.Boolean(), set => Element.Part("Is Alive", set.CurrentObject), "Determines if the player is alive.");

@@ -1,0 +1,17 @@
+# The OSTW library as a package (OSTW-Expanded's packages): a project's ds.toml lists it under [packages],
+#     ostw-library = "^1.0"
+# and its files import it with:   import "@ostw-library";      (or, as before, import "!OSTW library/library.ostw";)
+# Kept by OSTW-Expanded, not the library's repository: sh update-ostw-library.sh keeps it. Raise the version when the
+# library changes: the patch for fixes, the minor version for additions, the major version when names change or go.
+name = "ostw-library"
+version = "1.0.0"
+layer = "std"
+entry = "library.ostw"
+description = "Macros, methods and structs for every part of a mode: math, arrays, collections, timers, players, heroes, combat, HUD, effects and more. Nothing in it is compiled until it is used."
+
+# A std package adds nothing until its code is used: importing all of it adds no rules, variables or elements.
+[cost]
+rules = 0
+variables = 0
+subroutines = 0
+elements = 0

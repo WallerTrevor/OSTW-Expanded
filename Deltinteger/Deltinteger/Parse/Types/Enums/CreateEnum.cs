@@ -66,12 +66,15 @@ class CreateEnum
 
                         // Get the enum value.
                         IVariableDefault variantValue;
+                        // The value as a number written out, for @Packed (Packing.cs): its place unless one is given.
+                        double? keyNumber = i;
 
                         // If key is provided.
                         if (currentItem.Value is not null)
                         {
                             var keyExpression = parseInfo.GetExpression(scope, currentItem.Value);
                             variantValue = IVariableDefault.FromExpression(keyExpression)!;
+                            keyNumber = (keyExpression as NumberAction)?.Value;
 
                             var memberKeyType = keyExpression.Type();
 
@@ -146,7 +149,8 @@ class CreateEnum
                             valueName,
                             valueTypeInformation?.Items ?? [],
                             GetKey: variantValue.GetDefaultValue,
-                            Link: memberLink);
+                            Link: memberLink,
+                            Number: keyNumber);
                     }
 
                 // Add the 'key' member to instances of this enum if the enum contains inner values.
@@ -175,7 +179,8 @@ class CreateEnum
                                 em.Name,
                                 [.. em.Items.Select(item => item.GetRealType(typeLinker))],
                                 em.GetKey,
-                                em.Link)
+                                em.Link,
+                                em.Number)
                         )];
 
                         // Return stack information about the enum.
@@ -345,7 +350,9 @@ enum EnumKind
 }
 
 /// <param name="Link">Links the member's declaration to its uses (find-references, rename).</param>
-readonly record struct EnumMember(string Name, CodeType[] Items, Func<ActionSet, IWorkshopTree> GetKey, IDeclarationKey? Link = null);
+/// <param name="Number">The member's value when it is a number written out (its place, unless one is given), for
+/// @Packed (Packing.cs); null for any other value.</param>
+readonly record struct EnumMember(string Name, CodeType[] Items, Func<ActionSet, IWorkshopTree> GetKey, IDeclarationKey? Link = null, double? Number = null);
 
 /// <summary>Stands for an enum member that holds values (`B(Number)`) in find-references: such a member is a method
 /// made again for each generic instance, so the member needs one key of its own.</summary>

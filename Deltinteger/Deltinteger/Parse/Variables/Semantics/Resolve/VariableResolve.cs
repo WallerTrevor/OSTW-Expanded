@@ -107,6 +107,12 @@ namespace Deltin.Deltinteger.Parse
                     errorHandler.Error($"The variable '{SetVariable.Calling.Name}' cannot be indexed", VariableRange);
             }
 
+            // A packed variable has no workshop variable of its own to chase, count a for loop in or hand to a ref parameter
+            // (Packing.cs: a method's body is checked once, not for each variable handed to it). Checked on its own: the
+            // check above is never reached when the variable must be settable, which it must by default.
+            if ((options.FullVariable || options.RefParameter) && SetVariable?.Calling is VariableInstance { Var.IsPacked: true } packed)
+                errorHandler.Error(PackedVariables.NotOwn(packed.Name), VariableRange);
+
             DoesResolveToVariable = SetVariable != null;
         }
 

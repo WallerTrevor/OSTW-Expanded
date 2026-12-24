@@ -295,7 +295,7 @@ class PatternMatching
         return new PatternOperand(expression, variable.DoesResolveToVariable ? variable : null);
     }
 
-    sealed class PatternBindingVariable(
+    internal sealed class PatternBindingVariable(
         CodeType bindingVariableType,
         IScopeHandler scopeHandler,
         IVarContextHandler contextHandler,
@@ -317,7 +317,7 @@ class PatternMatching
         protected override void GetCodeType() => ApplyCodeType(bindingVariableType);
     }
 
-    sealed class PatternBindingVariableContextHandler(ParseInfo parseInfo, Identifier identifier) : IVarContextHandler
+    internal sealed class PatternBindingVariableContextHandler(ParseInfo parseInfo, Identifier identifier) : IVarContextHandler
     {
         public ParseInfo ParseInfo => parseInfo;
         public IParseType? GetCodeType() => null;

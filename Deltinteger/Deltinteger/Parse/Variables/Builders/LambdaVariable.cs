@@ -30,8 +30,11 @@ namespace Deltin.Deltinteger.Parse
                 {
                     CodeType type = TypeFromContext.GetCodeTypeFromContext(_parseInfo, _operationalScope, _contextHandler.GetCodeType());
 
-                    if (!type.Is(inferredType))
+                    // A Vector for a Position: kinds are warnings, not errors (Kinds.cs).
+                    if (!type.Is(inferredType) && !Kinds.SameButKinds(type, inferredType))
                         _parseInfo.Script.Diagnostics.Error("Expected the '" + inferredType.GetName() + "' type", _contextHandler.GetTypeRange());
+                    else
+                        Kinds.CheckVariable(_parseInfo, _contextHandler.GetName() ?? "this", type, inferredType, _contextHandler.GetTypeRange());
                 }
 
                 ApplyCodeType(inferredType);

@@ -176,7 +176,8 @@ def interface_page(editor):
     editor.outline('Damageable')
     checks.equal('heading', heading(editor), 'Interface: Damageable')
     checks.equal('its comment', editor.js("return document.querySelector('#main .help-doc')?.textContent"), 'Anything that can be hurt.')
-    checks.equal('cards', card_heads(editor), ['METHODS (2)', 'CLASSES (2)'])
+    # QUERIES: Damageable.All, Count and Where (test_queries.py).
+    checks.equal('cards', card_heads(editor), ['METHODS (2)', 'CLASSES (2)', 'QUERIES (3)'])
     checks.equal('its methods, with their comments and what they give back', card_rows(editor, 'METHODS'),
                  ['Takes health away.TakeDamage(Number amount)void', 'Health()Number'])
     checks.equal('the classes that implement it, and what each needs', card_rows(editor, 'CLASSES'),
@@ -185,7 +186,7 @@ def interface_page(editor):
 
     editor.outline('Target')
     checks.equal('an interface that includes others', badges(editor), ['includes Damageable', 'includes Named'])
-    checks.equal('their methods are listed too', card_heads(editor), ['METHODS (0)', 'FROM Damageable (2)', 'FROM Named (1)', 'CLASSES (0)'])
+    checks.equal('their methods are listed too', card_heads(editor), ['METHODS (0)', 'FROM Damageable (2)', 'FROM Named (1)', 'CLASSES (0)', 'QUERIES (3)'])
     checks.equal('the included methods', card_rows(editor, 'FROM Named'), ['Label()String'])
     checks.check('no class implements it', 'No class implements Target yet, so calling its methods does nothing.' in notes(editor), notes(editor))
     editor.click_button('includes Named')

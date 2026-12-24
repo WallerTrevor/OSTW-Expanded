@@ -14,6 +14,8 @@ namespace Deltin.Deltinteger.Parse
         protected PathInfo Path;
         /// <summary>The meta comment preceeding the loop.</summary>
         protected string Comment { get; private set; }
+        /// <summary>4 per tick, 1 every 0.5: the waits that spread its work over ticks, or null (WorkSpread.cs).</summary>
+        protected WorkSpread.Pace Pace;
 
         // If statements nested in while loops will cause the workshop's Continue action
         // to restart right before the if statement instead of at the end of the loop.
@@ -37,6 +39,7 @@ namespace Deltin.Deltinteger.Parse
             Condition = parseInfo.SetIsUsedAsValue(true).GetExpression(scope, whileContext.Condition);
 
             SemanticsHelper.ExpectNonConstant(parseInfo, whileContext.Condition.Range, Condition.Type());
+            Pace = WorkSpread.Pace.Get(parseInfo, scope, whileContext.Pace);
 
             var flow = parseInfo.NullFlow ?? new NullFlow();
             var bodyFlow = flow.Branch(NullSafety.Checks(Condition).WhenTrue);
@@ -47,6 +50,9 @@ namespace Deltin.Deltinteger.Parse
 
         public override void Translate(ActionSet actionSet)
         {
+            // A pace counts the passes in a variable of the loop's own, set to 0 first (WorkSpread.cs).
+            var counter = Pace is null ? null : new WorkSpread.PaceCounter(actionSet);
+
             int actionCountPreCondition = actionSet.ActionCount;
 
             Element condition = (Element)Condition.Parse(actionSet);
@@ -56,6 +62,7 @@ namespace Deltin.Deltinteger.Parse
             {
                 // Create a normal while loop.
                 actionSet.AddAction(Element.While(condition).AddComment(Comment));
+                counter?.Pass(actionSet, Pace);
 
                 // Translate the block.
                 var loopHelper = new LoopFlowHelper(actionSet);
@@ -77,6 +84,7 @@ namespace Deltin.Deltinteger.Parse
 
                 SkipStartMarker whileEndSkip = new SkipStartMarker(actionSet, condition);
                 actionSet.AddAction(whileEndSkip);
+                counter?.Pass(actionSet, Pace);
 
                 // Translate the block.
                 var loopHelper = new LoopFlowHelper(actionSet);
@@ -96,6 +104,7 @@ namespace Deltin.Deltinteger.Parse
                 // Resolve breaks.
                 loopHelper.BreakToHere();
             }
+            counter?.Finish();
         }
     }
 
@@ -210,6 +219,9 @@ namespace Deltin.Deltinteger.Parse
                 }
             }
 
+            // 4 per tick, 1 every 0.5 (WorkSpread.cs).
+            Pace = WorkSpread.Pace.Get(parseInfo, scope, forContext.Pace);
+
             // Get the block.
             var flow = parseInfo.NullFlow ?? new NullFlow();
             var bodyFlow = flow.Branch();
@@ -240,11 +252,15 @@ namespace Deltin.Deltinteger.Parse
             else if (Initializer != null)
                 actionSet.CompileStatement(Initializer);
 
+            // A pace counts the passes in a variable of the loop's own, set to 0 first (WorkSpread.cs).
+            var counter = Pace is null ? null : new WorkSpread.PaceCounter(actionSet);
+
             // Get the condition.
             Element condition;
             if (Condition != null) condition = (Element)Condition.Parse(actionSet); // User-define condition
             else condition = Element.True(); // No condition, just use true.
             actionSet.AddAction(Element.While(condition));
+            counter?.Pass(actionSet, Pace);
 
             // Only use workshop continues if there is no iterator statement.
             var loopHelper = new LoopFlowHelper(actionSet, Iterator == null);
@@ -260,7 +276,18 @@ namespace Deltin.Deltinteger.Parse
 
             // Resolve breaks.
             loopHelper.BreakToHere();
+            counter?.Finish();
         }
+
+        /// <summary>Whether a for loop's variable hasn't passed its stop, as the workshop's For checks it: below the stop
+        /// for a step of 0 or more, above it for a negative step (one worked out as the game runs is checked then).</summary>
+        static Element NotPassed(IWorkshopTree value, Element stop, Element step) => step switch
+        {
+            NumberElement { Value: >= 0 } => Element.Compare(value, Operator.LessThan, stop),
+            NumberElement => Element.Compare(value, Operator.GreaterThan, stop),
+            _ => Element.TernaryConditional(Element.Compare(step, Operator.LessThan, Element.Num(0)),
+                Element.Compare(value, Operator.GreaterThan, stop), Element.Compare(value, Operator.LessThan, stop))
+        };
 
         void TranslateAutoFor(ActionSet actionSet)
         {
@@ -303,6 +330,18 @@ namespace Deltin.Deltinteger.Parse
             var workshopSpot = gettable.GetWorkshopVariablePosition();
             bool canAutoFor = workshopSpot.HasValue && workshopSpot.Value.Index.Length == 0;
 
+            // A pace (WorkSpread.cs) counts the passes with the loop's variable when it goes 0, 1, 2..., as in
+            // for (i = 0; n; 1); else in a variable of the loop's own, set to 0 first.
+            IWorkshopTree passes = null;
+            WorkSpread.PaceCounter counter = null;
+            if (Pace != null)
+            {
+                if (canAutoFor && start is NumberElement { Value: 0 } && step is NumberElement { Value: 1 })
+                    passes = gettable.GetVariable(target);
+                else
+                    counter = new WorkSpread.PaceCounter(actionSet);
+            }
+
             if (canAutoFor)
             {
                 var variable = workshopSpot.Value.WorkshopVariable;
@@ -318,13 +357,16 @@ namespace Deltin.Deltinteger.Parse
             }
             else
             {
-                // Init
-                gettable.Set(actionSet, Element.Num(0), target);
-                // Loop
-                actionSet.AddAction(Element.While(Element.Compare(
-                    gettable.GetVariable(target), Operator.LessThan, stop
-                )));
+                // Init: the start value (it was 0 whatever the start, so for (box.count = 5; 8; 1) ran 8 times, not 3).
+                gettable.Set(actionSet, start, target);
+                // Loop until the stop is passed, as the workshop's For does.
+                actionSet.AddAction(Element.While(NotPassed(gettable.GetVariable(target), stop, step)));
             }
+
+            if (passes != null)
+                Pace.WaitBefore(actionSet, passes);
+            else
+                counter?.Pass(actionSet, Pace);
 
             // Translate the block.
             var loopHelper = new LoopFlowHelper(actionSet, canAutoFor);
@@ -333,14 +375,16 @@ namespace Deltin.Deltinteger.Parse
             // Resolve continues.
             loopHelper.ContinueToHere();
 
+            // The step (it was 1 whatever the step).
             if (!canAutoFor)
-                gettable.Modify(actionSet, Operation.Add, Element.Num(1), target, new Element[0]);
+                gettable.Modify(actionSet, Operation.Add, step, target, new Element[0]);
 
             // Cap the for.
             actionSet.AddAction(Element.End());
 
             // Resolve breaks.
             loopHelper.BreakToHere();
+            counter?.Finish();
         }
     }
 
@@ -383,6 +427,14 @@ namespace Deltin.Deltinteger.Parse
                     parseInfo.Script.Diagnostics.Error("Variable type must match the array's type", foreachContext.Identifier.Range);
             }
 
+            // A Position for each of a Direction[]'s values (Kinds.cs).
+            else if (foreachVar is not null && array.Type() is ArrayType valuesType)
+                Kinds.CheckVariable(parseInfo, foreachVar.Name, foreachVar.GetDefaultInstance(null).CodeType.GetCodeType(parseInfo.TranslateInfo),
+                    valuesType.ArrayOfType, foreachContext.Expression.Range);
+
+            // 4 per tick, 1 every 0.5 (WorkSpread.cs).
+            Pace = WorkSpread.Pace.Get(parseInfo, scope, foreachContext.Pace);
+
             // Get the foreach block.
             var flow = parseInfo.NullFlow ?? new NullFlow();
             var bodyFlow = flow.Branch();
@@ -405,6 +457,9 @@ namespace Deltin.Deltinteger.Parse
                 pattern.AddValues(actionSet, foreachBuilder.IndexValue);
             else
                 actionSet.IndexAssigner.Add(foreachVar, foreachBuilder.IndexValue);
+
+            // A pace (WorkSpread.cs) counts the passes with the foreach's own index.
+            Pace?.WaitBefore(actionSet, foreachBuilder.Index);
 
             // Translate the block.
             var loopHelper = new LoopFlowHelper(actionSet, false);

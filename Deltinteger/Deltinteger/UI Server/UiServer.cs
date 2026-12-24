@@ -50,6 +50,13 @@ public static class UiServer
 
     public static void Run(string[] args)
     {
+        // The files the project's packages are imported from (Parse/Packages.cs), for following imports.
+        UiSymbols.PackageImports = text =>
+        {
+            try { return Parse.ProjectPackages.ForDsToml(BuildFile()).ImportPath(text, out _, out _); }
+            catch (Exception) { return null; }
+        };
+
         // Arguments after --ui.
         string? target = null;
         port = DefaultPort;
@@ -331,7 +338,64 @@ public static class UiServer
             case "parse":
                 {
                     string text = body.Value<string>("text") ?? "";
-                    WriteJson(response, 200, UiSyntax.Export(text));
+                    // The page's build (the symbols it shows the files with), else ds.toml's.
+                    var parser = body["symbols"] is Newtonsoft.Json.Linq.JArray symbols
+                        ? Compiler.Parse.ParserSettings.ForSymbols(symbols.Values<string>().OfType<string>())
+                        : UiBuild.Parser(BuildFile());
+                    WriteJson(response, 200, UiSyntax.Export(text, parser));
+                    break;
+                }
+
+            case "build":
+                // The build the editor compiles (UiBuild.cs): ds.toml's symbols and maps.
+                WriteJson(response, 200, UiBuild.Export(BuildFile(), FindFiles().Select(found => found.path)));
+                break;
+
+            case "setbuild":
+                {
+                    var symbols = body["symbols"]?.Values<string>().OfType<string>().ToList() ?? new();
+                    var maps = body["maps"]?.Values<string>().OfType<string>().ToList() ?? new();
+                    // Whether dead code is left out (DeadCode.cs): written only when the page sends it.
+                    bool? deadCode = body["deadCode"]?.Type == Newtonsoft.Json.Linq.JTokenType.Boolean ? body.Value<bool>("deadCode") : null;
+                    UiBuild.Write(BuildFile(), symbols, maps, deadCode);
+                    WriteJson(response, 200, UiBuild.Export(BuildFile(), FindFiles().Select(found => found.path)));
+                    break;
+                }
+
+            case "packages":
+                // The packages found, what ds.toml asks for and how ds.lock stands (UiPackages.cs).
+                WriteJson(response, 200, UiPackages.Export(BuildFile(), projectRoot));
+                break;
+
+            case "setpackage":
+                {
+                    // Adds a package to ds.toml's [packages], changes the versions it takes, or (none) takes it out.
+                    string packageName = body.Value<string>("name") ?? throw new ArgumentException("No package named.");
+                    lock (compileLock)
+                        UiPackages.SetPackage(BuildFile(), packageName, body.Value<string?>("requirement"));
+                    WriteJson(response, 200, UiPackages.Export(BuildFile(), projectRoot));
+                    break;
+                }
+
+            case "lock":
+                {
+                    // Writes ds.lock with the version of each package the build uses.
+                    (bool written, string message) locked;
+                    lock (compileLock)
+                        locked = UiPackages.Lock(BuildFile());
+                    if (locked.written) WriteJson(response, 200, new { written = true, message = locked.message });
+                    else WriteJson(response, 409, new { error = locked.message });
+                    break;
+                }
+
+            case "statecost":
+                {
+                    // Writes what importing a package adds into its package.toml's [cost]: only a package in the project.
+                    string packageName = body.Value<string>("name") ?? throw new ArgumentException("No package named.");
+                    var cost = body["cost"] as JObject ?? throw new ArgumentException("No cost given.");
+                    lock (compileLock)
+                        UiPackages.StateCost(BuildFile(), projectRoot, packageName, new Parse.PackageCost(cost.Value<int>("rules"), cost.Value<int>("variables"), cost.Value<int>("subroutines"), cost.Value<int>("elements")));
+                    WriteJson(response, 200, UiPackages.Export(BuildFile(), projectRoot));
                     break;
                 }
 
@@ -344,7 +408,7 @@ public static class UiServer
                             buffers[ProjectPath(property.Name)] = property.Value.Value<string>() ?? "";
                     object result;
                     lock (compileLock)
-                        result = UiCompile.Compile(entry, buffers);
+                        result = UiCompile.Compile(entry, buffers, UiBuild.Settings(BuildFile()), UiBuild.Source(BuildFile()));
                     WriteJson(response, 200, result);
                     break;
                 }
@@ -361,7 +425,7 @@ public static class UiServer
                             buffers[ProjectPath(property.Name)] = property.Value.Value<string>() ?? "";
                     object result;
                     lock (compileLock)
-                        result = UiSymbols.Find(file, line, character, buffers, entry, projectRoot, FindFiles().Select(found => found.path));
+                        result = UiSymbols.Find(file, line, character, buffers, entry, projectRoot, FindFiles().Select(found => found.path), UiBuild.Settings(BuildFile()), UiBuild.Source(BuildFile()));
                     WriteJson(response, 200, result);
                     break;
                 }
@@ -377,7 +441,7 @@ public static class UiServer
                             buffers[ProjectPath(property.Name)] = property.Value.Value<string>() ?? "";
                     object result;
                     lock (compileLock)
-                        result = UiSymbols.Diagnose(file, buffers, entry, projectRoot, FindFiles().Select(found => found.path));
+                        result = UiSymbols.Diagnose(file, buffers, entry, projectRoot, FindFiles().Select(found => found.path), UiBuild.Settings(BuildFile()), UiBuild.Source(BuildFile()));
                     WriteJson(response, 200, result);
                     break;
                 }
@@ -394,6 +458,9 @@ public static class UiServer
                 break;
         }
     }
+
+    /// <summary>The ds.toml holding the build (UiBuild.cs): the game mode's, else one in the project folder.</summary>
+    static string BuildFile() => dsTomlPath ?? Path.Combine(projectRoot, "ds.toml");
 
     /// <summary>Resolves a path from the editor and makes sure it is inside the project folder.</summary>
     static string ProjectPath(string? path)

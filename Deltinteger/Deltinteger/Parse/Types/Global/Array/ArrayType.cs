@@ -77,7 +77,7 @@ namespace Deltin.Deltinteger.Parse
                 funcType: _supplier.Boolean(),
                 parameterDocumentation: "The condition that is evaluated for each element of the copied array. If the condition is true, the element is kept in the copied array.",
                 pointToExecutor: h => h.FilteredArray(),
-                alias: "Filter"
+                aliases: ["Filter", "Where"]
             ).Add(Scope, _supplier);
             // Sorted Array
             MakeGenericSortFunction(
@@ -87,7 +87,7 @@ namespace Deltin.Deltinteger.Parse
                 funcType: _supplier.Number(),
                 parameterDocumentation: "The value that is evaluated for each element of the copied array. The array is sorted by this rank in ascending order.",
                 pointToExecutor: h => h.SortedArray(),
-                alias: "Sort"
+                aliases: ["Sort"]
             ).Add(Scope, _supplier);
             // Is True For Any
             MakeGenericSortFunction(
@@ -97,7 +97,7 @@ namespace Deltin.Deltinteger.Parse
                 funcType: _supplier.Boolean(),
                 parameterDocumentation: "The condition that is evaluated for each element of the specified array.",
                 pointToExecutor: h => h.Any(),
-                alias: "Any"
+                aliases: ["Any"]
             ).Add(Scope, _supplier);
             // Is True For All
             MakeGenericSortFunction(
@@ -107,7 +107,7 @@ namespace Deltin.Deltinteger.Parse
                 funcType: _supplier.Boolean(),
                 parameterDocumentation: "The condition that is evaluated for each element of the specified array.",
                 pointToExecutor: h => h.All(),
-                alias: "All"
+                aliases: ["All"]
             ).Add(Scope, _supplier);
             // Mapped
             var mapGenericParameter = new AnonymousType("U", new AnonymousTypeAttributes(false));
@@ -373,10 +373,10 @@ namespace Deltin.Deltinteger.Parse
             string name, string documentation,
             CodeType returnType, CodeType funcType,
             string parameterDocumentation, Func<ArrayFunctionHandler, ISortFunctionExecutor> pointToExecutor,
-            string alias = null,
+            string[] aliases = null,
             IMethodExtensions methodInfo = null)
         {
-            return new GenericSortFunction(name, documentation, parameterDocumentation, returnType, this, funcType, pointToExecutor, alias, methodInfo);
+            return new GenericSortFunction(name, documentation, parameterDocumentation, returnType, this, funcType, pointToExecutor, aliases, methodInfo);
         }
 
         public static IWorkshopTree Modify(ActionSet actionSet, Operation operation, IWorkshopTree value)

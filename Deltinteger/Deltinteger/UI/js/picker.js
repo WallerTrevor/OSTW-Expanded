@@ -2,6 +2,7 @@
 // lists. Picking an entry gives back the OSTW code to insert.
 
 import { h, clear } from './dom.js';
+import { kindNote } from './kinds.js';
 
 const picker = () => document.getElementById('picker');
 
@@ -24,6 +25,8 @@ function defaultCode(parameter, vocabulary) {
   if (typeof value === 'number') return String(value);
   if (typeof value === 'boolean') return String(value);
   if (value === '@') return '"Text"';
+  // A color's default is the workshop's Color(White).
+  if (value === 'Color' && (parameter.type || '').toLowerCase().includes('color')) return 'Color.White';
   const member = vocabulary.enums.get(parameter.type)?.members.find(candidate => candidate.name === value);
   if (member) return `${parameter.type}.${member.code}`;
   const element = vocabulary.valueNamed(value);
@@ -33,13 +36,16 @@ function defaultCode(parameter, vocabulary) {
 
 /**
  * OSTW code for calling an element. Parameters after the last one that must be given are left out (the compiler
- * fills in their defaults); the ones before it are written out with their defaults.
+ * fills in their defaults); the ones before it are written out with their defaults. parameterCode gives other code for a
+ * parameter, or null for its default: one it changes is written out too.
  */
-export function callCode(element, vocabulary) {
+export function callCode(element, vocabulary, parameterCode = null) {
   const parameters = element.params || [];
-  let lastRequired = -1;
-  parameters.forEach((parameter, i) => { if (!parameter.hasDefault && !parameter.variableReference) lastRequired = i; });
-  const args = parameters.slice(0, lastRequired + 1).map(parameter => defaultCode(parameter, vocabulary));
+  let lastWritten = -1;
+  parameters.forEach((parameter, i) => {
+    if ((!parameter.hasDefault && !parameter.variableReference) || parameterCode?.(parameter) != null) lastWritten = i;
+  });
+  const args = parameters.slice(0, lastWritten + 1).map(parameter => parameterCode?.(parameter) ?? defaultCode(parameter, vocabulary));
   return `${element.code}(${args.join(', ')})`;
 }
 
@@ -64,24 +70,26 @@ function controlEntries(mode) {
 /**
  * Opens the picker. mode is "action" or "condition". onPick receives { code, editAfter, element }. `groups` are more
  * entries to offer before the workshop's own, as [{ title, entries }]: each entry { name, doc, code, editAfter }.
+ * `only` limits the workshop's own to those workshop names (a show's create actions), with no control entries, listed
+ * under `listTitle`; `title` is the dialog's. `parameterCode` gives other code for a parameter (callCode).
  */
-export function openPicker({ mode, vocabulary, onPick, groups = [] }) {
+export function openPicker({ mode, vocabulary, onPick, groups = [], only = null, title = null, listTitle = null, parameterCode = null }) {
   const dialog = picker();
   const search = document.getElementById('picker-search');
   const list = document.getElementById('picker-list');
   const doc = document.getElementById('picker-doc');
-  document.getElementById('picker-title').textContent = mode === 'condition' ? 'Add condition' : 'Add action';
+  document.getElementById('picker-title').textContent = title ?? (mode === 'condition' ? 'Add condition' : 'Add action');
 
   const elements = (mode === 'condition' ? vocabulary.values : vocabulary.actions)
-    .filter(element => !element.hidden)
+    .filter(element => !element.hidden && (!only || only.includes(element.name)))
     .sort((a, b) => a.name.localeCompare(b.name));
-  const control = controlEntries(mode);
+  const control = only ? [] : controlEntries(mode);
   let shown = [];
   let selected = 0;
 
   const entryCode = entry => {
     if (entry.control || entry.custom) return entry.code;
-    const call = callCode(entry, vocabulary);
+    const call = callCode(entry, vocabulary, parameterCode);
     if (mode !== 'condition') return call;
     return entry.type === 'boolean' ? call : `${call} == 0`;
   };
@@ -93,6 +101,9 @@ export function openPicker({ mode, vocabulary, onPick, groups = [] }) {
     // append() would write a null as the text "null".
     doc.append(h('div', { class: 'help-name' }, entry.name), h('p', { class: 'help-doc' }, entry.doc || ''));
     if (limit) doc.append(h('p', { class: 'help-doc limit' }, limit));
+    // The kinds it takes and gives: Teleport's Position takes a Position (kinds.js).
+    const kinds = entry.control || entry.custom ? null : kindNote(entry);
+    if (kinds) doc.append(h('p', { class: 'help-doc kinds' }, kinds));
   };
 
   const pick = entry => {
@@ -128,7 +139,7 @@ export function openPicker({ mode, vocabulary, onPick, groups = [] }) {
     };
     addGroup('Control', controlShown);
     for (const group of extraShown) addGroup(group.title, group.entries);
-    addGroup(mode === 'condition' ? 'Values' : 'Actions', elementShown);
+    addGroup(listTitle ?? (mode === 'condition' ? 'Values' : 'Actions'), elementShown);
     if (!shown.length) list.append(h('li', { class: 'empty-note' }, 'Nothing matches.'));
     describe(shown[selected]);
     list.querySelector('button.on')?.scrollIntoView({ block: 'nearest' });

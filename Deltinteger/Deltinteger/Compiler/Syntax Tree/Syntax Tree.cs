@@ -209,7 +209,20 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public List<RuleSetting> Settings { get; }
         public List<IfCondition> Conditions { get; }
         public IParseStatement Statement { get; }
-        public string Name => Extras.RemoveQuotes(NameToken.GetText());
+        /// <summary>The rule's name, or null: a class's rule needs none (ObjectRules.cs).</summary>
+        public string Name => NameToken is null ? null : Extras.RemoveQuotes(NameToken.GetText());
+        /// <summary>A class's rule (ObjectRules.cs): 'for' and the player variable whose object it runs for, as in
+        /// rule for self { ... }, or null.</summary>
+        public Token ForToken { get; init; }
+        public Token ForVariable { get; init; }
+        /// <summary>A class's rule: 'every' and how often it runs, in seconds, as in rule every 0.25 { ... }, or null.</summary>
+        public Token EveryToken { get; init; }
+        public IParseExpression Every { get; init; }
+        /// <summary>A class's rule's '#' comment, which describes it as one describes a method; null for others.</summary>
+        public MetaComment Doc { get; init; }
+        /// <summary>A rule template's 'for … in [list]' (RuleTemplates.cs): one rule is made for each value of the list.
+        /// Null for other rules.</summary>
+        public RuleTemplateSyntax Template { get; init; }
 
         public RuleContext(Token ruleToken, Token name, Token disabled, NumberExpression order, List<RuleSetting> settings, List<IfCondition> conditions, IParseStatement statement)
         {
@@ -220,6 +233,28 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
             Settings = settings;
             Conditions = conditions;
             Statement = statement;
+        }
+    }
+
+    /// <summary>A rule template's head (RuleTemplates.cs): <c>for hero in [Hero.Ana, Hero.Mercy]</c>, or
+    /// <c>for (hero, price) in [(Hero.Ana, 500), (Hero.Mercy, 750)]</c>, after the rule's name.</summary>
+    public class RuleTemplateSyntax : Node
+    {
+        public Token ForToken { get; }
+        /// <summary>The one name each value is given, or null when the values are taken apart (<see cref="Pattern"/>).</summary>
+        public Token Name { get; }
+        /// <summary>The names each value is taken apart into, or null.</summary>
+        public DestructuringPattern Pattern { get; }
+        public Token InToken { get; }
+        public IParseExpression List { get; }
+
+        public RuleTemplateSyntax(Token forToken, Token name, DestructuringPattern pattern, Token inToken, IParseExpression list)
+        {
+            ForToken = forToken;
+            Name = name;
+            Pattern = pattern;
+            InToken = inToken;
+            List = list;
         }
     }
 
@@ -249,6 +284,24 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         }
     }
 
+    /// <summary>A constraint on a type parameter (GenericConstraints.cs): <c>where T : Damageable, Healable</c>, after a
+    /// class's, struct's or record's name and the types it extends, or after a method's parameters.</summary>
+    public class WhereClause
+    {
+        public Token Where { get; }
+        public Token TypeParameter { get; }
+        public Token Colon { get; }
+        public List<IParseType> Types { get; }
+
+        public WhereClause(Token where, Token typeParameter, Token colon, List<IParseType> types)
+        {
+            Where = where;
+            TypeParameter = typeParameter;
+            Colon = colon;
+            Types = types;
+        }
+    }
+
     public class ClassContext : Node
     {
         public Token DeclaringToken { get; }
@@ -256,6 +309,10 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public List<TypeArgContext> Generics { get; }
         public Token InheritToken { get; }
         public List<IParseType> Inheriting { get; }
+        /// <summary>Its where clauses (GenericConstraints.cs), after the types it extends.</summary>
+        public List<WhereClause> Constraints { get; init; } = new();
+        /// <summary>Its rules, run for each of its objects (ObjectRules.cs).</summary>
+        public List<RuleContext> Rules { get; } = new();
         public Token Single { get; }
         public List<IDeclaration> Declarations { get; } = new List<IDeclaration>();
         public List<ConstructorContext> Constructors { get; } = new List<ConstructorContext>();
@@ -342,6 +399,10 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public List<TypeArgContext> TypeArguments { get; }
         public List<VariableDeclaration> Parameters { get; }
         public MetaComment MetaComment { get; }
+        /// <summary>Its where clauses (GenericConstraints.cs), after the parameters.</summary>
+        public List<WhereClause> Constraints { get; init; } = new();
+        /// <summary>The ')' that ends its parameters (the editor writes a where clause after it), or null.</summary>
+        public Token ParametersClose { get; init; }
 
         // Block
         public Block Block { get; }
@@ -462,6 +523,157 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
             SequenceToken = sequenceToken;
             Identifier = identifier;
             Parameters = parameters;
+            Block = block;
+        }
+    }
+
+    /// <summary>
+    /// A work queue: <c>workqueue Reward(Player player, Vector at) 2 per tick { ... }</c>, work any rule can add
+    /// (<c>Reward.Add(EventPlayer(), spot)</c>), done a few at a time by a rule of its own so the server load stays
+    /// down (Parse/WorkSpread.cs). 'workqueue' is a word, not a keyword: it means this only at the top of a file, before
+    /// a name and '('.
+    /// </summary>
+    public class WorkQueueContext : Node
+    {
+        public MetaComment MetaComment { get; }
+        /// <summary>'globalvar' or 'playervar' written before 'workqueue', or null. A work queue is the game's:
+        /// playervar is an error.</summary>
+        public Token GlobalVar { get; }
+        public Token PlayerVar { get; }
+        public Token WorkQueueToken { get; }
+        public Token Identifier { get; }
+        public List<VariableDeclaration> Parameters { get; }
+        /// <summary>How fast it goes, or null for 1 per tick.</summary>
+        public LoopPace Pace { get; }
+        public Block Block { get; }
+
+        public WorkQueueContext(MetaComment metaComment, Token globalvar, Token playervar, Token workQueueToken, Token identifier, List<VariableDeclaration> parameters, LoopPace pace, Block block)
+        {
+            MetaComment = metaComment;
+            GlobalVar = globalvar;
+            PlayerVar = playervar;
+            WorkQueueToken = workQueueToken;
+            Identifier = identifier;
+            Parameters = parameters;
+            Pace = pace;
+            Block = block;
+        }
+    }
+
+    /// <summary>
+    /// A save code: <c>playervar savecode Progress { level(1, 50); beatBoss; quests[24]; }</c>, the variables a code
+    /// keeps between games, in order (Parse/SaveCodes/SaveCodes.cs). <c>Progress.Code(player)</c> makes a player's code,
+    /// <c>Progress.Load(player, code)</c> checks one and sets the variables, and <c>Progress.AskForCode(player)</c> lets
+    /// a player type theirs on a keypad. 'savecode' is a word, not a keyword: it means this only at the top of a file,
+    /// before a name and '{'.
+    /// </summary>
+    public class SaveCodeContext : Node
+    {
+        public MetaComment MetaComment { get; }
+        /// <summary>'globalvar' or 'playervar' written before 'savecode', or null (the game's, as globalvar).</summary>
+        public Token GlobalVar { get; }
+        public Token PlayerVar { get; }
+        public Token SaveCodeToken { get; }
+        public Token Identifier { get; }
+        /// <summary>The braces around the entries, or null when one is missing.</summary>
+        public Token Open { get; }
+        public Token Close { get; }
+        public List<SaveCodeEntry> Entries { get; }
+
+        public SaveCodeContext(MetaComment metaComment, Token globalvar, Token playervar, Token saveCodeToken, Token identifier, Token open, Token close, List<SaveCodeEntry> entries)
+        {
+            MetaComment = metaComment;
+            GlobalVar = globalvar;
+            PlayerVar = playervar;
+            SaveCodeToken = saveCodeToken;
+            Identifier = identifier;
+            Open = open;
+            Close = close;
+            Entries = entries;
+        }
+    }
+
+    /// <summary>A variable a save code keeps: <c>level(1, 50);</c>, <c>beatBoss;</c>, <c>quests[24];</c> or
+    /// <c>levels[10](0, 5);</c>. The count is an array's length; the two numbers are a Number's lowest and highest.</summary>
+    public class SaveCodeEntry : Node
+    {
+        public Token Identifier { get; }
+        /// <summary>The length written in [], or null for a value that isn't an array.</summary>
+        public IParseExpression Count { get; }
+        /// <summary>The lowest and highest values written in (), or null.</summary>
+        public IParseExpression Min { get; }
+        public IParseExpression Max { get; }
+
+        public SaveCodeEntry(Token identifier, IParseExpression count, IParseExpression min, IParseExpression max)
+        {
+            Identifier = identifier;
+            Count = count;
+            Min = min;
+            Max = max;
+        }
+    }
+
+    /// <summary>
+    /// A show: <c>show ShieldRing for each player while (EventPlayer().shield > 0) { CreateEffect(...); }</c>. What its
+    /// create actions make is there while the condition holds (always, without one), once for the game or once for each
+    /// player: the compiler stores the ids, destroys what they name when the condition stops holding or the player
+    /// leaves, and makes it again when the condition holds again (Parse/Shows.cs). 'show' is a word, not a keyword: it
+    /// means this only at the top of a file, before a name and 'for', 'while' or '{'.
+    /// </summary>
+    public class ShowContext : Node
+    {
+        public MetaComment MetaComment { get; }
+        public Token ShowToken { get; }
+        public Token Identifier { get; }
+        /// <summary>'for each player', or null when it is the game's.</summary>
+        public Token ForToken { get; }
+        public Token EachToken { get; }
+        public Token PlayerToken { get; }
+        /// <summary>'while' and the condition, or null when it is always shown.</summary>
+        public Token WhileToken { get; }
+        public IParseExpression Condition { get; }
+        public Block Block { get; }
+
+        public ShowContext(MetaComment metaComment, Token showToken, Token identifier, Token forToken, Token eachToken, Token playerToken, Token whileToken, IParseExpression condition, Block block)
+        {
+            MetaComment = metaComment;
+            ShowToken = showToken;
+            Identifier = identifier;
+            ForToken = forToken;
+            EachToken = eachToken;
+            PlayerToken = playerToken;
+            WhileToken = whileToken;
+            Condition = condition;
+            Block = block;
+        }
+    }
+
+    /// <summary>
+    /// A test: <c>test "Double works" { assert(Double(4) == 8); }</c>, or <c>test "Burns" for 2 players { ... }</c>. Its
+    /// actions run in the fork's emulator when the project compiles, with the project's rules, and assert(...) checks a
+    /// value there (Parse/Tests.cs). It is never part of the workshop code. 'test' is a word, not a keyword: it means this
+    /// only at the top of a file or in a namespace, before a string.
+    /// </summary>
+    public class TestContext : Node
+    {
+        public MetaComment MetaComment { get; }
+        public Token TestToken { get; }
+        /// <summary>The name: a string.</summary>
+        public Token Name { get; }
+        /// <summary>'for N players', or null for none.</summary>
+        public Token ForToken { get; }
+        public Token PlayerCount { get; }
+        public Token PlayersToken { get; }
+        public Block Block { get; }
+
+        public TestContext(MetaComment metaComment, Token testToken, Token name, Token forToken, Token playerCount, Token playersToken, Block block)
+        {
+            MetaComment = metaComment;
+            TestToken = testToken;
+            Name = name;
+            ForToken = forToken;
+            PlayerCount = playerCount;
+            PlayersToken = playersToken;
             Block = block;
         }
     }
@@ -613,6 +825,8 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public Token Recursive { get; set; }
         public Token GlobalVar { get; set; }
         public Token PlayerVar { get; set; }
+        /// <summary>'teamvar' (TeamVariables.cs): a value for each team, kept in a global variable. A word like 'readonly'.</summary>
+        public Token TeamVar { get; set; }
         public Token Ref { get; set; }
         public Token In { get; set; }
         public Token Persist { get; set; }
@@ -1265,18 +1479,50 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public IParseExpression Value { get; }
         public bool IsDefault { get; }
         public MetaComment Comment { get; set; }
+        /// <summary>The 'when' of <c>case Circle(radius) when radius > 5:</c>, or null (SwitchPatterns.cs).</summary>
+        public Token When { get; }
+        /// <summary>The condition after 'when', or null.</summary>
+        public IParseExpression Guard { get; }
 
-        public SwitchCase(Token caseToken, IParseExpression value)
+        public SwitchCase(Token caseToken, IParseExpression value, Token when = null, IParseExpression guard = null)
         {
             Token = caseToken;
             Value = value;
             IsDefault = false;
+            When = when;
+            Guard = guard;
         }
 
         public SwitchCase(Token defaultToken)
         {
             Token = defaultToken;
             IsDefault = true;
+        }
+    }
+
+    /// <summary>
+    /// A loop's or a work queue's pace, so its work is spread over ticks (Parse/WorkSpread.cs): <c>4 per tick</c> waits a
+    /// tick after every 4, <c>1 every 0.5</c> waits half a second after each. Written after a loop's head
+    /// (<c>foreach (Player player in AllPlayers()) 4 per tick { ... }</c>) or a work queue's values.
+    /// </summary>
+    public class LoopPace : Node
+    {
+        /// <summary>How many go between waits.</summary>
+        public IParseExpression Count { get; }
+        /// <summary>'per', followed by 'tick' (null when it is missing): a wait of a tick. Null with 'every'.</summary>
+        public Token PerToken { get; }
+        public Token TickToken { get; }
+        /// <summary>'every', followed by the seconds each wait lasts. Null with 'per tick'.</summary>
+        public Token EveryToken { get; }
+        public IParseExpression Seconds { get; }
+
+        public LoopPace(IParseExpression count, Token perToken, Token tickToken, Token everyToken, IParseExpression seconds)
+        {
+            Count = count;
+            PerToken = perToken;
+            TickToken = tickToken;
+            EveryToken = everyToken;
+            Seconds = seconds;
         }
     }
 
@@ -1288,6 +1534,8 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public IParseStatement Block { get; }
         public Token InitializerSemicolon { get; }
         public MetaComment Comment { get; set; }
+        /// <summary>4 per tick or 1 every 0.5 after its head, or null (Parse/WorkSpread.cs).</summary>
+        public LoopPace Pace { get; init; }
 
         public For(IParseStatement initializer, IParseExpression condition, IParseStatement iterator, IParseStatement block, Token initializerSemicolon)
         {
@@ -1304,6 +1552,8 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public IParseExpression Condition { get; }
         public IParseStatement Statement { get; }
         public MetaComment Comment { get; set; }
+        /// <summary>4 per tick or 1 every 0.5 after its head, or null (Parse/WorkSpread.cs).</summary>
+        public LoopPace Pace { get; init; }
 
         public While(IParseExpression condition, IParseStatement statement)
         {
@@ -1324,6 +1574,8 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         public DestructuringPattern Pattern { get; set; }
         /// <summary>'define' before the pattern: foreach (define (id, at) in pairs).</summary>
         public Token PatternDefine { get; set; }
+        /// <summary>4 per tick or 1 every 0.5 after its head, or null (Parse/WorkSpread.cs).</summary>
+        public LoopPace Pace { get; init; }
 
         public Foreach(IParseType type, Token identifier, IParseExpression expression, IParseStatement statement, Token extended)
         {
@@ -1468,20 +1720,27 @@ namespace Deltin.Deltinteger.Compiler.SyntaxTree
         }
     }
 
-    /// <summary>An arm of a switch expression: <c>A or B => result</c>, or <c>_ => result</c>.</summary>
+    /// <summary>An arm of a switch expression: <c>A or B => result</c>, <c>Circle(radius) when radius > 5 => result</c>,
+    /// or <c>_ => result</c>.</summary>
     public class SwitchArm : Node
     {
         /// <summary>The values it matches ('or' between them): none for '_', which matches anything.</summary>
         public List<IParseExpression> Patterns { get; }
         /// <summary>The '_', or null.</summary>
         public Token Discard { get; }
+        /// <summary>The 'when', or null (SwitchPatterns.cs).</summary>
+        public Token When { get; }
+        /// <summary>The condition after 'when', which must be true too for the arm to be chosen; or null.</summary>
+        public IParseExpression Guard { get; }
         public Token Arrow { get; }
         public IParseExpression Result { get; }
 
-        public SwitchArm(List<IParseExpression> patterns, Token discard, Token arrow, IParseExpression result)
+        public SwitchArm(List<IParseExpression> patterns, Token discard, Token when, IParseExpression guard, Token arrow, IParseExpression result)
         {
             Patterns = patterns;
             Discard = discard;
+            When = when;
+            Guard = guard;
             Arrow = arrow;
             Result = result;
         }

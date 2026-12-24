@@ -46,6 +46,8 @@ namespace Deltin.Deltinteger.Parse
         // Head
         public ResolveInvokeInfo ResolveInvokeInfo { get; private set; }
         public AsyncInfo AsyncInfo { get; private set; }
+        /// <summary>The test whose actions these are, whose asserts are its own (Tests.cs, Asserts.cs); null in the game's code.</summary>
+        public TestProvider Test { get; private set; }
 
         public Elements.ITypeSupplier Types => TranslateInfo.Types;
 
@@ -80,6 +82,7 @@ namespace Deltin.Deltinteger.Parse
             LocalVariableTracker = other.LocalVariableTracker;
             ResolveInvokeInfo = other.ResolveInvokeInfo;
             AsyncInfo = other.AsyncInfo;
+            Test = other.Test;
         }
         public ParseInfo SetCallInfo(CallInfo currentCallInfo) => new ParseInfo(this) { CurrentCallInfo = currentCallInfo, RestrictedCallHandler = currentCallInfo };
         public ParseInfo SetLoopAllowed(bool allowed) => new ParseInfo(this) { BreaksAllowed = allowed, ContinuesAllowed = allowed };
@@ -103,6 +106,7 @@ namespace Deltin.Deltinteger.Parse
         public ParseInfo SetLambdaInfo(ExpectingLambdaInfo lambdaInfo) => new ParseInfo(this) { ExpectingLambda = lambdaInfo };
         public ParseInfo SetInvokeInfo(ResolveInvokeInfo invokeInfo) => new ParseInfo(this) { ResolveInvokeInfo = invokeInfo };
         public ParseInfo SetAsyncInfo(AsyncInfo asyncInfo) => new ParseInfo(this) { AsyncInfo = asyncInfo };
+        public ParseInfo SetTest(TestProvider test) => new ParseInfo(this) { Test = test };
         public ParseInfo SetUsageResolver(UsageResolver currentUsageResolver, UsageResolver sourceUsageResolver) => new ParseInfo(this)
         {
             CurrentUsageResolver = currentUsageResolver,
@@ -252,6 +256,10 @@ namespace Deltin.Deltinteger.Parse
 
             // Get the variable.
             var variable = scope.GetAllVariables(name, ResolveInvokeInfo != null).FirstOrDefault();
+
+            // assert(...) (Asserts.cs): the built-in, found when the project has no assert of its own.
+            if (variable == null && name == "assert")
+                variable = TranslateInfo.GetComponent<AssertsComponent>().Group;
 
             // Variable does not exist.
             if (variable == null)
@@ -415,15 +423,38 @@ namespace Deltin.Deltinteger.Parse
                     });
             }
 
+            // A team variable alone is the event player's team's (TeamVariables.cs): a global rule has none. Team.All has
+            // no team variables.
+            if (Variable.Provider is Var { IsTeamVariable: true })
+            {
+                if (_parseInfo.SourceExpression == null)
+                    TeamVariableEventPlayer();
+                else
+                    _parseInfo.SourceExpression.OnResolve(target =>
+                    {
+                        if (target.Expression is RootAction)
+                            TeamVariableEventPlayer();
+                        else if (TeamVariables.IsAllTeams(target.Expression))
+                            _parseInfo.Error(TeamVariables.AllTeams(_name), CallRange);
+                    });
+            }
+
             // If there is a local variable tracker and the variable requires capture.
             if (Variable.Provider.RequiresCapture)
                 _parseInfo.LocalVariableAccessed(Variable);
+
+            // A value of an array function's lambda read in another's inside it (Lambda/ArrayLambdas.cs).
+            Lambda.ArrayLambdas.CheckOuterValue(_parseInfo, Variable, _name, CallRange);
 
             VariableCall.Accept();
         }
 
         void DefaultEventPlayerRestrictedCall() => _parseInfo.RestrictedCallHandler.AddRestrictedCall(
             new RestrictedCall(RestrictedCallType.EventPlayer, _parseInfo.GetLocation(CallRange), RestrictedCall.Message_EventPlayerDefault(_name))
+        );
+
+        void TeamVariableEventPlayer() => _parseInfo.RestrictedCallHandler.AddRestrictedCall(
+            new RestrictedCall(RestrictedCallType.EventPlayer, _parseInfo.GetLocation(CallRange), TeamVariables.NoTeam(_name))
         );
     }
 

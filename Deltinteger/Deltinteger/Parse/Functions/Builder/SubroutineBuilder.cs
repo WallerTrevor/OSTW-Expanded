@@ -120,6 +120,7 @@ namespace Deltin.Deltinteger.Parse.Functions.Builder
 
             // Add the subroutine.
             Rule translatedRule = _subroutineRule.GetRule();
+            translatedRule.Origin = _context.Origin;
             _deltinScript.WorkshopRules.Add(_deltinScript.GetRule(translatedRule));
         }
     }
@@ -135,6 +136,8 @@ namespace Deltin.Deltinteger.Parse.Functions.Builder
         public InstanceAnonymousTypeLinker TypeLinker;
         public Subroutine TargetSubroutine;
         public GenerateObjectStackStrategy GenerateObjectStackStrategy;
+        /// <summary>The function the code names it by, for what the editor shows about it (DeadCode.cs), or null.</summary>
+        public RuleOrigin Origin;
     }
 
     public enum GenerateObjectStackStrategy

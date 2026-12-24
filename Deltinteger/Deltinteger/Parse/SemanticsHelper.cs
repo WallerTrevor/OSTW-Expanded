@@ -86,8 +86,9 @@ namespace Deltin.Deltinteger.Parse
                 // Variables
                 if (scope.HasVariableNamed(identifier.Name))
                     return ScopeConflict.NameConflict;
-                // Types
-                if (scope.HasTypeNamed(identifier.Name))
+                // Types. Position, Seconds and the other kinds came after many projects had names like them: a
+                // project's own Position takes the name (Kinds.cs).
+                if (scope.HasTypeNamed(identifier.Name, kindsGiveWay: true))
                     return ScopeConflict.NameConflict;
                 // Methods
                 foreach (var method in scope.MethodsNamed(identifier.Name))

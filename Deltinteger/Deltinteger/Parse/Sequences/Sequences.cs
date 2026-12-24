@@ -436,7 +436,8 @@ class SequenceMethod : IMethod
 
     public object? Call(ParseInfo parseInfo, DocRange callRange)
     {
-        if (_kind == SequenceMethodKind.Start)
+        // A start only a test makes doesn't count (Tests.cs).
+        if (_kind == SequenceMethodKind.Start && parseInfo.TranslateInfo.CountsUses)
             _provider.IsStarted = true;
         return null;
     }

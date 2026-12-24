@@ -89,6 +89,9 @@ namespace Deltin.Deltinteger
         public Location CallRange { get; }
         public string Message { get; }
         public bool Fatal { get; }
+        /// <summary>new for a class's object (CreateObjectAction): its actions can't run in a condition, but a
+        /// variable's starting value, set by the actions of the rules that start the game, can make one.</summary>
+        public bool MakesObject { get; init; }
 
         public RestrictedCall(RestrictedCallType callType, Location callRange, string message, bool fatal = true)
         {

@@ -28,6 +28,12 @@ namespace Deltin.Deltinteger.Parse
             
             DocRange nameRange = context.Type.GenericToken.Range;
 
+            // Making a class's object runs actions (it finds the object a place), so a condition can't make one: it
+            // would read the object before the rule's actions make it. Neither can a rule template's list (RuleTemplates.cs).
+            if (CreatingObjectOf is ClassType)
+                parseInfo.RestrictedCallHandler?.AddRestrictedCall(new(RestrictedCallType.Action, parseInfo.GetLocation(context.Range),
+                    $"new {CreatingObjectOf.Name}() makes an object with actions, so it can't be where no actions run, as in a condition") { MakesObject = true });
+
             // An abstract class is made only through the classes that extend it (ClassModifiers.cs).
             if (CreatingObjectOf is ClassType { Provider: DefinedClassInitializer { IsAbstract: true } abstractClass })
                 parseInfo.Error(ClassModifiers.ConcreteSubclass(parseInfo.TranslateInfo, abstractClass) is string subclass
@@ -65,6 +71,10 @@ namespace Deltin.Deltinteger.Parse
 
         public CodeType Type() => CreatingObjectOf;
         public Scope ReturningScope() => CreatingObjectOf?.GetObjectScope();
+
+        /// <summary>The values given, in the order of the constructor's parameters, null for one left out: a record's
+        /// values, which a rule template's names read (RuleTemplates.cs).</summary>
+        public IExpression[] Arguments => OverloadChooser?.Match?.OrderedParameters?.Select(parameter => parameter?.GivenExpression).ToArray() ?? [];
 
         public IWorkshopTree Parse(ActionSet actionSet) =>
             CreatingObjectOf.New(actionSet, Constructor, OverloadChooser.ParameterResults.Select(p => p.ToWorkshop(actionSet)).ToArray());

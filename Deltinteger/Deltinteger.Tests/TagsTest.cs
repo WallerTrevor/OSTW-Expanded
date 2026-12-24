@@ -149,7 +149,7 @@ public class TagsTest
         @Setting("Zombies", order: 1, "Name") globalvar Number twenty;
         @Setting("Zombies", min: 1, max: 10) globalvar Number twentyOne;
         """)
-            .AssertSearchError("There is no tag @Foo: the tags are @Setting, @Hud and @Inspect")
+            .AssertSearchError("There is no tag @Foo: the tags are @Setting, @Hud, @Inspect, @Packed and @Compressed")
             .AssertSearchError("There is no tag @hud: did you mean @Hud?")
             .AssertSearchError("@Hud is given twice")
             .AssertSearchError("""@Setting needs the category of the lobby's settings to put it in, as in @Setting("Zombies")""")

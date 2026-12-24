@@ -27,7 +27,7 @@ class PropertyComponent(VariableDeclaration declaration) : IVariableComponent
     public void Validate(VariableComponentCollection componentCollection)
     {
         // A property is no variable: it keeps nothing itself.
-        foreach (var attribute in new[] { AttributeType.GlobalVar, AttributeType.PlayerVar, AttributeType.Persist })
+        foreach (var attribute in new[] { AttributeType.GlobalVar, AttributeType.PlayerVar, AttributeType.TeamVar, AttributeType.Persist })
             if (componentCollection.IsAttribute(attribute))
                 componentCollection.Diagnostics.Error($"A property keeps no value of its own, so it can't be '{attribute.ToString().ToLower()}': the variables its get and set use can", Range);
 

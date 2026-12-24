@@ -68,6 +68,8 @@ public interface ITypeSupplier : IElementsJsonTypeSupplier<CodeType>
     CodeType Unknown();
     CodeType NumberArray() => new ArrayType(this, Number());
     ArrayProvider ArrayProvider();
+    /// <summary>A kind of Vector or Number by its name: Position, Seconds (Kinds.cs).</summary>
+    KindType Kind(string name);
 
     public CodeType? FromString(string value) => ElementJsonTypeHelper.FromString(this, value);
 }

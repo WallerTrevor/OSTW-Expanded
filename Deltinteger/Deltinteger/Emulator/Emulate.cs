@@ -26,6 +26,11 @@ public record EmulateOptions
     /// <summary>Whether Wait Until goes on in the same tick when its condition is already true. If not, it waits at
     /// least a tick, like Wait.</summary>
     public bool WaitUntilChecksAtOnce { get; init; } = true;
+    /// <summary>For the tests run when compiling (Parse/Tests.cs). An action that only acts on the game world (Teleport,
+    /// Set Status...) is left out and named in LeftOut: the emulation has no world, and nothing it can read changes. A
+    /// rule that fails (a value the emulator can't work out, a loop that never waits) stops on its own, named in Stopped,
+    /// and the other rules go on. Without it, an action the emulator can't run throws, and a failure ends the tick.</summary>
+    public bool ForTests { get; init; }
 
     /// <summary>Every combination of the choices.</summary>
     public static IEnumerable<EmulateOptions> All() =>
@@ -52,8 +57,17 @@ public class EmulateScript
     readonly EmulateState state;
     readonly List<(Rule Rule, List<RuleInstance> Instances)> rules;
     readonly Queue<RuleInstance> startedLater = new();
+    readonly List<string> leftOut = [];
     int actionsThisTick;
     int startDepth;
+
+    /// <summary>With ForTests: the rules that failed and stopped, in the order they did.</summary>
+    public List<RuleStop> Stopped { get; } = [];
+    /// <summary>With ForTests: the actions left out because they only act on the game world, each once, in the order
+    /// they were first met.</summary>
+    public IReadOnlyList<string> LeftOut => leftOut;
+    /// <summary>The actions run so far, in every tick.</summary>
+    public long ActionsRun { get; private set; }
 
     public EmulateOptions Options { get; }
     /// <summary>The ticks run so far. During a tick, the number of the tick that runs (from 0).</summary>
@@ -85,6 +99,26 @@ public class EmulateScript
         return player;
     }
 
+    /// <summary>A player leaves: their rules stop, and each Player Left Match rule whose conditions hold runs for them
+    /// from the next tick, with them as Event Player (Entity Exists of them is then false).</summary>
+    public void RemovePlayer(string name)
+    {
+        var player = state.PlayerList.GetPlayerInformationFromName(name) ?? throw new Exception($"There is no player named '{name}'");
+        state.PlayerList.RemovePlayer(player);
+        foreach (var (rule, instances) in rules)
+        {
+            instances.RemoveAll(instance => Equals(instance.EventPlayer, player.Value));
+            if (rule.RuleEvent != RuleEvent.OnPlayerLeave || rule.Disabled)
+                continue;
+            var instance = new RuleInstance(this, rule, state.ForEventPlayer(player.Value));
+            if (!instance.State.ConditionsOk(rule))
+                continue;
+            instance.Begin();
+            instance.StartsOnTick = Ticks;
+            instances.Add(instance);
+        }
+    }
+
     /// <summary>Runs one tick: each rule, in order, for each player it runs for.</summary>
     public RuleTickResult TickOne()
     {
@@ -95,7 +129,7 @@ public class EmulateScript
                 // Start Rule can add instances meanwhile.
                 for (int i = 0; i < instances.Count; i++)
                 {
-                    var result = instances[i].Tick();
+                    var result = Guarded(instances[i], instances[i].Tick);
                     if (result == RuleTickResult.Ok)
                         result = RunStartedLater();
                     if (result != RuleTickResult.Ok)
@@ -107,6 +141,49 @@ public class EmulateScript
         {
             Ticks++;
         }
+    }
+
+    /// <summary>Runs a rule. With ForTests, a failure stops that rule alone (see Stopped), and the tick goes on.</summary>
+    RuleTickResult Guarded(RuleInstance instance, Func<RuleTickResult> run)
+    {
+        if (!Options.ForTests)
+            return run();
+        try
+        {
+            var result = run();
+            if (result != RuleTickResult.Ok)
+                Stop(instance, result == RuleTickResult.TooManyActions
+                    ? $"it ran more than {MaxActionsPerTick:N0} actions in one tick (a loop that never waits), or started more than {MaxStartDepth} subroutines in one another"
+                    : "it called subroutines more than 1,000 deep", null, false, true);
+        }
+        catch (EmulateFailure failure)
+        {
+            Stop(instance, failure.Message, failure.Frame, failure.InConditions, false);
+        }
+        catch (Exception exception)
+        {
+            Stop(instance, exception.Message, null, false, false);
+        }
+        return RuleTickResult.Ok;
+    }
+
+    /// <summary>A rule failed: it stops, and doesn't run again. The count of the tick's actions starts over, for the
+    /// rules after it.</summary>
+    void Stop(RuleInstance instance, string reason, Rule? frame, bool inConditions, bool limit)
+    {
+        instance.Break();
+        Stopped.Add(new(instance.Rule, instance.EventPlayer, reason, frame is null || frame == instance.Rule ? null : frame, inConditions, Ticks, limit));
+        actionsThisTick = 0;
+    }
+
+    /// <summary>Whether a rule is running, for anyone: started, and not yet at its end.</summary>
+    public bool IsRunning(Rule rule) => rules.Where(entry => entry.Rule == rule).SelectMany(entry => entry.Instances).Any(instance => instance.IsExecuting);
+
+    /// <summary>With ForTests: an action that only acts on the game world, left out.</summary>
+    internal void LeaveOut(string action)
+    {
+        if (!leftOut.Contains(action))
+            leftOut.Add(action);
     }
 
     /// <summary>Runs ticks, stopping early if one goes wrong.</summary>
@@ -138,6 +215,32 @@ public class EmulateScript
         => state.PlayerList.GetPlayerInformationFromName(playerName)
             ?.Variables.GetVariable(variableName).Value;
 
+    /// <summary>Sets a player's variable, as if a rule did between ticks.</summary>
+    public void SetPlayerVariableValue(string playerName, string variableName, EmulateValue value)
+    {
+        var player = state.PlayerList.GetPlayerInformationFromName(playerName) ?? throw new Exception($"There is no player named '{playerName}'");
+        player.Variables.GetVariable(variableName).Value = value;
+    }
+
+    /// <summary>Turns a player, as if they moved their aim: the angles Horizontal Facing Angle Of and Vertical Facing
+    /// Angle Of give, in degrees (vertical is positive looking down).</summary>
+    public void SetFacing(string playerName, double horizontal, double vertical)
+    {
+        var player = state.PlayerList.GetPlayerInformationFromName(playerName) ?? throw new Exception($"There is no player named '{playerName}'");
+        player.HorizontalFacing = horizontal;
+        player.VerticalFacing = vertical;
+    }
+
+    /// <summary>A player holds a button down, or lets it go (Is Button Held), by its workshop name: Interact.</summary>
+    public void HoldButton(string playerName, string button, bool held)
+    {
+        var player = state.PlayerList.GetPlayerInformationFromName(playerName) ?? throw new Exception($"There is no player named '{playerName}'");
+        if (held)
+            player.HeldButtons.Add(button);
+        else
+            player.HeldButtons.Remove(button);
+    }
+
     /// <summary>Whether a subroutine started with Start Rule is running, for a player (or, with null, for the game).</summary>
     public bool IsSubroutineRunning(string subroutineName, string? playerName = null)
     {
@@ -148,7 +251,11 @@ public class EmulateScript
     }
 
     /// <summary>Counts an action: false once a tick runs too many.</summary>
-    internal bool CountAction() => ++actionsThisTick <= MaxActionsPerTick;
+    internal bool CountAction()
+    {
+        ActionsRun++;
+        return ++actionsThisTick <= MaxActionsPerTick;
+    }
 
     internal Rule Subroutine(string name) => state.RuleFromSubroutineName(name).Unwrap($"Failed to find rule with subroutine named '{name}'");
 
@@ -165,7 +272,7 @@ public class EmulateScript
         var instance = instances.FirstOrDefault(instance => Equals(instance.EventPlayer, eventPlayer));
         if (instance is null)
             instances.Add(instance = new(this, rule, state.ForEventPlayer(eventPlayer)));
-        else if (instance.IsExecuting && !restart)
+        else if ((instance.IsExecuting && !restart) || instance.Broken)
             return RuleTickResult.Ok;
 
         instance.Begin();
@@ -198,7 +305,7 @@ public class EmulateScript
     {
         while (startedLater.TryDequeue(out var instance))
         {
-            var result = instance.Run();
+            var result = Guarded(instance, instance.Run);
             if (result != RuleTickResult.Ok)
                 return result;
         }
@@ -283,17 +390,29 @@ class RuleInstance(EmulateScript script, Rule rule, EmulateState state)
     public bool IsExecuting => stack.Count > 0;
     /// <summary>A started subroutine that waits for the next tick to run.</summary>
     public int StartsOnTick { get; set; }
+    /// <summary>It failed (EmulateOptions.ForTests): it stopped, and doesn't run again.</summary>
+    public bool Broken { get; private set; }
 
     /// <summary>The tick: starts the rule if its conditions became true, and runs it until it waits or ends.</summary>
     public RuleTickResult Tick()
     {
+        if (Broken)
+            return RuleTickResult.Ok;
         if (!IsExecuting)
         {
-            // Subroutines run when they are started. A rule starts when its conditions become true: it doesn't start
-            // again until they were false.
-            if (Rule.Disabled || Rule.RuleEvent == RuleEvent.Subroutine)
+            // Subroutines run when they are started, and event rules (Player Left Match) when their event happens. An
+            // Ongoing rule starts when its conditions become true: it doesn't start again until they were false.
+            if (Rule.Disabled || Rule.RuleEvent is not (RuleEvent.OngoingGlobal or RuleEvent.OngoingPlayer))
                 return RuleTickResult.Ok;
-            bool conditions = State.ConditionsOk(Rule);
+            bool conditions;
+            try
+            {
+                conditions = State.ConditionsOk(Rule);
+            }
+            catch (Exception exception) when (exception is not EmulateFailure)
+            {
+                throw new EmulateFailure(exception.Message, Rule, true);
+            }
             bool starts = conditions && !conditionsWereTrue;
             conditionsWereTrue = conditions;
             if (!starts)
@@ -335,6 +454,13 @@ class RuleInstance(EmulateScript script, Rule rule, EmulateState state)
     {
         stack.Clear();
         waiting = null;
+    }
+
+    /// <summary>It failed: it stops where it is, and doesn't run again.</summary>
+    public void Break()
+    {
+        End();
+        Broken = true;
     }
 
     /// <summary>Runs actions until the rule waits or ends.</summary>
@@ -439,7 +565,16 @@ class EmulateStack(EmulateState state, Rule rule)
             if (state.Script is not null && !state.Script.CountAction())
                 return new ExecutedAction.TooManyActions();
 
-            var stackAction = ExecuteAction();
+            StackAction stackAction;
+            try
+            {
+                stackAction = ExecuteAction();
+            }
+            // Where it failed: this rule, or the subroutine a rule called (EmulateOptions.ForTests tells which).
+            catch (Exception exception) when (exception is not EmulateFailure)
+            {
+                throw new EmulateFailure(exception.Message, rule, false);
+            }
             switch (stackAction.Kind)
             {
                 case StackActionKind.Abort:
@@ -704,6 +839,18 @@ class EmulateStack(EmulateState state, Rule rule)
                 state.Entities.DestroyBot(Evaluate(P(act, 1)));
                 break;
 
+            // Destroy All Effects, Destroy All Dummy Bots...: every entity of the kind is gone.
+            case var destroyAll when EmulateEntities.IsDestroyAll(destroyAll):
+                state.Entities.DestroyAll(destroyAll);
+                break;
+
+            // Stop All Heal Over Time and the like for a player: the emulator doesn't know whose an entity is, so it can
+            // only run them when there are none of the kind.
+            case var stopAll when EmulateEntities.IsStopAllOfPlayer(stopAll):
+                if (state.Entities.CountFor(stopAll) > 0)
+                    throw new Exception($"the emulator can't run {stopAll} while any are there: it doesn't know whose each is");
+                break;
+
             case "Call Subroutine":
                 return StackAction.Call(EmulateHelper.ExtractSubroutineName(P(act, 0)).Unwrap());
 
@@ -758,11 +905,23 @@ class EmulateStack(EmulateState state, Rule rule)
                 break;
 
             default:
-                throw new Exception("Unhandled action: " + act.Function.Name);
+                // An action that only acts on the game world: in tests, left out (EmulateOptions.ForTests). Those that
+                // change what the emulator reads (variables chased, players removed) can't be.
+                if (state.Script is { Options.ForTests: true } script && !mustRun.Contains(act.Function.Name))
+                {
+                    script.LeaveOut(act.Function.Name);
+                    break;
+                }
+                throw new Exception("the emulator can't run " + act.Function.Name);
         }
 
         return StackAction.None;
     }
+
+    /// <summary>Actions that change what the emulator reads, which it doesn't run: they can't be left out.</summary>
+    static readonly HashSet<string> mustRun = [
+        "Chase Global Variable At Rate", "Chase Global Variable Over Time", "Chase Player Variable At Rate", "Chase Player Variable Over Time",
+        "Stop Chasing Global Variable", "Stop Chasing Player Variable", "Remove Player"];
 
     void ExecuteIf(Element ifAction)
     {
@@ -852,8 +1011,8 @@ class EmulateStack(EmulateState state, Rule rule)
             return true;
         }
 
-        // Todo: how does the workshop handle negative steps?
-        bool CheckCondition() => variable.Value.AsNumber() < end;
+        // The stop is passed going up for a step of 0 or more, going down for a negative one.
+        bool CheckCondition() => step < 0 ? variable.Value.AsNumber() > end : variable.Value.AsNumber() < end;
 
         public bool UseBreakAndContinue() => true;
     }
@@ -913,6 +1072,18 @@ class EmulateStack(EmulateState state, Rule rule)
         public static StackAction WaitFor(Waiting waiting) => new(StackActionKind.Wait, Waiting: waiting);
     }
 }
+
+/// <summary>A rule failed: what went wrong, and in which rule or subroutine (<see cref="Frame"/>), or in its conditions.</summary>
+public class EmulateFailure(string message, Rule frame, bool inConditions) : Exception(message)
+{
+    public Rule Frame { get; } = frame;
+    public bool InConditions { get; } = inConditions;
+}
+
+/// <summary>A rule that failed and stopped (EmulateOptions.ForTests): the rule, the player it ran for (null for the game),
+/// why, the subroutine it was in when that isn't the rule itself, whether it was its conditions, the tick, and whether it
+/// ran past a limit (a loop that never waits) rather than using something the emulator can't do.</summary>
+public sealed record RuleStop(Rule Rule, EmulateValue? Player, string Reason, Rule? Subroutine, bool InConditions, int Tick, bool Limit);
 
 /// <summary>The action an item on the rule stack takes after it executes some actions.</summary>
 abstract record ExecutedAction

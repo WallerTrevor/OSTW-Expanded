@@ -128,7 +128,7 @@ def help_panel(editor):
 def variables_page(editor):
     editor.outline('Global and player variables')
     rows = editor.js("""return [...document.querySelectorAll('#main tr')].filter(tr => tr.querySelector('td'))
-        .map(tr => [...tr.children].slice(0, 4).map(td => td.textContent));""")
+        .map(tr => [...tr.children].slice(0, 4).map(td => [...td.childNodes].filter(node => !node.classList?.contains('dead-tag')).map(node => node.textContent).join('')));""")
     checks.equal('variables say what they hold', rows, [
         ['spawns', 'Queue of Vector', '', 'Empty'],
         ['kills', 'Dictionary from Player to Number', '', 'Empty'],
@@ -146,7 +146,8 @@ def picker_actions(editor):
     editor.open_picker('+ Add action')
     groups = editor.picker_groups()
     entries = groups.get('Collections', [])
-    checks.equal('picker groups', list(groups), ['Control', 'Collections', 'Actions'])
+    # Objects: the queries of the project's classes (test_queries.py).
+    checks.equal('picker groups', list(groups), ['Control', 'Objects', 'Collections', 'Maps', 'Checks', 'Actions'])
     for name in ['Add To Queue (Global.spawns)', 'Take Next From Queue (Global.spawns)', 'Set Dictionary Value (Global.kills)',
                  'Remove From Dictionary (Global.kills)', 'Add To Set (Global.ready)', 'Insert Into List (Event Player.scores)',
                  'Add To Queue (waiting)', 'Clear Queue (waiting)']:

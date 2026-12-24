@@ -80,7 +80,13 @@ namespace Deltin.Deltinteger.Parse
                 builder.Add(parameters[i].GetLabel(deltinScript, AnonymousLabelInfo));
             }
 
-            builder.Add(")").EndCodeLine();
+            builder.Add(")");
+
+            // Its type parameters' constraints: where T : Damageable (GenericConstraints.cs).
+            foreach (var typeArg in typeArgs.Where(typeArg => typeArg.Constraints.Count > 0))
+                builder.Add(" where " + GenericConstraints.Describe(typeArg));
+
+            builder.EndCodeLine();
 
             if (metaComment != null)
             {

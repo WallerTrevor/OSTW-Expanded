@@ -72,6 +72,9 @@ namespace Deltin.Deltinteger.Parse
             // Nothing deletes a value, so it has no destructor (Destructors.cs).
             Destructors.RejectInStruct(_parseInfo, _context);
 
+            // No value is kept where a rule could find it, so it has no rules (ObjectRules.cs).
+            ObjectRules.RejectInStruct(_parseInfo, _context, Name);
+
             // Only classes implement interfaces (a struct's other types after ':' are ignored, as they always were).
             foreach (var inheritContext in _context.Inheriting)
             {
@@ -86,6 +89,9 @@ namespace Deltin.Deltinteger.Parse
                 _staticScope.AddType(new GenericCodeTypeInitializer(type));
                 _objectScope.AddType(new GenericCodeTypeInitializer(type));
             }
+
+            // Their constraints: where T : Damageable (GenericConstraints.cs).
+            GenericConstraints.Resolve(_parseInfo, _staticScope, GenericTypes, _context.Constraints, Name);
 
             var declarationParseInfo = _parseInfo.SetContextualModifierGroup(_contextualVariableModifiers);
 

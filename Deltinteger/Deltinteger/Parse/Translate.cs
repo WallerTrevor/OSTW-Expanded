@@ -22,7 +22,11 @@ namespace Deltin.Deltinteger.Parse
     public class DeltinScript : IScopeHandler
     {
         private IFileGetter FileGetter { get; }
+        /// <summary>Where the compile reads files from: the compiles measuring what a package costs read from it too.</summary>
+        internal IFileGetter Files => FileGetter;
         public Importer Importer { get; }
+        /// <summary>The project's packages and the build's use of them (Packages.cs, PackageUse.cs).</summary>
+        public PackageUse PackageUse { get; }
         public Diagnostics Diagnostics { get; }
         public ScriptTypes Types { get; }
         public Scope PlayerVariableScope { get; set; }
@@ -39,6 +43,25 @@ namespace Deltin.Deltinteger.Parse
         public StagedInitiation StagedInitiation { get; } = new StagedInitiation();
         public Uri SettingsSource { get; }
         public DsTomlSettings Settings { get; }
+        /// <summary>How the build parses files: its symbols, which #if tests (Directives.cs).</summary>
+        public Compiler.Parse.ParserSettings ParserSettings { get; }
+        /// <summary>The maps the build is for (MapBuilds.cs): every map when none are named.</summary>
+        public MapBuild MapBuild { get; }
+        /// <summary>The build the tests run in (Tests.cs): the project, with each test as a rule.</summary>
+        public bool TestBuild { get; }
+        /// <summary>A build that measures what a package costs (PackageUse.cs).</summary>
+        public bool MeasuringPackage { get; }
+        /// <summary>The dead code the build leaves out (DeadCode.cs).</summary>
+        public DeadCode DeadCode { get; }
+        /// <summary>While the tests are analyzed (Tests.cs).</summary>
+        internal bool AnalyzingTests { get; set; }
+        /// <summary>While the values of an assert this build leaves out are analyzed (Asserts.cs): more than 0 when one is
+        /// inside another's.</summary>
+        internal int AnalyzingLeftOut { get; set; }
+        /// <summary>Whether what is analyzed now counts as used: a sequence started, a work queue added to. What tests use
+        /// doesn't, except in the test build: tests are never part of the workshop code (Tests.cs). Nor does what the
+        /// game's asserts use in a build that leaves them out (Asserts.cs).</summary>
+        public bool CountsUses => TestBuild || (!AnalyzingTests && AnalyzingLeftOut == 0);
         private readonly OutputLanguage Language;
         private List<IComponent> Components { get; } = new List<IComponent>();
         private List<InitComponent> InitComponent { get; } = new List<InitComponent>();
@@ -55,6 +78,9 @@ namespace Deltin.Deltinteger.Parse
         // Project wide items
         readonly List<Var> rulesetVariables = new();
 
+        /// <summary>The globalvars, playervars and teamvars, in the order they are declared.</summary>
+        public IReadOnlyList<Var> RulesetVariables => rulesetVariables;
+
         public DeltinScript(TranslateSettings translateSettings)
         {
             FileGetter = translateSettings.FileGetter;
@@ -62,6 +88,13 @@ namespace Deltin.Deltinteger.Parse
             SettingsSource = translateSettings.SourcedSettings.Uri;
             Settings = translateSettings.SourcedSettings.Settings ?? DsTomlSettings.Default;
             Language = translateSettings.OutputLanguage;
+            TestBuild = translateSettings.TestBuild;
+            MeasuringPackage = translateSettings.MeasuringPackage;
+            DeadCode = new DeadCode(this);
+            // The build: the symbols #if tests (Directives.cs) and the maps it is for (MapBuilds.cs).
+            ParserSettings = Compiler.Parse.ParserSettings.ForSymbols(Settings.Symbols);
+            var unknownMaps = new List<string>();
+            MapBuild = MapBuild.For(Settings.Maps, unknownMaps);
 
             VarCollection = new(new(Settings.VariablePrefix), Settings.VariableTemplate);
             SubroutineCollection = new(new(Settings.SubroutinePrefix));
@@ -82,8 +115,15 @@ namespace Deltin.Deltinteger.Parse
                 if (path is not null)
                     entryPoint = new Uri(path);
             }
+            // The project's packages, so that import "@name" finds them (Packages.cs).
+            PackageUse = new PackageUse(this, translateSettings, entryPoint);
             Importer = new Importer(this, FileGetter);
             Importer.FromEntryPoint(this, entryPoint);
+            PackageUse.ReportResolution(entryPoint);
+
+            if (unknownMaps.Count > 0)
+                Diagnostics.FromUri(entryPoint).Error((unknownMaps.Count == 1 ? "'" + unknownMaps[0] + "' isn't a map" : string.Join(", ", unknownMaps.Select(map => "'" + map + "'")) + " aren't maps") +
+                    ": the build's maps are written as OSTW writes them, like Hanamura or Kings_Row", DocRange.Zero);
 
             Translate();
             if (!translateSettings.AnalyzeOnly && !Diagnostics.ContainsErrors())
@@ -95,6 +135,17 @@ namespace Deltin.Deltinteger.Parse
                 {
                     WorkshopCode = "An exception was thrown while translating to workshop.\r\n" + ex.ToString();
                 }
+
+            // What importing each package adds, checked against what it states (PackageUse.cs).
+            PackageUse.Finish(translateSettings, entryPoint);
+
+            // The asserts' hovers, with what each costs in this build (Asserts.cs).
+            if (IsComponent<AssertsComponent>(out var asserts))
+                asserts.Finish();
+
+            // The tests: compiled with the project in a build of their own, and run in the emulator (Tests.cs).
+            if (IsComponent<TestsComponent>(out var tests))
+                tests.Run(translateSettings, this);
 
             foreach (IComponent component in Components)
                 if (component is IDisposable disposable)
@@ -147,6 +198,9 @@ namespace Deltin.Deltinteger.Parse
 
         public void ExecOnComponent<T>(Action<T> apply) where T : IComponent
         {
+            // What tests use doesn't count (Tests.cs): the pathfinder's tracking, for one.
+            if (!CountsUses)
+                return;
             if (IsComponent<T>(out T existing))
                 apply.Invoke(existing);
             else
@@ -177,6 +231,9 @@ namespace Deltin.Deltinteger.Parse
 
             CollectHooks();
             CollectRules();
+            // The tests, last: what they use doesn't count in the build that makes the workshop code (Tests.cs).
+            if (Importer.ScriptFiles.Any(script => script.Context.RootItems.Any(item => item.Syntax is TestContext)))
+                GetComponent<TestsComponent>().Collect(this);
             // Owned fields no create action sets, in the types or the rules (Destructors.cs).
             if (IsComponent(out OwnedFields ownedFields))
                 ownedFields.WarnUnset();
@@ -263,6 +320,13 @@ namespace Deltin.Deltinteger.Parse
                                 // Add the variable to the player variables scope if it is a player variable.
                                 if (var.VariableType == VariableType.Player)
                                     PlayerVariableScope.CopyVariable(var.GetDefaultInstance(null));
+                                // A team variable: team values have it (TeamVariables.cs).
+                                else if (var.IsTeamVariable)
+                                    GetComponent<TeamVariables>().Declared(variableParseInfo, var);
+
+                                // A packed variable: placed with the others in declaration order (Packing.cs).
+                                if (var.IsPacked)
+                                    GetComponent<PackedVariables>().Declared(var);
                             }
                         }
                     },
@@ -311,7 +375,13 @@ namespace Deltin.Deltinteger.Parse
                     // Sequence: declared as a type, with Start, Stop and IsRunning.
                     sequence: sequenceContext => GetComponent<Sequences.SequencesComponent>().Declare(parseInfo, Namespaces.ScopeFor(script, item.Namespace), sequenceContext),
                     // Machine: declared with the types. Its name can't be a variable's or a method's either.
-                    machine: machineContext => GetComponent<Machines.MachinesComponent>().CheckName(parseInfo, Namespaces.ScopeFor(script, item.Namespace), machineContext)
+                    machine: machineContext => GetComponent<Machines.MachinesComponent>().CheckName(parseInfo, Namespaces.ScopeFor(script, item.Namespace), machineContext),
+                    // Work queue: declared as a type, with Add, Clear and Count (WorkSpread.cs).
+                    workQueue: workQueueContext => GetComponent<WorkSpread.WorkQueuesComponent>().Declare(parseInfo, Namespaces.ScopeFor(script, item.Namespace), workQueueContext),
+                    // Show: what its create actions make, kept while its condition holds (Shows.cs).
+                    show: showContext => GetComponent<ShowsComponent>().Declare(parseInfo, Namespaces.ScopeFor(script, item.Namespace), showContext),
+                    // Save code: declared as a type, with Code, Load, AskForCode and IsAsking (SaveCodes.cs).
+                    saveCode: saveCodeContext => GetComponent<SaveCodes.SaveCodesComponent>().Declare(parseInfo, Namespaces.ScopeFor(script, item.Namespace), saveCodeContext)
                 );
             }
         }
@@ -422,7 +492,24 @@ namespace Deltin.Deltinteger.Parse
             // Assign variables at the rule-set level.
             foreach (var variable in rulesetVariables)
             {
+                // A team variable: a global variable holding each team's value (TeamVariables.cs).
+                if (variable.IsTeamVariable)
+                {
+                    GetComponent<TeamVariables>().Assign(variable, InitialGlobal.ActionSet);
+                    continue;
+                }
+
                 var addToInitialRule = GetInitialRule(variable.VariableType == VariableType.Global);
+
+                // A packed variable: bits of a workshop variable shared with other packed variables (Packing.cs).
+                if (variable.IsPacked && IsComponent<PackedVariables>(out var packed) && packed.Assign(variable, addToInitialRule.ActionSet) is IGettable packedValue)
+                {
+                    DefaultIndexAssigner.Add(variable, packedValue);
+                    continue;
+                }
+
+                // A compressed variable: the rule that decompresses its array sets it (Compression.cs).
+                bool compressedArray = variable.IsCompressed && IsComponent<CompressedVariables>(out var compressed) && compressed.Compresses(variable);
 
                 // Assign the variable an index.
                 IGettable value = variable
@@ -430,9 +517,11 @@ namespace Deltin.Deltinteger.Parse
                     .GetAssigner(new(addToInitialRule.ActionSet))
                     .GetValue(new GettableAssignerValueInfo(addToInitialRule.ActionSet)
                     {
-                        SetInitialValue = SetInitialValue.SetIfExists
+                        SetInitialValue = compressedArray ? SetInitialValue.DoNotSet : SetInitialValue.SetIfExists
                     });
                 DefaultIndexAssigner.Add(variable, value);
+                if (compressedArray)
+                    GetComponent<CompressedVariables>().Assigned(variable, value);
 
                 if (value is IndexReference indexReference)
                     DebugVariables.Add(variable, indexReference);
@@ -442,6 +531,11 @@ namespace Deltin.Deltinteger.Parse
             if (IsComponent<TaggedVariables>(out var taggedVariables))
                 taggedVariables.CreateHuds(this);
 
+            // The rule that decompresses @Compressed arrays (Compression.cs), made before the rules, whose
+            // Decompressed() reads its flag.
+            if (IsComponent<CompressedVariables>(out var compressedVariables))
+                compressedVariables.ToWorkshop(this);
+
             // Parse the rules.
             foreach (var ruleVariant in rules)
             {
@@ -449,10 +543,18 @@ namespace Deltin.Deltinteger.Parse
                     // OSTW rule
                     ostwRule =>
                     {
-                        var translate = new TranslateRule(this, ostwRule);
-                        Rule newRule = GetRule(translate.GetRule());
-                        WorkshopRules.Add(newRule);
-                        ostwRule.ElementCountLens.RuleParsed(newRule);
+                        // A rule template makes a rule for each value of its list (RuleTemplates.cs).
+                        var made = new List<Rule>();
+                        foreach (var entry in ostwRule.Template is null ? [null] : ostwRule.Template.Entries)
+                        {
+                            var translate = new TranslateRule(this, ostwRule, entry);
+                            Rule newRule = GetRule(translate.GetRule());
+                            newRule.Origin = ostwRule.Origin;
+                            WorkshopRules.Add(newRule);
+                            made.Add(newRule);
+                        }
+                        ostwRule.ElementCountLens?.RulesParsed(made, ostwRule.Template is not null);
+                        DeadCode.Counted(ostwRule.ElementCountLens, made, ostwRule.Template is not null);
                     },
                     // Vanilla rule
                     owRule => owRule.ToElement(new(WorkshopConverter.LinkableVanillaVariables)).Match(
@@ -464,6 +566,25 @@ namespace Deltin.Deltinteger.Parse
                     ));
             }
 
+            // The rules of classes, run for each of their objects (ObjectRules.cs).
+            GetComponent<ObjectRules>().ToWorkshop(WorkshopConverter);
+
+            // The rules that do the work added to work queues (WorkSpread.cs).
+            if (IsComponent<WorkSpread.WorkQueuesComponent>(out var workQueues))
+                workQueues.ToWorkshop(WorkshopConverter);
+
+            // The rules of shows, and the one that cleans up after players who leave (Shows.cs).
+            if (IsComponent<ShowsComponent>(out var shows))
+                shows.ToWorkshop(WorkshopConverter);
+
+            // In the test build, each test's rule (Tests.cs).
+            if (TestBuild && IsComponent<TestsComponent>(out var tests))
+                tests.ToWorkshop(WorkshopConverter);
+
+            // The keypad of save codes a rule asks for (SaveCodes.cs).
+            if (IsComponent<SaveCodes.SaveCodesComponent>(out var saveCodes))
+                saveCodes.ToWorkshop(WorkshopConverter);
+
             GetComponent<AutoCompileSubroutine>().ToWorkshop(WorkshopConverter);
 
             WorkshopConverter.PersistentVariables.ToWorkshop();
@@ -474,6 +595,10 @@ namespace Deltin.Deltinteger.Parse
             WorkshopConverter.ValidateReferences.Complete();
 
             // Add built-in rules.
+            // The rule that decompresses @Compressed arrays: after the initial rules, before the others.
+            if (compressedVariables?.Rule is Rule decompress)
+                WorkshopRules.Insert(0, decompress);
+
             // Initial player
             if (InitialPlayer.Actions.Count > 0)
                 WorkshopRules.Insert(0, GetRule(InitialPlayer.GetRule()));
@@ -488,6 +613,14 @@ namespace Deltin.Deltinteger.Parse
 
             // Order the workshop rules by priority.
             WorkshopRules = WorkshopRules.OrderBy(wr => wr.Priority).ToList();
+
+            // A build for some maps: its tests of the current map are worked out, and rules for other maps left out.
+            WorkshopRules = MapBuild.Apply(WorkshopRules);
+
+            // Dead code: variables never used, rules and branches that never run, subroutines never called (DeadCode.cs).
+            // Not when measuring what a package costs: that is what it adds at most.
+            if (Settings.OptimizeOutput && Settings.RemoveDeadCode && !MeasuringPackage)
+                WorkshopRules = DeadCode.Apply(WorkshopRules);
 
             // Get the final workshop string.
             WorkshopBuilder result = new WorkshopBuilder(Language, Settings.CStyleWorkshopOutput, Settings.CompileMiscellaneousComments, Settings.UseTabsInWorkshopOutput);
